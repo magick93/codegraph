@@ -288,7 +288,7 @@ impl {{ entity_name }}CommandHandler {
 
         Ok(id)
     }
-{%- if one_statement_create %}{% include "ddd/command_create_returning.tera" %}{% include "ddd/command_bulk_returning.tera" %}{% endif %}
+{%- if one_statement_create %}{% include "ddd/command_create_returning.tera" %}{% include "ddd/command_bulk_returning.tera" %}{% endif %}{% if create_all %}{% include "ddd/command_create_all.tera" %}{% endif %}
 {% endif %}
 {% include "ddd/command_update.tera" %}{% if publish_returning %}{% include "ddd/command_update_events_returning.tera" %}{% endif %}{% if has_delete %}
 

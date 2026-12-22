@@ -112,6 +112,14 @@ pub fn validate(config: &DomainConfig, domains: &[WorkerDomain]) -> Result<(), S
                     domain.name, domain.name
                 ));
             }
+            if domain.operation_queue.is_some() && !settings.crons() {
+                return Err(format!(
+                    "{at}: `crons = false`, but the `{}` worker runs background operations \
+                     (issue #1115), whose cron re-sends a lost or retried job; without it a \
+                     record could stay in its running state",
+                    domain.name
+                ));
+            }
             for binding in &domain.service_bindings {
                 if !settings.deploys(&binding.domain) {
                     return Err(format!(
@@ -209,6 +217,25 @@ pub fn worker_env_sections(config: &DomainConfig, domain: &WorkerDomain) -> Stri
                     ("dead_letter_queue", str_lit(&format!("{name}-dlq"))),
                 ],
             );
+        }
+        if let Some(queue) = &domain.operation_queue {
+            let name = format!("{queue}{suffix}");
+            section.array_table(
+                "queues.producers",
+                &[
+                    ("binding", str_lit(domain.operation_queue_binding)),
+                    ("queue", str_lit(&name)),
+                ],
+            );
+            section.array_table(
+                "queues.consumers",
+                &[
+                    ("queue", str_lit(&name)),
+                    ("max_batch_size", "1".to_string()),
+                    ("max_retries", "0".to_string()),
+                ],
+            );
+            section.table("limits", &[("cpu_ms", "300000".to_string())]);
         }
         for binding in &domain.service_bindings {
             section.array_table(

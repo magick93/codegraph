@@ -64,6 +64,8 @@ pub(super) fn manual_execution(
     service: &str,
     operation: &codegraph_core::types::DddServiceOperation,
     shape: &super::RouteShape<'_>,
+    state: Option<super::types::ServiceOpState>,
+    background: Option<super::background::BackgroundPlan>,
 ) -> Result<super::types::ExecutionKind, String> {
     let op = operation.name.as_str();
     if !shape.record_load {
@@ -84,7 +86,52 @@ pub(super) fn manual_execution(
                 codegraph_naming::escape_rust_keyword(&to_snake_case(&reference.service))
             })
             .collect(),
+        state,
+        begin_unit: shape.statement_functions,
+        background,
     })
+}
+
+/// Whether `domain` holds a routed hand-written operation (issue #1115):
+/// its handlers then also emit every operation's `{fn}_in` callable and the
+/// all-or-nothing bulk create a body composes.
+pub async fn domain_has_manual_op(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    domain: &str,
+) -> bool {
+    if !config
+        .service_ops
+        .values()
+        .any(|entry| entry.implemented == Some(ServiceOpImplementation::Manual))
+    {
+        return false;
+    }
+    let Ok(models) = db.get_ddd_models().await else {
+        return false;
+    };
+    for model in &models {
+        for service in &model.services {
+            for op in &service.operations {
+                if op.is_protected || !manual_config(config, &service.name, &op.name) {
+                    continue;
+                }
+                let Some(title) =
+                    super::bind_entity(model, op, db, &config.defaults.type_suffix).await
+                else {
+                    continue;
+                };
+                if crate::entity_domain::entity_domain(db, config, &title)
+                    .await
+                    .as_deref()
+                    == Some(domain)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Every `[service_ops]` key that names no service operation of the graph,
@@ -449,7 +496,7 @@ mod tests {
         ServiceOpGuardConfig {
             forbid_self: Some(path.to_string()),
             unless_roles: roles.iter().map(|r| r.to_string()).collect(),
-            implemented: None,
+            ..Default::default()
         }
     }
 

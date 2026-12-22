@@ -101,11 +101,10 @@ pub(super) fn body_block(
 /// request commits when it answers `Ok`.
 pub const MANUAL_CONTEXT: &str = "ManualOpContext {";
 
-/// The `manual` arm (issue #1115): the consumer-owned function runs on the
-/// request's unit of work, after the route's gates, with the loaded record
-/// and the request body. It answers the saved aggregate or an `AppError`
-/// (a 4xx is a business refusal; nothing is committed on `Err`).
-pub(super) fn manual_block(op: &ServiceOpRoute, function: &str, module: &str) -> String {
+/// The call of a consumer-owned function (issue #1115) on `unit`, with the
+/// loaded record and the request body, binding `saved`. It answers the saved
+/// aggregate or an `AppError` (a 4xx is a business refusal).
+pub(in crate::ddd::service_ops) fn manual_call(function: &str, module: &str) -> String {
     format!(
         concat!(
             "    // Hand-written operation body (issue #1115): `{module}::{function}` runs\n",
@@ -121,16 +120,27 @@ pub(super) fn manual_block(op: &ServiceOpRoute, function: &str, module: &str) ->
             "    let saved = {module}::{function}(&context, response, body.map(|axum::Json(value)| value))\n",
             "        .await\n",
             "        .map_err(|e| e.with_correlation_id(correlation_id))?;\n",
+        ),
+        module = module,
+        function = function,
+        marker = MANUAL_CONTEXT,
+    )
+}
+
+/// The `manual` arm (issue #1115): [`manual_call`], answering the saved
+/// aggregate.
+pub(super) fn manual_block(op: &ServiceOpRoute, function: &str, module: &str) -> String {
+    let mut block = manual_call(function, module);
+    block.push_str(&format!(
+        concat!(
             "    Ok(axum::Json(serde_json::json!({{\n",
             "        \"data\": saved,\n",
             "        \"meta\": {{ \"correlation_id\": correlation_id.to_string(), \"op\": \"{op}\" }}\n",
             "    }})).into_response())",
         ),
-        module = module,
-        function = function,
-        marker = MANUAL_CONTEXT,
         op = op.op_name,
-    )
+    ));
+    block
 }
 
 #[cfg(test)]
@@ -288,6 +298,7 @@ mod tests {
             publishing_block: None,
             assigned_fields: Vec::new(),
             may_refuse: true,
+            returns_value: false,
             responses: Vec::new(),
         }
     }

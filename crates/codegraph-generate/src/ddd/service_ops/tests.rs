@@ -42,6 +42,7 @@ fn try_lower_exec(
         raises: &raises,
         params: &[],
         throws: &[],
+        statement_functions: false,
     };
     execution_for(op, model, config, "PayRunService", &shape)
 }
@@ -1203,6 +1204,7 @@ fn no_record_load_route_fails_closed() {
         raises: &shape_raises,
         params: &[],
         throws: &[],
+        statement_functions: false,
     };
     let lowering = execution_for(
         &model.services[0].operations[0],

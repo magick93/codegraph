@@ -69,6 +69,8 @@ pub(super) fn route(
         gather: None,
         composite_step: false,
         exec_in_block: String::new(),
+        in_block: String::new(),
+        job_fns: String::new(),
     }
 }
 

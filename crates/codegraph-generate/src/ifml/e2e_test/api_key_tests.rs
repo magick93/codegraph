@@ -44,6 +44,8 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         gather: None,
         composite_step: false,
         exec_in_block: String::new(),
+        in_block: String::new(),
+        job_fns: String::new(),
     };
     let kinds = |legs: Vec<(ActionActKind, Option<(String, String)>)>| {
         legs.into_iter().map(|(k, _)| k).collect::<Vec<_>>()

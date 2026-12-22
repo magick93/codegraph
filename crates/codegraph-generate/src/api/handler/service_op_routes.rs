@@ -32,6 +32,8 @@ pub(super) struct FinishCtx<'a> {
     pub invariant_enforcement: &'a crate::ddd::invariants::InvariantEnforcement,
     pub guard_blocks: &'a GuardBlocks,
     pub invariant_blocks: &'a InvariantBlocks,
+    /// The domain holds a hand-written body (issue #1115).
+    pub composable: bool,
 }
 
 /// Finish the routes in place.
@@ -52,6 +54,7 @@ pub(super) async fn finish_routes(
         invariant_enforcement,
         guard_blocks,
         invariant_blocks,
+        composable,
     } = *ctx;
     // The two arms run INDEPENDENTLY: a root with no own invariants whose
     // aggregate MEMBERS carry them still renders the create block (and its
@@ -73,6 +76,7 @@ pub(super) async fn finish_routes(
             && matches!(
                 route.execution,
                 crate::ddd::service_ops::ExecutionKind::Update { .. }
+                    | crate::ddd::service_ops::ExecutionKind::Manual { state: Some(_), .. }
             )
             && route.record_load
         {
@@ -121,6 +125,13 @@ pub(super) async fn finish_routes(
         if route.composite_step {
             route.exec_in_block = crate::ddd::service_ops::render::render_exec_in_block(route);
         }
+        route.job_fns = crate::ddd::service_ops::render::render_job_fns(route);
+        // Issue #1115: a hand-written body composes the domain's operations
+        // through their `{fn}_in` callables.
+        if composable {
+            route.in_block =
+                crate::ddd::service_ops::render::render_in_block(route).unwrap_or_default();
+        }
     }
     // Host-raised case listeners (pherolang#452): an operation a
     // case listens for signals its domain event once it succeeded.
@@ -136,7 +147,20 @@ pub(super) async fn finish_routes(
                     param_name,
                     &format!("{}.{}", route.service, route.op_name),
                     &events,
+                    crate::cases::events::SignalledAnswer::Response,
                 );
+                if !route.in_block.is_empty() {
+                    route.in_block = crate::cases::events::wrap_with_signals(
+                        &route.in_block,
+                        schema_title,
+                        param_name,
+                        &format!("{}.{}", route.service, route.op_name),
+                        &events,
+                        crate::cases::events::SignalledAnswer::Record(&format!(
+                            "crate::domain::{domain}::{module_name}::dto_response::{entity_name}Response"
+                        )),
+                    );
+                }
             }
         }
     }

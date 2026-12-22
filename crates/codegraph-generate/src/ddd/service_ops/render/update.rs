@@ -71,7 +71,40 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
         block.push_str(invariant);
     }
     block.push('\n');
-    block.push_str(&update_tail(op));
+    block.push_str(&update_write(op));
+    block.push_str(UPDATED_ENVELOPE);
+    block
+}
+
+/// The update arm's answer: the written record in the data envelope.
+const UPDATED_ENVELOPE: &str = concat!(
+    "    Ok(axum::Json(serde_json::json!({\n",
+    "        \"data\": updated,\n",
+    "        \"meta\": { \"correlation_id\": correlation_id.to_string() }\n",
+    "    })).into_response())",
+);
+
+/// A hand-written operation's declared transition (issue #1115), applied
+/// before its body: the kernel decides the target from the loaded record's
+/// state (409 when none is legal), the design invariants see the candidate,
+/// and `response` becomes the moved record.
+pub(super) fn transition_before_body(op: &ServiceOpRoute, state: &ServiceOpState) -> String {
+    let mut block = String::from(concat!(
+        "    // The operation's declared transition runs before the hand-written\n",
+        "    // body, in the same transaction: the body receives the moved record.\n",
+        "    let mut value = serde_json::json!({});\n",
+    ));
+    block.push_str("    let current_state = ");
+    block.push_str(&state.current_expr);
+    block.push_str(";\n");
+    block.push_str(&runtime_construction(op, state));
+    push_named_transition_arm(&mut block, op, state);
+    if let Some(invariant) = &op.invariant_block {
+        block.push_str(invariant.trim_start_matches('\n'));
+        block.push('\n');
+    }
+    block.push_str(&update_write(op));
+    block.push_str("    let response = updated;\n");
     block
 }
 
@@ -199,10 +232,10 @@ fn push_whitelist_arm(block: &mut String, op: &ServiceOpRoute, state: &ServiceOp
     block.push_str("    }\n");
 }
 
-/// The update arm's tail: the DTO decode, the update command, and the reload
-/// envelope. The reload is the parent-scoped read on a nested child route and
+/// The update arm's write: the DTO decode, the update command, and the
+/// reload, binding `updated`. The reload is the parent-scoped read on a nested child route and
 /// carries the `include_deleted` arity when the entity is auditable.
-fn update_tail(op: &ServiceOpRoute) -> String {
+pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
     let facts = &op.render_facts;
     let domain_error = format!("{}Error", to_pascal_case(&facts.domain));
     let mut reload_call = if facts.nested_child {
@@ -257,10 +290,6 @@ fn update_tail(op: &ServiceOpRoute) -> String {
             "                .with_correlation_id(correlation_id)\n",
             "        }})?\n",
             "        .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
-            "    Ok(axum::Json(serde_json::json!({{\n",
-            "        \"data\": updated,\n",
-            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
-            "    }})).into_response())",
         ),
         domain = facts.domain,
         table = facts.entity_table,
@@ -324,10 +353,6 @@ fn update_returning_tail(
             "            .with_correlation_id(correlation_id)\n",
             "    }})?\n",
             "    .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
-            "    Ok(axum::Json(serde_json::json!({{\n",
-            "        \"data\": updated,\n",
-            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n",
-            "    }})).into_response())",
         ),
         domain = facts.domain,
         table = facts.entity_table,

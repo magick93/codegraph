@@ -77,6 +77,7 @@
 //! lowering (abstract bodies, service-to-service/search/finder delegation)
 //! answer 501 naming the gap.
 
+mod background;
 pub mod client_guard;
 mod composite;
 pub(crate) use composite::step_operation;
@@ -104,11 +105,12 @@ mod predicate_tests;
 #[cfg(test)]
 mod tests;
 
+pub use background::{BackgroundPlan, JobTarget, background_config_refusals, job_targets};
 pub use execution::RouteShape;
 pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
-pub(crate) use self_guard::manual_config;
+pub(crate) use self_guard::{domain_has_manual_op, manual_config};
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
     CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,

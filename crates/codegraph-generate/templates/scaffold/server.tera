@@ -474,7 +474,10 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     let _case_timers = crate::cases::timers::spawn(state.clone());
 {% endif %}
 
-{% if has_atproto %}
+{% if has_operation_jobs %}    // Background service operations (issue #1115): runs each committed job
+    // under the session of the request that started it.
+    let _operation_jobs = crate::operation_jobs::spawn(state.clone());
+{% endif %}{% if has_atproto %}
     // AT Protocol live-stream consumers. The rsky firehose is the durable
     // default; setting JETSTREAM_ENABLED=true swaps every per-domain consumer
     // to a Jetstream WebSocket (pre-decoded JSON, collection-filtered) that

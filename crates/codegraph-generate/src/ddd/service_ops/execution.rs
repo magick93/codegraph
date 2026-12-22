@@ -59,6 +59,8 @@ pub struct RouteShape<'a> {
     pub params: &'a [crate::ddd::body_lower::BodyParam],
     /// The operation's declared `throws` set (authored error names).
     pub throws: &'a [String],
+    /// `db_statement_functions` is on: a unit begins lazily (issue #1091).
+    pub statement_functions: bool,
 }
 
 /// The execution lowering. A checked statement body takes precedence
@@ -80,8 +82,40 @@ pub(super) fn execution_for(
 ) -> Result<ExecutionKind, String> {
     // A hand-written body (issue #1115) wins over every generated lowering.
     if super::self_guard::manual_config(config, service, &op.name) {
-        return super::self_guard::manual_execution(service, op, shape);
+        // Its declared `transition` (issue #1115) is the generated `save`
+        // lowering's own: anything that cannot apply it is a named refusal,
+        // never a body that silently runs without the move.
+        let state = match &op.transition {
+            None => None,
+            Some(binding) => match generated_execution(op, model, config, service, shape)? {
+                ExecutionKind::Update { state: Some(state) } if !state.op.is_empty() => Some(state),
+                ExecutionKind::Seam { reason } => return Err(reason),
+                _ => {
+                    return Err(format!(
+                        "service op `{service}.{}` is `implemented = \"manual\"` and declares \
+                         `transition {}`, but `{}` has no `save` that can apply it",
+                        op.name,
+                        binding_spelling(binding),
+                        shape.entity_title
+                    ));
+                }
+            },
+        };
+        let background =
+            super::background::background_plan(op, model, config, service, shape, state.as_ref())?;
+        return super::self_guard::manual_execution(service, op, shape, state, background);
     }
+    generated_execution(op, model, config, service, shape)
+}
+
+/// The lowering codegraph owns: every operation without a hand-written body.
+fn generated_execution(
+    op: &codegraph_core::types::DddServiceOperation,
+    model: &codegraph_core::types::DddModelGraph,
+    config: &DomainConfig,
+    service: &str,
+    shape: &RouteShape<'_>,
+) -> Result<ExecutionKind, String> {
     // A checked body WINS over the delegation lowering (issue #662). The
     // upstream compiler attaches a body only to an operation that declares
     // one, so `bodies` non-empty is the author's explicit intent.

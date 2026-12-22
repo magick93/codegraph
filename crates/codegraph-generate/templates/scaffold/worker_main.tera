@@ -45,7 +45,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dispatcher.run().await;
     });
 {% endif %}
-
+{% if operation_queue %}
+    // Background service operations (issue #1115): the native twin of the
+    // operations queue polls the job table.
+    let _operation_jobs = {{ worker_lib_name }}::operation_jobs::spawn(state.clone());
+{% endif %}
     let app = {{ worker_lib_name }}::worker::router(state);
 
     let addr: std::net::SocketAddr = std::env::var("BIND_ADDR")

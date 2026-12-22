@@ -2562,7 +2562,7 @@ must take the same bump when they land; no live leg yet drives the stale
   `route_generator::tests::hydration_layouts_are_integrated_only` +
   `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
-### Hand-written operation bodies (issue #1115, items 1–3)
+### Hand-written operation bodies (issue #1115)
 
 A service operation whose logic is code, not a `.ddd` statement body (a pay
 run calculation), runs INSIDE the generated route, so it needs no credential
@@ -2653,11 +2653,81 @@ parse error).
     `just ops-manual-read-model`): a payroll read model over `core.rate`,
     executed as `app_user`, returns every row in order, and another org
     sees none of them.
-- **Not yet** (issue #1115 items 4–5): bulk writes of contained lists and
-  sibling aggregates in one statement, and running the body on the domain
-  queue / a Workflow under the initiating request's session. The body can
-  already write through the generated `*_in` handlers, one statement at a
-  time.
+- **One transaction, whatever the flags**: under `db_statement_functions`
+  the exec fn calls `unit.begin_now()` before its first statement
+  (`ExecutionKind::Manual.begin_unit`). A write on an unbegun unit would run
+  alone on the fresh source and survive a later `Err`.
+- **The declared transition runs first**: `calculate => Repo.save transition
+  X.Calculate` on a manual op moves the record before the body
+  (`render/update.rs::transition_before_body`: the kernel probe, 409 when
+  illegal, the design invariants, the write), and the body receives the moved
+  record. Only the authored binding counts; the name and capability
+  heuristics never apply to a manual op.
+- **`service_op_{op}_in(unit, state, api_key_info, headers, <path ids>,
+  body) -> Result<{E}Response, AppError>`**: a generated operation on the
+  body's unit. It runs the route's own steps (load or gather, gates,
+  decisions, transition, invariants, write) and commits nothing. Emitted only
+  in a domain holding a manual op (`domain_has_manual_op`), for operations
+  answering their record: update, statement body, create, read, child
+  `add`/`save`, manual. Not for deletes (call `delete_in`), projections,
+  checked SQL, evaluations, composites, or a body that returns another value.
+  `render/record.rs` derives it from the SAME rendered arm by replacing each
+  data envelope with `Ok(record)`; an answer it does not recognise has no
+  `_in` form. The load/gate prelude is one template
+  (`api/handler/service_op_prelude.tera`).
+- **Bulk writes (item 4)**: `{E}CommandHandler::create_all_in(unit, items,
+  [parent_id,] source)` (`ddd/command_create_all.tera`, same gating) creates
+  N records or none and returns them in order. With statement functions on it
+  is one `cg_bulk_create_{e}` call on the unit's own transaction (never the
+  fresh source), with an item's database error classified by SQLSTATE.
+  Otherwise, and for an entity with hooks or a case start, it loops
+  `create_in`. Both paths name the refused item. The run's contained lists go in one write through
+  `update_returning_in`, or a generated op's `_in` form.
+- **Stable for bodies**: `decisions::{evaluate, export, MODEL_KEYS}` and
+  `decisions::services`. A rename is a breaking change.
+- **Background runs (item 5)**: `run = "background"` with `on_failure = {
+  transition = "Fail", reason = "failureReason" }`
+  (`service_ops/background.rs`).
+  - The request runs the gates, applies the transition and inserts a
+    `platform.operation_job` row (`migrations/026000_operation_jobs.sql`), all
+    in one transaction, and answers 202 with the moved record and `job_id`.
+    The row holds the request's session.
+  - `src/operation_jobs.rs` (`scaffold/operation_jobs.tera` +
+    `operation_jobs/transport.tera`, monolith and each domain worker) claims a job (16 minute lease), checks that the principal
+    still holds that session (key active; membership AND role unchanged), then
+    runs the body through `{fn}_job` on a unit installing exactly that
+    session. The request's gates do not run again. The run locks its job
+    row for the whole transaction and writes the success mark in it; a claim
+    skips a locked row. So two runs never overlap (they would deadlock on the
+    record), and a redelivered job commits once.
+  - A 4xx is final; anything else is tried 3 times (10 s, then 60 s). A run
+    that cannot finish goes through `{fn}_failed`: the failure transition and
+    the reason (an internal error only by its code). It uses the recorded
+    session, or the job's organization with no principal when that session
+    was revoked. That fallback never runs the body.
+  - Transport: a Cloudflare Queue `{app}-{domain}-operations` (binding
+    `OPERATION_QUEUE`, one message per batch, `[limits] cpu_ms = 300000`)
+    carries the job id. The every-minute cron re-sends due jobs, so an
+    environment with `crons = false` is refused. Natively a tokio loop polls
+    (`OPERATION_JOB_POLL_SECS`, default 5) and an enqueue wakes it.
+  - Refused by name: no `implemented = "manual"`, no declared transition, no
+    `on_failure`, a failure transition that does not leave the entered state,
+    a reason that is not a writable optional `String`, a nested child entity,
+    a SQLite target.
+- **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
+  refusal above) + `service_ops_compile_gate -- --ignored
+  generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
+  settings) + `statement_count_runtime_tests -- --ignored`, whose four legs
+  (both providers, both flag settings) drive the bodies in
+  `tests/fixtures/manual_op_gate` over HTTP and Postgres: rollback after a
+  write, a failing bulk item, two organizations' jobs at once, a lease
+  that ran out under a live run, a refusal, three crashes, an interrupted
+  run, a revoked key, a changed role. The function legs write 2 or 10 records in the same number of
+  statements. The worker legs also check the crate for wasm32.
+- **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
+  compile-checked). **Deferred**: background ops on nested child entities, a
+  job-status route, retention of finished job rows (each keeps its request
+  body), a Workflow transport, `.ddd` syntax for these settings.
 
 ### The collection add loads the parent first (issue #692)
 

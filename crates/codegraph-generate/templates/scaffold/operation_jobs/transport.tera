@@ -1,0 +1,79 @@
+{% if worker_queue_binding %}
+/// The queue message: the job's id. The row holds everything else.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JobMessage {
+    pub job_id: Uuid,
+}
+
+/// Send job `id` to this domain's operations queue. A send that fails is
+/// logged: the cron re-sends every due job.
+#[cfg(target_arch = "wasm32")]
+async fn wake(state: &AppState, id: Uuid) {
+    // `Queue::send` awaits a JS promise (`!Send`): run it on the worker event
+    // loop and await its answer.
+    let env = state.env.clone();
+    let (tx, rx) = futures_channel::oneshot::channel();
+    worker::wasm_bindgen_futures::spawn_local(async move {
+        let sent = match env.queue("{{ worker_queue_binding }}") {
+            Ok(queue) => queue.send(JobMessage { job_id: id }).await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = tx.send(sent);
+    });
+    match rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(job_id = %id, "operation job not queued, the cron will re-send it: {e}"),
+        Err(_) => tracing::warn!(job_id = %id, "operation job not queued, the cron will re-send it"),
+    }
+}
+
+/// Re-send the domain's due jobs (the cron). A job already running is not
+/// due, and a claim takes a job once, so a repeated message is harmless.
+#[cfg(target_arch = "wasm32")]
+pub async fn sweep(state: &AppState, domain: &str) -> Result<(), JobError> {
+    for id in due(state, domain).await? {
+        wake(state, id).await;
+    }
+    Ok(())
+}
+{% endif %}
+{% if worker_queue_binding %}#[cfg(not(target_arch = "wasm32"))]
+{% endif %}static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Wake the polling loop: a job was committed.
+{% if worker_queue_binding %}#[cfg(not(target_arch = "wasm32"))]
+{% endif %}async fn wake(_state: &AppState, _id: Uuid) {
+    WAKE.notify_one();
+}
+
+/// Run due jobs until the process ends: woken by an enqueue, else every
+/// `OPERATION_JOB_POLL_SECS` (default 5). Each job runs on its own task, so
+/// one that panics or runs long holds up no other.
+{% if worker_queue_binding %}#[cfg(not(target_arch = "wasm32"))]
+{% endif %}pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
+    let poll = std::env::var("OPERATION_JOB_POLL_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(5);
+    tokio::spawn(async move {
+        loop {
+            for domain in [{% for domain in domains %}"{{ domain }}"{% if not loop.last %}, {% endif %}{% endfor %}] {
+                match due(&state, domain).await {
+                    Ok(ids) => {
+                        for id in ids {
+                            let state = state.clone();
+                            tokio::spawn(async move {
+                                if let Err(e) = run(&state, id).await {
+                                    tracing::error!(job_id = %id, "background operation not settled: {e}");
+                                }
+                            });
+                        }
+                    }
+                    Err(e) => tracing::warn!(domain, "operation job poll failed: {e}"),
+                }
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(poll), WAKE.notified()).await;
+        }
+    })
+}

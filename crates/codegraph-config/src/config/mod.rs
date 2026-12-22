@@ -144,6 +144,35 @@ pub struct ServiceOpGuardConfig {
     /// consumer-owned function on the request's unit of work in place of
     /// the generated body. The `.ddd` grammar cannot spell it yet.
     pub implemented: Option<ServiceOpImplementation>,
+    /// Where the hand-written body runs (issue #1115): in the request
+    /// (default), or in the background under the request's session.
+    pub run: ServiceOpRun,
+    /// What a background run that cannot finish does to the record.
+    pub on_failure: Option<ServiceOpFailure>,
+}
+
+/// Where a hand-written operation's body runs (issue #1115).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceOpRun {
+    /// Inside the request that called the operation.
+    #[default]
+    Request,
+    /// As a job: the request applies the operation's declared transition,
+    /// records the job in the same transaction and answers 202. The body
+    /// then runs under the session of that request.
+    Background,
+}
+
+/// `on_failure = { transition = "Fail", reason = "failureReason" }`: how a
+/// background run that cannot finish is recorded (issue #1115).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceOpFailure {
+    /// The machine trigger that moves the record out of its running state.
+    pub transition: String,
+    /// The optional `String` field that receives the reason.
+    pub reason: String,
 }
 
 impl ServiceOpGuardConfig {

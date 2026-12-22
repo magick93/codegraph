@@ -15,7 +15,9 @@ pub mod workflow_client;
 pub mod error;
 /// Request unit of work: one transaction per request (issue #1086).
 pub mod uow;
-pub mod middleware;
+{% if operation_queue %}/// Background service operations (issue #1115).
+pub mod operation_jobs;
+{% endif %}pub mod middleware;
 // Routers reference the metrics middleware at the crate root (monolith
 // layout); re-export the nested worker module so both paths resolve.
 pub use middleware::metrics_middleware;

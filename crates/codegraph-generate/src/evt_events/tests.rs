@@ -773,6 +773,7 @@ fn scaffold_ctx(has_events: bool) -> ScaffoldContext {
         has_function_events: false,
         has_media: false,
         has_machine_guards: false,
+        has_operation_jobs: false,
         seed_crate_path: String::new(),
         migration_strategy: "sea-orm".to_string(),
     }

@@ -26,10 +26,14 @@
 mod basic;
 
 pub use basic::MANUAL_CONTEXT;
+pub(super) use basic::manual_call;
+pub use record::render_in_block;
+pub(super) use update::update_write;
 mod child_op;
 mod composite;
 mod create;
 mod projection;
+mod record;
 mod sql_read;
 mod update;
 
@@ -132,8 +136,22 @@ fn render_execution_arm(op: &ServiceOpRoute) -> String {
         ExecutionKind::Evaluate { plan } => sql_read::evaluate_block(op, plan),
         ExecutionKind::Composite { plan } => composite::composite_block(op, plan),
         ExecutionKind::Manual {
-            function, module, ..
-        } => basic::manual_block(op, function, module),
+            function,
+            module,
+            state,
+            background,
+            ..
+        } => {
+            let mut block = String::new();
+            if let Some(state) = state {
+                block.push_str(&update::transition_before_body(op, state));
+            }
+            block.push_str(&match background {
+                Some(plan) => super::background::enqueue_block(op, plan),
+                None => basic::manual_block(op, function, module),
+            });
+            block
+        }
     }
 }
 
@@ -164,6 +182,44 @@ pub(super) const REQUEST_VALIDATE_BLOCK: &str = concat!(
     "            .with_correlation_id(correlation_id));\n",
     "    }\n",
 );
+
+/// A background operation's job callables (issue #1115); empty for every
+/// other operation.
+#[must_use]
+pub fn render_job_fns(op: &ServiceOpRoute) -> String {
+    match &op.execution {
+        ExecutionKind::Manual {
+            function,
+            module,
+            background: Some(plan),
+            ..
+        } => super::background::job_fns(op, plan, function, module),
+        _ => String::new(),
+    }
+}
+
+/// The record load of a top-level entity, binding `response` (404 when the
+/// session cannot see it).
+pub(super) fn load_call(facts: &ExecutionRenderFacts) -> String {
+    format!(
+        concat!(
+            "    let response = state.{domain}_{table}_queries\n",
+            "        .find_by_id({id}{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .await\n",
+            "        .map_err(|e: {domain_error}| {{\n",
+            "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?\n",
+            "        .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        id = facts.id_param,
+        audit = audit_arity(facts),
+        domain_error = domain_error(facts),
+        entity = facts.entity_name,
+    )
+}
 
 /// The `{Domain}Error` type the emitted `map_err` closures annotate.
 pub(super) fn domain_error(facts: &ExecutionRenderFacts) -> String {
@@ -230,6 +286,7 @@ mod tests {
                         publishing_block: None,
                         assigned_fields: Vec::new(),
                         may_refuse: false,
+                        returns_value: false,
                         responses: Vec::new(),
                     }),
                 },

@@ -388,6 +388,20 @@ pub enum ExecutionKind {
         /// The decision services the op `invokes`, as typed function names
         /// under the domain's `decisions::services` module (issue #1115).
         decisions: Vec<String>,
+        /// The op's declared `transition`, applied before the body runs
+        /// (issue #1115): the body receives the moved record. `None` when
+        /// the op declares none — a name match is never inferred here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<ServiceOpState>,
+        /// The unit begins before the first statement (issue #1115): under
+        /// `db_statement_functions` a write on an unbegun unit would run
+        /// alone and survive a later `Err`.
+        #[serde(default)]
+        begin_unit: bool,
+        /// The body runs as a job under this request's session (issue
+        /// #1115); `None` runs it in the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<super::background::BackgroundPlan>,
     },
     /// No executable lowering; the route answers 501 naming the gap.
     Seam { reason: String },
@@ -858,6 +872,16 @@ pub struct ServiceOpRoute {
     /// an op that is no composite step.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub exec_in_block: String,
+    /// The pre-rendered body of the operation's `{fn}_in` callable (issue
+    /// #1115): the same lowering on a CALLER's unit of work, answering the
+    /// record. Set only in a domain holding a hand-written body, for an op
+    /// that answers its entity's record.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub in_block: String,
+    /// The pre-rendered callables a background operation's job runner uses
+    /// (issue #1115): `{fn}_job` and `{fn}_failed`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub job_fns: String,
 }
 
 /// The compact injected-scope guard facts the hurl contract's planner

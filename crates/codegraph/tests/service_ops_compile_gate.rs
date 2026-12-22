@@ -211,7 +211,13 @@ async fn generated_app_with_service_ops_compiles() {
 #[tokio::test]
 #[ignore = "slow: cargo check over the generated app; needs the full dep stack"]
 async fn generated_app_with_manual_operation_bodies_compiles() {
-    let fixture = write_fixture_in("manual_ops_gate", PAYROLL_DDD);
+    // `approve` declares its transition, so the route applies it first.
+    let ddd = PAYROLL_DDD.replace(
+        "approve => PayRunRepository.save capability ApprovePayRun;",
+        "approve => PayRunRepository.save capability ApprovePayRun transition Approve;",
+    );
+    assert_ne!(ddd, PAYROLL_DDD, "the fixture's `approve` delegation moved");
+    let fixture = write_fixture_in("manual_ops_gate", &ddd);
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manual_ops");
     let mut config = fs::read_to_string(&fixture.config).unwrap();
     config.push_str(&format!(
@@ -229,41 +235,53 @@ dir = "{}"
     ));
     fs::write(&fixture.config, config).unwrap();
 
-    let out_dir = gate_tempdir();
-    let output = out_dir.path().join("app");
-    fs::create_dir_all(&output).unwrap();
-    let profiles_path = write_profiles(fixture.config.parent().unwrap());
-    codegraph::driver::run(codegraph::driver::RunArgs {
-        config_path: &fixture.config,
-        output: &output,
-        sources: codegraph::driver::SourceArgs {
-            mox_files: std::slice::from_ref(&fixture.mox),
-            ddd_files: std::slice::from_ref(&fixture.ddd),
-            ..Default::default()
-        },
-        generation: codegraph::driver::GenerationArgs::default(),
-        execution: codegraph::driver::ExecutionArgs {
-            profiles_config_path: Some(profiles_path),
-            no_post_gen: true,
-            ..Default::default()
-        },
-    })
-    .await
-    .expect("generation over the manual-ops fixture must succeed");
+    for features in ["", "db_statement_functions = true\n"] {
+        let out_dir = gate_tempdir();
+        let output = out_dir.path().join("app");
+        fs::create_dir_all(&output).unwrap();
+        let profiles_path = write_profiles_with(fixture.config.parent().unwrap(), false, features);
+        codegraph::driver::run(codegraph::driver::RunArgs {
+            config_path: &fixture.config,
+            output: &output,
+            sources: codegraph::driver::SourceArgs {
+                mox_files: std::slice::from_ref(&fixture.mox),
+                ddd_files: std::slice::from_ref(&fixture.ddd),
+                ..Default::default()
+            },
+            generation: codegraph::driver::GenerationArgs::default(),
+            execution: codegraph::driver::ExecutionArgs {
+                profiles_config_path: Some(profiles_path),
+                no_post_gen: true,
+                ..Default::default()
+            },
+        })
+        .await
+        .expect("generation over the manual-ops fixture must succeed");
 
-    let body = fs::read_to_string(output.join("src/domain/payroll/pay_run/manual_ops.rs")).unwrap();
-    assert!(
-        body.contains("update_in(context.unit"),
-        "the committed body is copied"
-    );
-    let handler = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
-    assert!(
-        handler.contains("manual_ops::approve(&context, response"),
-        "{handler}"
-    );
+        let body =
+            fs::read_to_string(output.join("src/domain/payroll/pay_run/manual_ops.rs")).unwrap();
+        assert!(
+            body.contains("update_in(context.unit"),
+            "the committed body is copied"
+        );
+        let handler =
+            fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
+        assert!(
+            handler.contains("manual_ops::approve(&context, response"),
+            "{handler}"
+        );
 
-    codegraph::driver::check_generated_output_warning_free(&output)
-        .expect("the generated app with hand-written bodies must pass the compile gate");
+        // Under the flag a write on an unbegun unit would survive a later `Err`:
+        // the exec fn begins it before its first statement.
+        assert_eq!(
+            handler.contains("unit.begin_now().await"),
+            !features.is_empty(),
+            "{handler}"
+        );
+
+        codegraph::driver::check_generated_output_warning_free(&output)
+            .expect("the generated app with hand-written bodies must pass the compile gate");
+    }
 }
 
 /// Issue #660: the AUTHORED-BINDING plane compiles. The same app recipe over
