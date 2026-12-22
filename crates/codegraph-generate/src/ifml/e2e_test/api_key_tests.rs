@@ -26,6 +26,7 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
         authorize_async: false,
         authorize_unit: false,
         self_guard_block: String::new(),
+        separation: None,
         client_guard: None,
         client_caller_guard: None,
         api_key: ApiKeyGate::Denied {

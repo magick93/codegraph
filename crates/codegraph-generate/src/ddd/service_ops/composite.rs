@@ -303,6 +303,7 @@ async fn composite_route(
         authorize_async: false,
         authorize_unit: false,
         self_guard_block: String::new(),
+        separation: None,
         client_guard: None,
         client_caller_guard: None,
         api_key: super::policy::api_key_gate(ctx.surface, &op.capabilities),
@@ -322,6 +323,16 @@ async fn composite_route(
         in_block: String::new(),
         job_fns: String::new(),
     };
+    // Issue #968: refused by name — a composite writes several records.
+    super::separation::attach(
+        &mut route,
+        &super::separation::AttachInput {
+            rbac: ctx.config.rbac.as_ref(),
+            record_type: "",
+            row_lock: ctx.body.row_lock,
+            key_bypass: true,
+        },
+    )?;
     route.execution_block = super::render::render_execution_block(&route);
     Ok(route)
 }

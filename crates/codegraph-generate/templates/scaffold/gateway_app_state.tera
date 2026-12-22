@@ -78,5 +78,7 @@ where
 {% if gateway_auth_routes %}        .route("/api/{{ project.api_version }}/auth/{*rest}", axum::routing::any(unavailable.clone()))
         .route("/api/{{ project.api_version }}/api-keys", axum::routing::any(unavailable.clone()))
         .route("/api/{{ project.api_version }}/api-keys/{*rest}", axum::routing::any(unavailable.clone()))
-{% endif %}{% if project.has_extension_points %}        .route("/api/{{ project.api_version }}/integrations/{*rest}", axum::routing::any(unavailable.clone()))
+{% if separation_of_duties | default(value=false) %}        .route("/api/{{ project.api_version }}/separation-of-duties", axum::routing::any(unavailable.clone()))
+        .route("/api/{{ project.api_version }}/separation-of-duties/{*rest}", axum::routing::any(unavailable.clone()))
+{% endif %}{% endif %}{% if project.has_extension_points %}        .route("/api/{{ project.api_version }}/integrations/{*rest}", axum::routing::any(unavailable.clone()))
 {% endif %}}

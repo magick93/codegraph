@@ -26,6 +26,9 @@ use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped, rust_strin
 pub(crate) struct PolicySurface {
     pub roles: BTreeMap<String, BTreeMap<String, Vec<Option<String>>>>,
     pub never_both: Vec<Vec<String>>,
+    /// The `[rbac.separation_of_duties]` pairs (issue #968): decided per
+    /// person and record at run time, so they are not in `never_both`.
+    pub per_record_pairs: Vec<Vec<String>>,
     /// `api_key_mode = "agent" | "per_key"`: key sessions carrying the
     /// `"api_key"` role are AGENT principals with their own arm.
     pub agent_mode: bool,
@@ -67,6 +70,7 @@ impl PolicySurface {
             return Ok(Some(Self {
                 roles,
                 never_both: Vec::new(),
+                per_record_pairs: Vec::new(),
                 agent_mode,
                 key_bypass,
             }));
@@ -138,7 +142,11 @@ impl PolicySurface {
             .unwrap_or_default();
         Ok(Some(Self {
             roles,
-            never_both,
+            never_both: crate::separation_of_duties::role_level_groups(rbac, never_both),
+            per_record_pairs: crate::separation_of_duties::rules(rbac)
+                .into_iter()
+                .map(|rule| rule.pair.to_vec())
+                .collect(),
             agent_mode,
             key_bypass,
         }))

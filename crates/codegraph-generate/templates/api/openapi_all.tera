@@ -66,7 +66,9 @@ use utoipa::OpenApi;
         crate::api::auth_routes::list_api_keys,
         crate::api::auth_routes::create_api_key,
         crate::api::auth_routes::revoke_api_key,
-{% endif %}    ),
+{% if separation_of_duties | default(value=false) %}        crate::api::auth_routes::list_separation_rules,
+        crate::api::auth_routes::set_separation_rule,
+{% endif %}{% endif %}    ),
     components(schemas(
 {% if auth_routes %}        crate::api::auth_routes::Whoami,
         crate::api::auth_routes::WhoamiApiKey,
@@ -78,7 +80,11 @@ use utoipa::OpenApi;
         crate::api::auth_routes::CreateApiKeyRequest,
         crate::api::auth_routes::CreatedApiKey,
         crate::api::auth_routes::CreatedApiKeyResponse,
-{% endif %}{% for domain in domains %}
+{% if separation_of_duties | default(value=false) %}        crate::api::auth_routes::SeparationRuleView,
+        crate::api::auth_routes::SeparationRuleListResponse,
+        crate::api::auth_routes::SeparationRuleResponse,
+        crate::api::auth_routes::SetSeparationRuleRequest,
+{% endif %}{% endif %}{% for domain in domains %}
 {% for entity in domain.entities %}
 {% if entity.has_create %}
         crate::domain::{{ domain.name }}::{{ entity.module_name }}::dto_create::Create{{ entity.entity_name }}Request,

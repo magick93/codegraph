@@ -248,6 +248,39 @@ pub struct RbacConfig {
     /// ```
     #[serde(default)]
     pub role_actors: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Separation of duties per record (issue #968): the same PERSON may not
+    /// perform both sides of a pair on one record. Unlike the `.actor`
+    /// policy's `never_both`, one role may hold both capabilities.
+    ///
+    /// ```toml
+    /// [rbac.separation_of_duties]
+    /// pay_run_approval = { pair = ["PreparePayRun", "ApprovePayRun"], default = "enforced", tenant_configurable = true }
+    /// ```
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub separation_of_duties: std::collections::BTreeMap<String, SeparationRule>,
+}
+
+/// One `[rbac.separation_of_duties]` rule (issue #968).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeparationRule {
+    /// The two capabilities one person may not both exercise on a record.
+    pub pair: [String; 2],
+    /// Whether an organization that changed nothing is bound by the rule.
+    #[serde(default)]
+    pub default: SeparationDefault,
+    /// Whether an organization's administrators may switch the rule.
+    #[serde(default)]
+    pub tenant_configurable: bool,
+}
+
+/// A rule's state for an organization that changed nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeparationDefault {
+    #[default]
+    Enforced,
+    Off,
 }
 
 impl RbacConfig {

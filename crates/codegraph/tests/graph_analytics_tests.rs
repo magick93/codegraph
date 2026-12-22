@@ -26,8 +26,8 @@ mod test_framework;
 use std::path::{Path, PathBuf};
 
 use codegraph::doctor_graph::{
-    analyze_sweeps, build_model_from, gather_artifacts, load_graph_artifact, parse_reach_spec,
-    run_reachability,
+    analyze_sweeps, analyze_sweeps_with, build_model_from, gather_artifacts, load_graph_artifact,
+    parse_reach_spec, run_reachability,
 };
 use codegraph::init::commands::{DoctorArgs, cmd_doctor};
 use phero_ir::graph::GraphModel;
@@ -84,6 +84,31 @@ fn sod_violation_found_across_merged_policies() {
         "detail says the pair was declared: {}",
         finding.detail
     );
+}
+
+/// Issue #968: a pair `[rbac.separation_of_duties]` checks per person and
+/// record may be held by one actor; any other declared pair stays a finding.
+#[test]
+fn a_pair_checked_per_record_is_no_finding() {
+    let gather = gather_artifacts(
+        &[fixture_path("app.mox")],
+        &[],
+        &[],
+        &[],
+        &[fixture_path("sod.ifml")],
+    );
+    let model = build_model_from(&gather).expect("graph model builds");
+    let rbac = |pair: &str| {
+        codegraph_config::config::parse_domain_config_str(&format!(
+            "[domains]\n[rbac.separation_of_duties]\ntickets = {{ pair = {pair} }}\n"
+        ))
+        .expect("config parses")
+        .rbac
+    };
+    let covered = rbac(r#"["ResolveTicket", "ReadTicket"]"#);
+    assert_eq!(analyze_sweeps_with(&model, covered.as_ref()), Vec::new());
+    let other = rbac(r#"["ResolveTicket", "CloseTicket"]"#);
+    assert_eq!(analyze_sweeps_with(&model, other.as_ref()).len(), 1);
 }
 
 /// The dead capability is a finding; the latent one deliberately is not;

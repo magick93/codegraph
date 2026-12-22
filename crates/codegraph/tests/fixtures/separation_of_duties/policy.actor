@@ -1,0 +1,15 @@
+import "payroll.mox"
+
+// One actor holds both sides: `[rbac.separation_of_duties]` in domains.toml
+// decides per person and pay run, not per role.
+actors Payroll {
+    actor PayrollAdmin
+
+    capability PreparePayRun on PayRunType
+    capability ApprovePayRun on PayRunType
+
+    grant PayrollAdmin {
+        permit PreparePayRun
+        permit ApprovePayRun
+    }
+}

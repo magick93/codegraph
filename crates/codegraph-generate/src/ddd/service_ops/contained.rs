@@ -415,6 +415,7 @@ pub(super) async fn contained_child_routes(
                     authorize_async: false,
                     authorize_unit: false,
                     self_guard_block: String::new(),
+                    separation: None,
                     client_guard: None,
                     client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
@@ -434,6 +435,15 @@ pub(super) async fn contained_child_routes(
                     in_block: String::new(),
                     job_fns: String::new(),
                 };
+                super::separation::attach(
+                    &mut route,
+                    &super::separation::AttachInput {
+                        rbac: config.rbac.as_ref(),
+                        record_type: &format!("{domain}.{module_name}"),
+                        row_lock,
+                        key_bypass: surface.is_none_or(|policy| policy.key_bypass),
+                    },
+                )?;
                 route.execution_block = super::render::render_execution_block(&route);
                 routes.push(route);
             }

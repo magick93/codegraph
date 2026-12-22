@@ -41,7 +41,15 @@ pub fn auth_routes() -> axum::Router<AppState> {
             axum::routing::get(list_api_keys).post(create_api_key),
         )
         .route("/api-keys/{id}", axum::routing::delete(revoke_api_key))
-}
+{% if separation_rules | default(value=[]) | length > 0 %}        .route(
+            "/separation-of-duties",
+            axum::routing::get(list_separation_rules),
+        )
+        .route(
+            "/separation-of-duties/{rule}",
+            axum::routing::put(set_separation_rule),
+        )
+{% endif %}}
 
 /// The caller's identity.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -445,3 +453,4 @@ fn db_error(e: sea_orm::DbErr) -> AppError {
         DbErrorClass::Internal(_) => AppError::internal("API key operation failed"),
     }
 }
+{% if separation_rules | default(value=[]) | length > 0 %}{% include "api/separation_of_duties_routes.tera" %}{% endif %}

@@ -1071,3 +1071,41 @@ fn all_binding_values_parse_and_sql_sqlite_refusal_is_target_aware() {
     let config = parse_domain_config_str(toml).unwrap();
     config.functions.validate_for_target("postgres").unwrap();
 }
+
+#[test]
+fn separation_of_duties_rules_parse_and_bad_ones_are_refused() {
+    let parse = |rule: &str| {
+        parse_domain_config_str(&format!("[domains]\n[rbac.separation_of_duties]\n{rule}\n"))
+    };
+    let config = parse(r#"approval = { pair = ["Prepare", "Approve"], default = "off", tenant_configurable = true }"#)
+        .expect("the rule parses");
+    let rule = &config.rbac.unwrap().separation_of_duties["approval"];
+    assert_eq!(rule.default, SeparationDefault::Off);
+    assert!(rule.tenant_configurable);
+
+    for (rule, reason) in [
+        (r#"approval = { pair = ["Prepare", "Prepare"] }"#, "twice"),
+        (r#"approval = { pair = ["Prepare"] }"#, "length"),
+        (
+            r#"approval = { pair = ["A", "B"], default = "off" }"#,
+            "would never apply",
+        ),
+        (
+            r#"approval = { pair = ["A", "B"], default = "maybe" }"#,
+            "maybe",
+        ),
+        (
+            r#"approval = { pair = ["A", "B"], tenant = true }"#,
+            "tenant",
+        ),
+        (r#""Pay Run" = { pair = ["A", "B"] }"#, "a rule name uses"),
+        (r#"approval = { pair = ["A b", "B"] }"#, "not a capability"),
+        (
+            "one = { pair = [\"A\", \"B\"] }\ntwo = { pair = [\"B\", \"A\"] }",
+            "already names this pair",
+        ),
+    ] {
+        let error = parse(rule).expect_err(rule).to_string();
+        assert!(error.contains(reason), "{rule}: {error}");
+    }
+}

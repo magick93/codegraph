@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-separation-of-duties ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -385,6 +385,23 @@ ops-service-ops-hurl:
         exit 0
     fi
     cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
+
+ops-separation-of-duties:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Separation of duties per record (issue #968): the emitted contracts with
+    # API keys, and two signed-in users, with and without statement functions.
+    # Same prerequisites as ops-service-ops-hurl.
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping separation_of_duties_tests"
+        exit 0
+    fi
+    if ! command -v hurl >/dev/null 2>&1; then
+        echo "WARN ops — hurl not installed; skipping separation_of_duties_tests (CI installs the 8.1.0 .deb)"
+        exit 0
+    fi
+    cargo test -p codegraph --test separation_of_duties_tests -- --ignored --nocapture
 
 ops-producer-monolith:
     #!/usr/bin/env bash

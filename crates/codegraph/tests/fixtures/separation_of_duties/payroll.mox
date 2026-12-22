@@ -1,0 +1,20 @@
+package payroll
+
+enum PayRunStatus {
+    Draft = 0
+    Prepared = 1
+    Approved = 2
+}
+
+class PayRunType {
+    String payRunNumber
+    PayRunStatus payRunStatus
+    int total
+    refers PayRunLineType[] lines opposite payRun
+}
+
+class PayRunLineType {
+    String lineNumber
+    int amount
+    refers PayRunType[0..1] payRun opposite lines
+}

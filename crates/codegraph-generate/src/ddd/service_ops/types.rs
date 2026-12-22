@@ -777,6 +777,11 @@ pub struct ServiceOpRoute {
     /// record. Empty when the op declares none (byte-identical handler).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub self_guard_block: String,
+    /// The separation-of-duties gate (issue #968): refuses the caller who
+    /// performed the other side of a configured pair on this record, else
+    /// records the duty. `None` for a read and for an op no rule names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separation: Option<super::separation::SeparationGate>,
     /// The op-level `when` guard as TypeScript over the bound record
     /// ([`super::client_guard::RECORD`] placeholder), when the record alone
     /// decides it (issue #1113): the UI hides the action it would refuse.

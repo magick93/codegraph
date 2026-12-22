@@ -2562,6 +2562,67 @@ must take the same bump when they land; no live leg yet drives the stale
   `route_generator::tests::hydration_layouts_are_integrated_only` +
   `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
+### Separation of duties per person and record (issue #968)
+
+`never_both` in a `.actor` policy is decided per ROLE at generation time, and
+pherolang refuses one actor holding both sides. A pair moved to
+`domains.toml` is decided per PERSON at run time, and an organization may
+switch it off:
+
+```toml
+[rbac.separation_of_duties]
+pay_run_approval = { pair = ["PreparePayRun", "ApprovePayRun"], default = "enforced", tenant_configurable = true }
+```
+
+- **Migrating a pair**: delete its `never_both` from the `.actor` file and
+  add the rule. One role may then hold both capabilities.
+  `separation_of_duties::role_level_groups` takes a configured pair out of
+  every role-level check (service-op arms, the static case forbids), and
+  doctor's `separationOfDuty` analytic skips it (`analyze_sweeps_with`), so a
+  pair declared in two merged policies is covered too.
+- **The gate** (`ddd/service_ops/separation.rs`, `ServiceOpRoute.separation`):
+  one `SELECT platform.separation_of_duties_gate(…)` on the request's own
+  unit, last in the prelude (after authorize and the caller guard), so `_exec`
+  and the #1115 `_in` forms both run it. The function takes a per-record
+  advisory lock, refuses (403 naming the rule and both capabilities) whoever
+  performed the other side, else inserts the ledger row. A failed or 409
+  operation rolls its row back.
+  - **The record**: the operation's own; the aggregate ROOT for a child
+    operation; the new row for a create-shaped op (recorded after the insert).
+  - Reads (`findById`, projections, checked SQL, evaluations) and 501 seams
+    perform no duty. CRUD writes are not duties either.
+  - **The principal** is the user; an API key is the user who created it, else
+    its own. Under `api_key_mode = "bypass"` keys are recorded but not refused.
+- **SQL**: `027000_separation_of_duties.sql` (both topologies, only with a
+  rule): the ledger, the per-organization setting, and the log of setting
+  changes. `app_user` has SELECT policies only; writes go through the
+  `SECURITY DEFINER` functions. Records older than the migration have no
+  ledger rows, so their second step is not refused.
+- **The opt-out**: `GET /api/{v}/separation-of-duties`, `PUT
+  …/{rule} {"enforced": false}` (`api/separation_of_duties_routes.tera`,
+  included by the monolith and gateway auth routes). Admits
+  `authz::admin_roles`, or a key scope `platform.separation_of_duties.*`. A
+  rule without `tenant_configurable` answers 403.
+- **Refusals**: `separation_refusals` (check `separation_of_duties`): a side no
+  writing routed operation carries, two sides that never share a record, an
+  operation holding both, a composite holding one.
+  `separation_of_duties::project_refusals`: SQLite, or `tenant_configurable`
+  without the auth routes.
+- **hurl**: `07_separation_of_duties.hurl` (the settings), and, under `agent` /
+  `per_key`, the actions contract's three legs: same key 403, a second minted
+  key 200, and the same key 200 on a fresh record with the rule off
+  (`api/hurl_contract/separation.rs`).
+- **Cases**: the pair keeps its per-instance Cedar forbids
+  (`CaseCedarPlan::instance_partners`). They do NOT read the organization's
+  opt-out: an opted-out user is still refused inside one case instance.
+- **Gates**: `cargo test -p codegraph --test separation_of_duties_tests`, and
+  `-- --ignored` (ops `live-b`, `just ops-separation-of-duties`: both
+  transaction shapes, the emitted contracts, two JWT users, the change log, and
+  simultaneous duties); the worker fixture carries a rule
+  (`worker_wasm_compile_tests -- --ignored`).
+- **Recorded**: a settings page in the generated UI, hiding the action button
+  from the refused user, and a `.actor` spelling.
+
 ### Hand-written operation bodies (issue #1115)
 
 A service operation whose logic is code, not a `.ddd` statement body (a pay

@@ -465,11 +465,34 @@ pub fn load_graph_artifact(path: &Path) -> std::result::Result<GraphModel, Strin
 /// Findings are DEFINITE negatives only — `unknown` and `latent` records
 /// never surface (upstream's `Finding` contract).
 pub fn analyze_sweeps(model: &GraphModel) -> Vec<GraphFinding> {
+    analyze_sweeps_with(model, None)
+}
+
+/// [`analyze_sweeps`], leaving out the separation-of-duty findings of the
+/// pairs `[rbac.separation_of_duties]` checks per person and record at run
+/// time (issue #968): there one actor may hold both sides.
+pub fn analyze_sweeps_with(
+    model: &GraphModel,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
+) -> Vec<GraphFinding> {
     let index = GraphIndex::new(model);
     let mut findings = Vec::new();
 
     if let Ok(envelope) = separation_of_duty(&index, &SeparationOfDutyOptions::default()) {
         for result in &envelope.results {
+            let side = |index: usize| {
+                result
+                    .pair
+                    .get(index)
+                    .and_then(|id| {
+                        id.rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .next()
+                    })
+                    .unwrap_or_default()
+            };
+            if codegraph_generate::separation_of_duties::covers(rbac, side(0), side(1)) {
+                continue;
+            }
             for violation in &result.violations {
                 findings.push(GraphFinding {
                     analytic: "separationOfDuty",
@@ -650,6 +673,7 @@ pub(crate) fn check_graph_plane(
     args: &DoctorArgs,
     mox: &MoxSources,
     cross: &UnionGather,
+    rbac: Option<&codegraph_config::config::RbacConfig>,
 ) -> (usize, usize) {
     // The sweeps need policy artifacts (or a committed artifact that
     // carries them); the queries/emit flags demand the plane on their own.
@@ -707,7 +731,7 @@ pub(crate) fn check_graph_plane(
 
     let mut findings: Vec<GraphFinding> = Vec::new();
     if sweep_inputs {
-        findings.extend(analyze_sweeps(&model));
+        findings.extend(analyze_sweeps_with(&model, rbac));
     }
 
     for spec in &args.graph_reachability {

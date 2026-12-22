@@ -53,6 +53,7 @@ pub(super) fn route(
         authorize_async: false,
         authorize_unit: false,
         self_guard_block: String::new(),
+        separation: None,
         client_guard: None,
         client_caller_guard: None,
         api_key: Default::default(),

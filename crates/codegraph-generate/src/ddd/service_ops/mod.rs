@@ -92,6 +92,7 @@ pub mod render;
 mod root_guard;
 pub(crate) mod routes;
 pub mod self_guard;
+pub mod separation;
 mod sql_read;
 mod transitions;
 mod types;
@@ -111,6 +112,7 @@ pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
 pub(crate) use self_guard::{domain_has_manual_op, manual_config};
+pub use separation::separation_refusals;
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
     CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,

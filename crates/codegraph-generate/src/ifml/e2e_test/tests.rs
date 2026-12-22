@@ -1478,6 +1478,7 @@ async fn collection_add_plans_ok_then_not_found_legs() {
         authorize_async: false,
         authorize_unit: false,
         self_guard_block: String::new(),
+        separation: None,
         client_guard: None,
         client_caller_guard: None,
         api_key: Default::default(),
