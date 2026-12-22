@@ -6,6 +6,7 @@ use codegraph_core::types::{
 use codegraph_type_contracts::{RefClassificationKind, ScalarType, TypeExpr};
 
 use crate::error::Result;
+use crate::resolved_entity::ResolvedEntity;
 use codegraph_config::DomainConfig;
 
 use std::collections::HashSet;
@@ -22,14 +23,11 @@ pub async fn build_persistence_entity(
     config: &DomainConfig,
     parent_candidates: &[codegraph_core::types::ParentCandidate],
 ) -> Result<PersistenceEntity> {
-    let schema = db
-        .get_schema_in_domain(schema_title, domain)
-        .await?
-        .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+    let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+    let schema = &entity.schema;
 
     let table_name = &schema.pg_table_name();
     let schema_name = domain;
-    let rust_type = &schema.rust_type_name();
 
     let all_props = db.get_properties(schema_title).await?;
 
@@ -44,18 +42,14 @@ pub async fn build_persistence_entity(
     codegraph_core::types::inject_codelist_properties(&mut props, schema.is_codelist, domain);
 
     // Issue #786: the ONE lifecycle decision (append-only, auditable).
-    let lifecycle =
-        crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
+    let lifecycle = &entity.lifecycle;
 
     let (composite_range, consumed_fields) = query_range_inputs(db, schema_title).await;
 
     let mut columns = initial_columns(composite_range.as_ref());
 
     // ── Parent FK injection ──────────────────────────────────────────────
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(rust_type));
+    let entity_cfg = entity.config;
     if let Some(fk_field) = crate::resolve_parent_fk_column(
         schema_title,
         parent_candidates,

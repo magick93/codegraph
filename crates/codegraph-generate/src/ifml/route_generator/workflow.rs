@@ -1,4 +1,5 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::names_title;
 
 use crate::ifml::context::IfmlComponent;
 use crate::machines::{EntityMachineSurface, machine_read_model_surface_for_title};
@@ -10,7 +11,7 @@ use super::render::sanitize_ident;
 use super::roles::{is_collection, is_form_component};
 
 /// Resolve the workflow config for a component's bound entity: the domain
-/// entry listing the entity (plain or `{entity}Type` form) carries it.
+/// entry listing the entity (plain or suffixed form) carries it.
 /// Domain names are scanned in sorted order for deterministic resolution.
 /// Config-driven only, so schema-less `ifml-generate` runs resolve too.
 pub(crate) fn workflow_for_entity(config: &DomainConfig, entity: &str) -> Option<RenderWorkflow> {
@@ -21,9 +22,10 @@ pub(crate) fn workflow_for_entity(config: &DomainConfig, entity: &str) -> Option
     domain_names.sort();
     for name in domain_names {
         let entry = &config.domains[name];
-        let listed = [entity, &format!("{entity}Type")]
+        let listed = entry
+            .entities
             .iter()
-            .any(|candidate| entry.entities.iter().any(|e| e == candidate));
+            .any(|title| names_title(entity, &config.defaults.type_suffix, title));
         if listed {
             return entry
                 .get_entity_config(entity)

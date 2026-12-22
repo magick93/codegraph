@@ -793,7 +793,7 @@ pub(crate) async fn build_workflow_journeys(
                 journey_persona(personas, vc, Some(&creator)).unwrap_or_else(|| creator.clone());
             let mut entries = fixture_entries(c);
             for (field, value) in entries.iter_mut() {
-                if let Some(code) = codelist_fixture_value(db, Some(entity), field).await {
+                if let Some(code) = codelist_fixture_value(db, config, Some(entity), field).await {
                     *value = format!("'{}'", js_string(&code));
                 }
             }

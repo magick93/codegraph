@@ -823,7 +823,7 @@ fn title_resolution_receives_the_short_name_and_hits_exact_suffix_and_miss() {
         .collect();
     let resolver = |name: &str| -> Option<String> {
         seen.borrow_mut().push(name.to_string());
-        codegraph::ingest::ddd_ingest::resolve_with_suffix(name, "Type", &titles)
+        codegraph_core::class_title::resolve_title(name, "Type", |t| titles.contains(t))
     };
 
     let model = sample_model();

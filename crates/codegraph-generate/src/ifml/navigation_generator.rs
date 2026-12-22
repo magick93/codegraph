@@ -38,12 +38,12 @@ impl GlobalGenerator for IfmlNavigationGenerator {
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
-        _config: &DomainConfig,
+        config: &DomainConfig,
         _generation_order: &[GenerationEntry],
         tera: &tera::Tera,
         _project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let querier = IfmlGraphQuerier::new(db);
+        let querier = IfmlGraphQuerier::new(db).with_type_suffix(&config.defaults.type_suffix);
 
         let model = querier
             .get_ifml_model()

@@ -140,15 +140,8 @@ pub async fn resolve_include_paths_for_topology(
             ))
         }
         None => {
-            let resolved = resolve_auto_paths(
-                db,
-                config,
-                domain,
-                schema_title,
-                source_entity_name,
-                source_module,
-            )
-            .await?;
+            let resolved =
+                resolve_auto_paths(db, config, domain, schema_title, source_module).await?;
             Ok(filter_cross_domain_paths(
                 domain,
                 resolved,
@@ -315,6 +308,7 @@ async fn resolve_explicit_paths(
                 current_source_title,
                 seg,
                 domain,
+                &config.defaults.type_suffix,
             )
             .await?;
             let target_title = target_schema.title.clone();
@@ -557,7 +551,6 @@ async fn resolve_auto_paths(
     config: &codegraph_config::DomainConfig,
     domain: &str,
     schema_title: &str,
-    source_entity_name: &str,
     source_module: &str,
 ) -> Result<Vec<ResolvedIncludePath>> {
     let mut paths: Vec<ResolvedIncludePath> = Vec::new();
@@ -688,9 +681,8 @@ async fn resolve_auto_paths(
     }
 
     // Source 2: Entity references (cross-refs from referenced_schemas).
-    let schema_title_with_type = format!("{source_entity_name}Type");
     let referenced = db
-        .get_referenced_schemas(&schema_title_with_type)
+        .get_referenced_schemas(schema_title)
         .await
         .unwrap_or_default();
 
@@ -877,6 +869,7 @@ async fn resolve_schema_target(
     current_source_title: &str,
     seg: &str,
     domain: &str,
+    type_suffix: &str,
 ) -> Result<SchemaNode> {
     let seg_lower = seg.to_lowercase();
 
@@ -943,7 +936,7 @@ async fn resolve_schema_target(
             if pc.parent_title == current_source_title {
                 let child_stripped = pc
                     .child_title
-                    .strip_suffix("Type")
+                    .strip_suffix(type_suffix)
                     .unwrap_or(&pc.child_title)
                     .to_lowercase();
                 if child_stripped == seg_lower
@@ -966,7 +959,7 @@ async fn resolve_schema_target(
     //    relationship (e.g., WorkerType.person → PersonLegalType but Tier 3
     //    would incorrectly match PersonType by name).
     let pascal = codegraph_naming::to_pascal_case(seg);
-    let candidates = [format!("{pascal}Type"), pascal.clone()];
+    let candidates = [format!("{pascal}{type_suffix}"), pascal.clone()];
     for title in &candidates {
         if let Ok(Some(node)) = db.get_schema_in_domain(title, domain).await {
             if !node.is_entity || node.pg_table_name().is_empty() {

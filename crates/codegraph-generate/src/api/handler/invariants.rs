@@ -1,6 +1,7 @@
 //! Design-invariant enforcement blocks (DD5, issue #666 slice 4d), split
 //! out of the #751 size-budget `api/handler.rs`.
 
+use crate::resolved_entity::ResolvedEntity;
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
 
@@ -371,21 +372,17 @@ pub(super) async fn collect_invariant_members(
         if enforcement.is_empty() {
             continue;
         }
-        let Ok(Some(schema)) = db.get_schema_in_domain(&title, domain).await else {
+        let Ok(Some(entity)) = ResolvedEntity::find(db, config, domain, &title).await else {
             continue;
         };
+        let schema = &entity.schema;
         // The scoped fetch must exist: `list_filtered` is emitted for the
         // member's own `list` operation; the FK column rides the canonical
         // resolver (config parent_ref → authored → candidate).
-        let operations =
-            crate::api::api_model::resolve_entity_operations(db, config, domain, &title).await;
-        if !operations.iter().any(|op| op == "list") {
+        if !entity.has("list") {
             continue;
         }
-        let entity_cfg = config
-            .domains
-            .get(domain)
-            .and_then(|entry| entry.get_entity_config(&title));
+        let entity_cfg = entity.config;
         let Some(fk_column) = crate::fk::resolve_parent_fk_column_same_domain(
             &title,
             parent_candidates,

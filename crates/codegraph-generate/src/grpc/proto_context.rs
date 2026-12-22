@@ -3,8 +3,8 @@ use codegraph_core::types::PropertyNode;
 use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
-use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
+use crate::resolved_entity::ResolvedEntity;
 use codegraph_config::DomainConfig;
 
 use super::proto_type::proto_type_from_field;
@@ -72,10 +72,8 @@ impl ProtoContext {
         domain: &str,
         config: &DomainConfig,
     ) -> Result<Self> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -87,26 +85,17 @@ impl ProtoContext {
 
         let properties = db.get_properties(schema_title).await?;
 
-        let entity_cfg = config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let operations = resolve_entity_operations(db, config, domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
         let has_workflow = workflow
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
 
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts = search
-            .and_then(|s| s.fts_columns.as_ref())
-            .map(|cols| !cols.is_empty())
-            .unwrap_or(false);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
 
         let hierarchy_field = entity_cfg.and_then(|ec| ec.hierarchy_field.clone());
         // Entity message fields + collected imports/enums live in their own

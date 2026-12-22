@@ -216,7 +216,12 @@
 /// C): `DddServiceOperation.emitted_refs` rides inside
 /// `:DddService.operations_json`. A pre-v37 cached graph would serve a
 /// composite's `emits` with no bindings — cold re-ingest instead.
-pub const GRAPH_FORMAT_VERSION: u32 = 37;
+///
+/// Bumped to 38 for the IFML data bindings: `BindsToEntity` and
+/// `BindsToProperty` link to the title the entity name denotes, where they
+/// used to assume `{Entity}Type`. A pre-v38 cached graph has no such edge
+/// for a bare-titled entity — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 38;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

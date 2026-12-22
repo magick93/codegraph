@@ -341,9 +341,15 @@ async fn derived_model_ingests_into_mock_graph() {
     let model = phero_ifml::parse_ifml(&content).unwrap();
 
     let engine = codegraph_core::mock::MockEngine::new();
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("derived model must ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("derived model must ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     // 2 view containers + the nested "Main" container (both pages nest a

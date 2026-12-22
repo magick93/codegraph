@@ -9,7 +9,7 @@ use crate::project_config::DtoKeyCasing;
 use super::routes::bind_entity;
 use super::transitions::{
     binding_spelling, current_state_expr, machine_transition_pairs, resolved_transitions,
-    short_class_name, state_field_is_dto_updatable, wire_key,
+    state_field_is_dto_updatable, wire_key,
 };
 use super::types::{ExecutionKind, FieldInfo, ServiceOpState, StateName};
 
@@ -178,7 +178,7 @@ fn generated_execution(
             target,
             target_repo.design_class,
             shape.entity_title,
-            header = short_class_name(entity_class),
+            header = codegraph_core::class_title::leaf_class_name(entity_class),
             feature = "<childFeature>",
         )));
     }

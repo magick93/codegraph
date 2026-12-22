@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use codegraph_backend::Backend;
 
 use crate::error::Result;
-use crate::ingest::ifml_ingest::IfmlIngestStats;
+use crate::ingest::ifml_ingest::{EntityTitles, IfmlIngestStats};
 use phero_ir::ifml_manifest::IfmlManifest;
 
 /// Compile, check and ingest every `.ifml` file (plus its `.actor`
@@ -25,10 +25,12 @@ use phero_ir::ifml_manifest::IfmlManifest;
 pub(in crate::driver) async fn ingest_ifml_files(
     be: &Backend,
     ifml_files: &[PathBuf],
+    type_suffix: &str,
 ) -> Result<()> {
     println!("Pass 1b: {} IFML files to ingest", ifml_files.len());
     let mut total_stats = IfmlIngestStats::default();
     let mut total_manifest = IfmlManifest::new();
+    let titles = EntityTitles::from_graph(be.querier(), type_suffix).await?;
     for ifml_path in ifml_files {
         let compiled = crate::ifml_compile::compile_and_check_ifml(ifml_path)?;
         for lint in &compiled.lints {
@@ -37,6 +39,7 @@ pub(in crate::driver) async fn ingest_ifml_files(
         let mut stats = crate::ingest::ifml_ingest::ingest_ifml_model(
             be.ingestor(),
             &compiled.compilation.model,
+            &titles,
         )
         .await?;
         stats.imported_policies = crate::ifml_actor_import::ingest_actor_imports(

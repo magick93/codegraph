@@ -113,7 +113,7 @@ async fn plan_seed_inner(
     counter: &mut usize,
     stack: &mut Vec<String>,
 ) -> Option<SeedPlan> {
-    let schema = schema_for_entity(db, entity).await?;
+    let schema = schema_for_entity(db, config, entity).await?;
     let domain = schema.domain.clone()?;
     let ctx = build_dto_context(db, &schema.title, &domain, config)
         .await
@@ -169,6 +169,7 @@ async fn plan_seed_inner(
         refs.push(
             classify_ref(
                 db,
+                config,
                 prop_for_dto_name(&props, &field.name),
                 &domain,
                 &schema.title,
@@ -212,7 +213,7 @@ async fn plan_seed_inner(
             }
             continue;
         }
-        match scalar_sample(db, &props, &composites, field, &machine, casing).await {
+        match scalar_sample(db, config, &props, &composites, field, &machine, casing).await {
             Some(value) => {
                 present.insert(field.name.clone());
                 plan.entries.push((field.name.clone(), value));
@@ -524,6 +525,7 @@ async fn composite_columns(
 /// structured wrapper's nested object, or a composite column's sample.
 async fn scalar_sample(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     props: &[PropertyNode],
     composites: &HashMap<String, Vec<CompositeColumn>>,
     field: &CreateField,
@@ -535,7 +537,7 @@ async fn scalar_sample(
             prop.effective_kind(),
             Some(RefClassificationKind::StructuredWrapper)
         ) {
-            return structured_wrapper_value(db, prop, casing).await;
+            return structured_wrapper_value(db, config, prop, casing).await;
         }
         if let Some(value) = property_fixture_value(
             db,
@@ -576,6 +578,7 @@ enum RefField {
 /// natural-key part, #479) — only a reference we can SEE becomes a gap.
 async fn classify_ref(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     prop: Option<&PropertyNode>,
     domain: &str,
     subject_title: &str,
@@ -586,7 +589,7 @@ async fn classify_ref(
     // name-convention resolver, then the schema title the stem claims.
     if dto_is_ref {
         if let Some(prop) = prop {
-            if let Some(title) = ref_target_title(db, prop).await {
+            if let Some(title) = ref_target_title(db, config, prop).await {
                 return RefField::Target(title);
             }
             if let Some(target) =

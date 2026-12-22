@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -10,8 +11,6 @@ use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 use codegraph_config::config::{UiDomainConfig, UiOverrideConfig};
-
-use crate::api::api_model::{resolve_entity_operations, resolve_path_segment};
 
 use super::common::{collect_child_sections, collect_ui_fields, resolve_display_field};
 use super::wizard_detect::{
@@ -148,10 +147,8 @@ impl EntityGenerator for UiDescriptorGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -161,28 +158,14 @@ impl EntityGenerator for UiDescriptorGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
+        let path_segment = entity.path_segment.clone();
 
         // Operations
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
-        // FTS detection
-        let has_fts = entity_cfg
-            .map(|ec| {
-                !ec.search.fts_weights.is_empty()
-                    || ec
-                        .search
-                        .fts_columns
-                        .as_ref()
-                        .map(|c| !c.is_empty())
-                        .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
 
         // DTO config
         let dto_config = entity_cfg.map(|ec| &ec.dto);

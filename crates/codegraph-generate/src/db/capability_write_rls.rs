@@ -43,13 +43,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use codegraph_core::class_title::schema_for_class;
 use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use crate::GenerationEntry;
 use crate::db::dialect::{DatabaseTarget, SqlDialect, dialect_for_target};
 use crate::db::expr_sql::lower_when_expr;
-use crate::db::policy_rls::{fields_for_schema, schema_for_class};
+use crate::db::policy_rls::fields_for_schema;
 use crate::ddd::service_ops::PolicySurface;
 use crate::error::{Error, Result};
 use crate::render_template_with_project;
@@ -140,7 +141,7 @@ pub async fn capability_write_gates(
         if cap.scope.is_some() || is_read_capability(&cap.name) {
             continue;
         }
-        let Some(schema) = schema_for_class(db, &cap.class, type_suffix).await else {
+        let Some(schema) = schema_for_class(db, &cap.class, type_suffix).await? else {
             continue;
         };
         let domain = schema.domain.clone().unwrap_or_default();

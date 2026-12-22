@@ -1,10 +1,12 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{leaf_class_name, names_title, schema_for_class};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::PropertyNode;
 use codegraph_naming::to_snake_case;
 
 use crate::ddd::design::DddDesignSurface;
 use crate::project_config::DtoKeyCasing;
+use crate::resolved_entity::ResolvedEntity;
 
 use super::contained::is_nested_child_of;
 use super::create_shape::{create_execution, create_shape_candidate};
@@ -13,7 +15,6 @@ use super::policy::{
     PolicySurface, render_authorize_fn_with_injected, render_authorize_fn_with_states,
 };
 use super::render::render_execution_block;
-use super::transitions::short_class_name;
 use super::types::{
     ChildAction, ChildParentLoad, ExecutionKind, ExecutionRenderFacts, ServiceOpRoute, fields_for,
 };
@@ -160,22 +161,10 @@ async fn returning_writes(
     if !body.statement_functions {
         return Ok((crate::db::statement_fns::ReturningWrites::default(), None));
     }
-    let design_surface = DddDesignSurface::from_graph(db)
+    let entity = ResolvedEntity::resolve(db, config, domain, entity_title)
         .await
         .map_err(|e| e.to_string())?;
-    let operations = crate::ddd::query::effective_operations(
-        db,
-        &design_surface,
-        config,
-        domain,
-        entity_title,
-        &schema.rust_type_name(),
-    )
-    .await;
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|entry| entry.get_entity_config(&schema.rust_type_name()));
+    let entity_cfg = entity.config;
     let parent_candidates = db
         .get_parent_candidates()
         .await
@@ -198,9 +187,7 @@ async fn returning_writes(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let lifecycle = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, entity_title)
-        .await
-        .map_err(|e| e.to_string())?;
+    let lifecycle = &entity.lifecycle;
     // The gather (issue #1091 Phase 3) runs the GET body: only where the
     // query plane serves the GET, and never for an entity whose mox derived
     // fields the expanded load populates.
@@ -218,7 +205,7 @@ async fn returning_writes(
     Ok((
         crate::db::statement_fns::ReturningWrites::decide(
             served,
-            &operations,
+            &entity.operations,
             lifecycle.optimistic_lock,
         ),
         gather_tree,
@@ -364,23 +351,18 @@ pub(super) fn throws_responses(
     Ok(responses)
 }
 
-/// Resolve a class name (possibly `pkg::Name` or `pkg.Name`) to a schema
-/// title: exact first, then the configured type suffix (the
-/// `schema_for_class` convention).
+/// The schema title a class name denotes ([`schema_for_class`]). A failed
+/// graph read counts as "no schema", like every other binding miss here.
 pub(crate) async fn schema_title_for_class(
     db: &dyn GraphQuerier,
     class: &str,
     type_suffix: &str,
 ) -> Option<String> {
-    let unqualified = short_class_name(class);
-    if let Ok(Some(schema)) = db.get_schema(&unqualified).await {
-        return Some(schema.title);
-    }
-    let suffixed = format!("{unqualified}{type_suffix}");
-    if let Ok(Some(schema)) = db.get_schema(&suffixed).await {
-        return Some(schema.title);
-    }
-    None
+    schema_for_class(db, class, type_suffix)
+        .await
+        .ok()
+        .flatten()
+        .map(|schema| schema.title)
 }
 
 /// Resolve the service operations bound to one entity. Deterministic: models
@@ -1088,7 +1070,7 @@ async fn resolve_injected_scopes(
         // The id source: exactly ONE scalar entity-ref feature on the op's
         // entity targeting the injected class. Zero or ambiguous is a
         // named error — the guard has no honest record to load.
-        let class_leaf = short_class_name(class);
+        let class_leaf = leaf_class_name(class);
         let fks: Vec<&PropertyNode> = props
             .iter()
             .filter(|p| {
@@ -1099,9 +1081,7 @@ async fn resolve_injected_scopes(
                         // A JSON-ingested ref keeps its raw `$ref` path
                         // (`dom/json/X.json`): compare its file stem.
                         let target = super::direct_load::ref_target_stem(target);
-                        target == title
-                            || target == class_leaf
-                            || format!("{class_leaf}{type_suffix}") == target
+                        target == title || names_title(class_leaf, &type_suffix, target)
                     })
             })
             .collect();
@@ -1446,17 +1426,9 @@ pub(super) async fn child_parent_load(
     // The parent's resolved op set — the SAME resolver the query plane's
     // context builds from (`resolve_entity_operations`, which applies the
     // #449 design-surface override internally, title- and rust-name-keyed).
-    let parent_ops = crate::api::api_model::resolve_entity_operations(
-        db,
-        config,
-        &parent_domain,
-        &parent_schema.title,
-    )
-    .await;
-    let parent_cfg = config
-        .domains
-        .get(&parent_domain)
-        .and_then(|entry| entry.get_entity_config(&parent_schema.title));
+    let parent = ResolvedEntity::resolve(db, config, &parent_domain, &parent_schema.title)
+        .await
+        .map_err(|e| e.to_string())?;
     let parent_candidates = db
         .get_parent_candidates()
         .await
@@ -1464,7 +1436,7 @@ pub(super) async fn child_parent_load(
     let parent_ref = crate::fk::resolve_parent_fk_column_same_domain(
         &parent_schema.title,
         &parent_candidates,
-        parent_cfg,
+        parent.config,
         &parent_domain,
         config,
         db,
@@ -1473,7 +1445,7 @@ pub(super) async fn child_parent_load(
     // The query plane's own loader rule (issue #869) — never a hand-copied
     // mirror of the template gate.
     let has_find_by_id =
-        crate::ddd::loaders::QueryLoaders::for_operations(&parent_ops, parent_ref.is_some())
+        crate::ddd::loaders::QueryLoaders::for_operations(&parent.operations, parent_ref.is_some())
             .find_by_id;
     if !has_find_by_id {
         return Err(format!(
@@ -1518,7 +1490,7 @@ fn is_body_carrier(param: &codegraph_core::types::DddParam, child_class: &str) -
         .get("value")
         .and_then(|v| v.get("name"))
         .and_then(|n| n.as_str())
-        .is_some_and(|name| name == short_class_name(child_class))
+        .is_some_and(|name| name == leaf_class_name(child_class))
 }
 
 /// A human-readable spelling of a parameter's declared type for a refusal
@@ -1951,7 +1923,7 @@ async fn child_op_routes(
                     // The declaration site: a child op's `service` names the
                     // aggregate ROOT design whose `children` block declared
                     // it (there is no `service` in the artifact).
-                    service: short_class_name(&design.class),
+                    service: leaf_class_name(&design.class).to_string(),
                     op_name: op.name.clone(),
                     fn_name: format!("service_op_{snake}"),
                     snake,

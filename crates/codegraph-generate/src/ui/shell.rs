@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -9,8 +10,6 @@ use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
-
-use crate::api::api_model::{resolve_entity_operations, resolve_path_segment};
 
 #[derive(Debug, Serialize)]
 struct ShellContext {
@@ -49,10 +48,8 @@ impl EntityGenerator for UiShellGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -62,14 +59,9 @@ impl EntityGenerator for UiShellGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let path_segment = entity.path_segment.clone();
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
-
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let ctx = ShellContext {
             entity_name,

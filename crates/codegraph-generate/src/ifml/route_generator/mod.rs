@@ -204,8 +204,9 @@ impl GlobalGenerator for IfmlRouteGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let querier =
-            IfmlGraphQuerier::new(db).with_unmodified_grants(project.codegen.unmodified_grants);
+        let querier = IfmlGraphQuerier::new(db)
+            .with_type_suffix(&config.defaults.type_suffix)
+            .with_unmodified_grants(project.codegen.unmodified_grants);
         let model = querier
             .get_ifml_model()
             .await

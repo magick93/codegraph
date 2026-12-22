@@ -1,11 +1,11 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{names_title, schema_by_name};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::SchemaNode;
 use serde::Serialize;
 
-use crate::api::api_model::{
-    normalized_resource_name, resolve_entity_operations, resolve_path_segment,
-};
+use crate::api::api_model::normalized_resource_name;
+use crate::resolved_entity::ResolvedEntity;
 
 /// Resolved API surface for the entity an IFML component binds to.
 #[derive(Debug, Clone, Serialize)]
@@ -39,13 +39,15 @@ pub async fn resolve_entity_api(
     api_version: &str,
 ) -> Option<ResolvedApi> {
     if let Some((domain, schema)) = resolve_schema_with_domain(db, config, entity).await {
-        let ec = config
-            .domains
-            .get(&domain)
-            .and_then(|de| de.get_entity_config(&schema.title));
-        let segment = resolve_path_segment(ec, &schema);
-        let ops = resolve_entity_operations(db, config, &domain, &schema.title).await;
-        let mut api = from_ops(&format!("/api/{api_version}/{domain}/{segment}"), &ops);
+        let resolved = ResolvedEntity::find(db, config, &domain, &schema.title)
+            .await
+            .ok()
+            .flatten()?;
+        let segment = &resolved.path_segment;
+        let mut api = from_ops(
+            &format!("/api/{api_version}/{domain}/{segment}"),
+            &resolved.operations,
+        );
         // Non-root read models (contained entities, value objects) have no
         // top-level list/read route — the API plane only nests child CRUD
         // under the owning aggregate. Leaving `has_list`/`has_read` set made
@@ -58,10 +60,7 @@ pub async fn resolve_entity_api(
             api.has_update = false;
             api.has_delete = false;
         }
-        api.optimistic_lock = api.has_update
-            && crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, &schema.title)
-                .await
-                .is_ok_and(|lifecycle| lifecycle.optimistic_lock);
+        api.optimistic_lock = api.has_update && resolved.lifecycle.optimistic_lock;
         return Some(api);
     }
 
@@ -69,10 +68,9 @@ pub async fn resolve_entity_api(
         && !resources.is_empty()
     {
         let target = normalized_resource_name(entity);
-        let suffixed = format!("{entity}Type");
-        let resource = resources
-            .iter()
-            .find(|r| r.schema_title == entity || r.schema_title == suffixed || r.name == target);
+        let resource = resources.iter().find(|r| {
+            names_title(entity, &config.defaults.type_suffix, &r.schema_title) || r.name == target
+        });
         if let Some(resource) = resource {
             // api_ingest defaults path_segment to the raw entity name
             // (e.g. "CustomerType"); the actual route uses the normalized
@@ -155,13 +153,10 @@ async fn resolve_schema_with_domain(
     config: &DomainConfig,
     entity: &str,
 ) -> Option<(String, SchemaNode)> {
-    let schema = match db.get_schema(entity).await {
-        Ok(Some(schema)) => schema,
-        _ => match db.get_schema(&format!("{entity}Type")).await {
-            Ok(Some(schema)) => schema,
-            _ => return None,
-        },
-    };
+    let schema = schema_by_name(db, entity, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()?;
     let domain = schema
         .domain
         .clone()
@@ -187,7 +182,7 @@ pub fn id_param_from(params: &[super::context::ParameterDef]) -> Option<String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::api_model::normalized_resource_name;
 
@@ -216,7 +211,7 @@ mod tests {
         assert_eq!(normalized_resource_name("CustomerType"), "Customer");
     }
 
-    fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
+    pub(crate) fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
         SchemaNode {
             namespace: None,
             schema_id: format!("id:{title}"),
@@ -287,6 +282,24 @@ parent = "CoverageType"
         );
         assert!(!api.has_read);
         assert!(!api.has_create);
+    }
+
+    #[tokio::test]
+    async fn entity_resolution_follows_the_configured_type_suffix() {
+        let engine = codegraph_core::mock::MockEngine::builder()
+            .with_schema(schema("CoverageDto", "benefits", true))
+            .build();
+        let mut config = config();
+        // An unresolved entity gets the domain-less legacy guess.
+        let api = resolve_entity_api(&engine, &config, "Coverage", "v1")
+            .await
+            .expect("api");
+        assert_eq!(api.base_path, "/api/v1/coverage");
+        config.defaults.type_suffix = "Dto".to_string();
+        let api = resolve_entity_api(&engine, &config, "Coverage", "v1")
+            .await
+            .expect("api");
+        assert!(api.base_path.starts_with("/api/v1/benefits/"), "{api:?}");
     }
 
     #[tokio::test]

@@ -653,8 +653,9 @@ fn ux_chip_checks_pin_the_workflow_status_to_the_initial_state() {
 
     // Control: without a workflow the codelist chip is exercised with
     // distinct expected variants and per-check overrides.
+    let config = heading_test_config();
     let control = futures::executor::block_on(super::render::ux_chip_checks(
-        &db, &c, &plan, &entries, None,
+        &db, &config, &c, &plan, &entries, None,
     ));
     assert!(
         control.len() >= 2 && control.iter().all(|check| check.override_literal.is_some()),
@@ -678,6 +679,7 @@ fn ux_chip_checks_pin_the_workflow_status_to_the_initial_state() {
     };
     let pinned = futures::executor::block_on(super::render::ux_chip_checks(
         &db,
+        &config,
         &c,
         &plan,
         &entries,

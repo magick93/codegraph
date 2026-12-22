@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -114,10 +115,8 @@ impl EntityGenerator for SeaOrmEntityGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let table_name = &schema.pg_table_name();
         let schema_name = domain;
@@ -137,8 +136,7 @@ impl EntityGenerator for SeaOrmEntityGenerator {
 
         // Issue #786: the ONE lifecycle decision (append-only, auditable) —
         // the same one the DDL, repository, query and handler planes read.
-        let lifecycle =
-            crate::lifecycle::EntityLifecycle::resolve(db, config, domain, schema_title).await?;
+        let lifecycle = &entity.lifecycle;
 
         // Composite range: collapse start/end fields into a single range column
         let (composite_range, consumed_fields) = query_range_inputs(db, schema_title).await;
@@ -250,7 +248,7 @@ impl EntityGenerator for SeaOrmEntityGenerator {
         // namespace-derived directories (`cdm.base.datetime` →
         // `src/entity/cdm/base/datetime/{module}.rs`). None = flat
         // (gate off or namespace-less schema) — byte-identical.
-        let ns_module = crate::namespace_module_dir(&schema, project);
+        let ns_module = crate::namespace_module_dir(schema, project);
         let entity_rel_path = match &ns_module {
             Some((dir, _)) => format!("{dir}/{entity_module_name}.rs"),
             None => format!("{entity_module_name}.rs"),

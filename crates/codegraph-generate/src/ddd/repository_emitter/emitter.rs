@@ -3,11 +3,11 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_type_contracts::RefClassificationKind;
 
 use crate::ProjectConfig;
-use crate::api::api_model::resolve_entity_operations;
 use crate::api::include_path::{ResolvedIncludePath, resolve_include_paths_gated};
 use crate::code_writer::{CodeWriter, wln};
 use crate::error::Result;
 use crate::filter_fields::resolve_nested_filter_fields;
+use crate::resolved_entity::ResolvedEntity;
 use crate::type_registry::TypeRegistryHandle;
 
 use super::child::flatten_child_tables;
@@ -927,11 +927,8 @@ impl RepositoryImplEmitter {
         config: &DomainConfig,
         parent_ref: Option<&str>,
     ) -> Result<EntityTree> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let schema_name = domain.to_string();
@@ -941,50 +938,28 @@ impl RepositoryImplEmitter {
         // filter fields, and the audit fallback for the emitted impl too —
         // it must agree with the repository trait byte-for-byte. Empty
         // surface → schema-derived values, byte-identical.
-        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+        let design_surface = &entity.designs;
         design_surface.warn_stereotype_mismatch(schema_title, schema.is_entity);
         let design = design_surface.design_for(schema_title);
         let design_search = design_surface.search_for(schema_title);
 
         // Determine enabled operations
-        let mut operations = resolve_entity_operations(db, config, domain, &entity_name).await;
-        if let Some(design_ops) = design_surface.operations_for(schema_title) {
-            operations = design_ops;
-        }
+        let operations = &entity.operations;
         let has_create = operations.contains(&"create".to_string());
         let has_read = operations.contains(&"read".to_string());
         let has_update = operations.contains(&"update".to_string());
         let has_delete = operations.contains(&"delete".to_string());
         let has_list = operations.contains(&"list".to_string());
-        let entity_cfg = config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(schema_title));
+        let entity_cfg = entity.config;
         let has_workflow = entity_cfg
             .and_then(|ec| ec.workflow.as_ref())
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
 
-        // Issue #786: the ONE lifecycle decision (append-only + auditable:
-        // the design flag, else the domain's `auditable`, AND not
-        // append-only) — the same function the DDL emits the columns by. The
-        // design-overridden operation set above is its input.
-        let lifecycle = crate::lifecycle::EntityLifecycle::decide_with(
-            entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
-            &operations,
-            design.map(|design| design.flags.auditable),
-            config.domains.get(domain).and_then(|d| d.auditable),
-            design.and_then(|design| design.lifecycle.as_ref()),
-        );
+        let lifecycle = &entity.lifecycle;
         let append_only = lifecycle.append_only;
         let is_auditable = lifecycle.auditable;
-        // Issue #1091: the same versioning rule `EntityLifecycle::resolve`
-        // applies, over the design and operation set decided here.
-        let optimistic_lock = crate::lifecycle::EntityLifecycle::optimistic_lock_for(
-            append_only,
-            &operations,
-            design,
-        );
+        let optimistic_lock = lifecycle.optimistic_lock;
         // Issue #1049: a `.ddd` lifecycle's modeled marker, and whether its
         // reads see deleted rows by default.
         let soft_delete_override = lifecycle.soft_delete.clone().filter(|m| !m.is_synthetic());
@@ -1138,7 +1113,7 @@ impl RepositoryImplEmitter {
         // language from its default analyzer (per-field overrides warn on
         // the surface and fall back to the default analyzer).
         let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
+            crate::filter_fields::entity_has_fts(design_surface, schema_title, entity_cfg);
         let has_embeddings = search
             .map(|s| !s.embedding_columns.is_empty())
             .unwrap_or(false);
@@ -1152,7 +1127,7 @@ impl RepositoryImplEmitter {
         // Issue #1085: the ONE filter resolution every plane reads.
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            design_surface,
             schema_title,
             entity_cfg,
         )
@@ -1316,7 +1291,7 @@ impl RepositoryImplEmitter {
             config,
             domain,
             schema_title,
-            &lifecycle,
+            lifecycle,
             &child_tables,
         )
         .await?

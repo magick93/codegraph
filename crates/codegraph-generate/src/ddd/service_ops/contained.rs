@@ -14,6 +14,7 @@
 //! vanishes silently.
 
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{leaf_class_name, names_title};
 use codegraph_core::traits::GraphQuerier;
 
 use super::routes::schema_title_for_class;
@@ -403,7 +404,7 @@ pub(super) async fn contained_child_routes(
                     &covered,
                 )?;
                 let mut route = ServiceOpRoute {
-                    service: super::transitions::short_class_name(&design.class),
+                    service: leaf_class_name(&design.class).to_string(),
                     op_name: op.name.clone(),
                     fn_name: format!("service_op_{snake}"),
                     snake,
@@ -481,9 +482,6 @@ pub(super) fn is_nested_child_of(
     // The authored `parent` names the parent entity's title (the config
     // convention) but may use the bare class name — accept the class, its
     // `+type_suffix` spelling, and the resolved title.
-    let parent_leaf = super::transitions::short_class_name(parent_class);
-    parent == parent_title
-        || parent == parent_leaf
-        || format!("{parent}{type_suffix}") == parent_title
-        || parent == format!("{parent_leaf}{type_suffix}")
+    let parent_leaf = leaf_class_name(parent_class);
+    names_title(parent, type_suffix, parent_title) || names_title(parent_leaf, type_suffix, parent)
 }

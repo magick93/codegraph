@@ -4,9 +4,9 @@
 //! `routes.rs` (the file-length contract, issue #751).
 
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::leaf_class_name;
 use codegraph_core::traits::GraphQuerier;
 
-use super::transitions::short_class_name;
 use super::types::ExecutionKind;
 
 /// A create-shaped op declares no statement body and no machine transition,
@@ -76,7 +76,7 @@ pub(super) fn create_shape_candidate(
     else {
         return false;
     };
-    short_class_name(&return_name) == short_class_name(entity_class)
+    leaf_class_name(&return_name) == leaf_class_name(entity_class)
 }
 
 /// Whether a service op's statement body is exactly the canonical create
@@ -134,7 +134,7 @@ pub(super) fn is_create_body(
     // The op creates the receiver's own aggregate.
     let returns_receiver_class = crate::ddd::signature::signature_type_opt(op.return_type.as_ref())
         .and_then(|slot| slot.class_name().map(str::to_string))
-        .is_some_and(|name| short_class_name(&name) == short_class_name(&repository.design_class));
+        .is_some_and(|name| leaf_class_name(&name) == leaf_class_name(&repository.design_class));
     if !returns_receiver_class {
         return false;
     }

@@ -232,9 +232,15 @@ async fn run_pipeline() -> Result<(), String> {
     for lint in &compiled.lints {
         eprintln!("warning: ifml: {lint}");
     }
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &compiled.compilation.model)
-        .await
-        .map_err(|e| e.to_string())?;
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &compiled.compilation.model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     codegraph::ingest::ifml_ingest::ingest_ifml_manifest(
         &engine,
         &compiled.manifest,

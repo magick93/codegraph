@@ -1056,7 +1056,8 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   design search's `filters` when a search exists (a domains.toml
   `filter_fields` beside it warns and is ignored), else `filter_fields`,
   else the auto-discovery heuristic — and `filter_fields::entity_has_fts`
-  the one FTS answer. The list handler (`ALLOWED_FILTER_KEYS` /
+  the one FTS answer (the router's `/search` mount and the API contract
+  read it too). The list handler (`ALLOWED_FILTER_KEYS` /
   `ORDERABLE_FILTER_KEYS`), the repository trait + both impls, the query
   handler, the CLI and the nested-filter plane all read them, so a
   declared filter is never refused 400 by a handler whose repository
@@ -1364,7 +1365,7 @@ parent), and `authored_root_proven` (the per-entity root proof).
   declaration (top-level root); undecided means EXACTLY today's
   derivation, byte-identical (every gate is `is_empty()`/`None` on models
   without authored boundaries). Consumption sites: the ROUTER's Source 0
-  in BOTH `build_router_context` copies (`apply_authored_nesting`, setting
+  in `build_router_context` (`apply_authored_nesting`, setting
   role/parent/children with the FK column; Source 1 skips proven roots);
   the HANDLER topology (`apply_authored_parent` between the config and
   graph arms — re-points the parent, clears it on the root override);
@@ -1451,8 +1452,8 @@ authorization modes (issue #635)").
   MERGED across multiple `.actor` imports (each file valid, union
   violates).
 - **Emission**: `RouterEntity.service_ops` + `HandlerContext.service_ops`
-  (root entities only — child bindings are a recorded follow-up; both
-  `build_router_context` sites so the api contract cannot drift) → gated
+  (root entities only — child bindings are a recorded follow-up; filled in
+  `build_router_context`, which the router and the api contract share) → gated
   loops in `templates/api/{router,handler}.tera` (provider-generic: the
   handlers call only the queries/commands API, so the plane rides BOTH
   topologies — pinned compiling natively AND on wasm32 by
@@ -8962,8 +8963,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `37` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v37.md`.
+  `38` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v38.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8977,7 +8978,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 38` while the constant is 37), NOT derived from
+  (`formatVersion 39` while the constant is 38), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9044,7 +9045,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   35→36 `DddServiceOperation.steps` (composite service operations,
   issue #1104, pherolang#525),
   36→37 `DddServiceOperation.emitted_refs` (the emitted-event payload
-  bindings a composite publishes from, issue #1104) —
+  bindings a composite publishes from, issue #1104),
+  37→38 IFML `BindsToEntity`/`BindsToProperty` edges linking to the resolved
+  schema title instead of an assumed `{Entity}Type` —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -11812,6 +11815,37 @@ proposed.
 - New DB generators (or modifications to existing ones) must use the `SqlDialect` trait (see `crates/codegraph-generate/src/db/dialect.rs`) for type mapping and feature gating instead of hardcoding PostgreSQL types.
 - When adding new template files for a dialect, place them in `templates/db/<dialect>/` and the generator selects the right template path based on `database_target`.
 - The `project.database_target` and `project.persistence_provider` variables are available in all Tera templates via `ProjectConfig`.
+
+### Resolved entities
+
+`codegraph_generate::resolved_entity::ResolvedEntity` answers, for one entity,
+its `domains.toml` entry, URL segment, exposed operations, search surface and
+`EntityLifecycle`. A generator that needs two or more of these resolves it once
+and reads the answer; it does not combine config, graph and `.ddd` design
+itself.
+
+- A plane that needs one fact calls that fact's own resolver
+  (`EntityLifecycle::resolve`, `ddd::query::effective_operations`), never the
+  config or design behind it.
+- `EntityLifecycle::of` is the decision over inputs already in hand;
+  `decide_with` is its test seam.
+
+### Class names and schema titles
+
+`codegraph_core::class_title` is the one rule matching an authored class name
+to a schema title: the last `::`/`.` segment, then the exact title, then the
+title plus `defaults.type_suffix`.
+
+- `schema_for_class` / `schema_by_name` read the graph and return its errors;
+  `resolve_title` takes a set of known titles; `names_title` compares;
+  `title_candidates` lists the spellings.
+- Never write `format!("{name}Type")`. A `.mox` title is usually bare
+  (`Vendor`), so a rebuilt title misses; use the title already in hand.
+- Different on purpose: `ingest/chart_ingest.rs` tries the suffixed title
+  before the bare one, the hurl contract also tries the `$ref` file stem, and
+  `machines.rs` resolves codelists.
+- Gate: `ddd_pipeline_tests ::
+  bare_and_suffixed_titles_generate_the_same_backend`.
 
 ### Size budgets (issue #751)
 

@@ -82,7 +82,7 @@ pub async fn ifml_generate(args: IfmlGenerateArgs<'_>) -> Result<()> {
 
     // Pass 1b: ingest IFML DSL files through the checker gate (issue
     // #591 — the same front door the primary run path uses).
-    ifml::ingest_ifml_files(&be, ifml_files).await?;
+    ifml::ingest_ifml_files(&be, ifml_files, &domain_config.defaults.type_suffix).await?;
 
     // Pass 1c: ingest API model from domain configuration.
     designs::ingest_api_model(&be, &domain_config).await?;

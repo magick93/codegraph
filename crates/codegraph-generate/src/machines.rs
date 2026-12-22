@@ -815,34 +815,16 @@ async fn machine_read_model_loader_facts(
     domain: &str,
     machine_title: &str,
 ) -> Option<LoaderFacts> {
-    let schema = db
-        .get_schema_in_domain(machine_title, domain)
+    let entity = crate::resolved_entity::ResolvedEntity::find(db, config, domain, machine_title)
         .await
         .ok()
         .flatten()?;
-    let entity_name = schema.rust_type_name();
-    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db)
-        .await
-        .ok()?;
-    let has_read = crate::ddd::query::effective_operations(
-        db,
-        &design_surface,
-        config,
-        domain,
-        machine_title,
-        &entity_name,
-    )
-    .await
-    .iter()
-    .any(|op| op == "read");
+    let has_read = entity.has("read");
     if !has_read {
         // No loader either way; the parent-candidate read is not needed.
         return Some(LoaderFacts::default());
     }
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(&entity_name));
+    let entity_cfg = entity.config;
     let parent_candidates = db.get_parent_candidates().await.ok()?;
     let has_parent_ref = crate::resolve_parent_fk_column_same_domain(
         machine_title,

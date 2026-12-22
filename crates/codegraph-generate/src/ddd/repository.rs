@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -7,9 +8,8 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
-use crate::api::api_model::resolve_entity_operations;
 use crate::api::include_path::resolve_include_paths_for_entity;
-use crate::ddd::design::{DddDesignSurface, DesignFinder};
+use crate::ddd::design::DesignFinder;
 use crate::error::Result;
 use crate::filter_fields::FilterFieldInfo;
 use crate::render_template_with_project;
@@ -175,11 +175,8 @@ impl EntityGenerator for RepositoryTraitGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
@@ -188,10 +185,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(schema_title));
+        let entity_cfg = entity.config;
 
         // DDD design surface (issue #449): when a `.ddd` design covers this
         // schema title, its repository built-ins become the TOP-priority
@@ -199,24 +193,16 @@ impl EntityGenerator for RepositoryTraitGenerator {
         // and the filter fields, and its flags override the audit
         // fallback. Empty surface (no designs in the graph) → everything
         // below keeps the schema-derived values, byte-identical.
-        let design_surface = DddDesignSurface::from_graph(db).await?;
+        let design_surface = &entity.designs;
         design_surface.warn_stereotype_mismatch(schema_title, schema.is_entity);
-        let mut operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
-        if let Some(design_ops) = design_surface.operations_for(schema_title) {
-            operations = design_ops;
-        }
-
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let operations = entity.operations.clone();
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
 
         // Issue #1085: the ONE filter resolution every plane reads.
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            design_surface,
             schema_title,
             entity_cfg,
         )
@@ -260,27 +246,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
         )
         .await?;
 
-        // Issue #786: the ONE lifecycle decision. A design override feeds its
-        // OWN mapped operation set into the append-only inference, exactly as
-        // the repository emitter does.
-        let lifecycle_ops = if design_surface.design_for(schema_title).is_some() {
-            operations.clone()
-        } else {
-            crate::api::api_model::resolve_entity_operations(db, config, &domain, schema_title)
-                .await
-        };
-        let is_auditable = crate::lifecycle::EntityLifecycle::decide_with(
-            entity_cfg.as_ref().is_some_and(|ec| ec.is_append_only()),
-            &lifecycle_ops,
-            design_surface
-                .design_for(schema_title)
-                .map(|design| design.flags.auditable),
-            config.domains.get(&domain).and_then(|d| d.auditable),
-            design_surface
-                .design_for(schema_title)
-                .and_then(|design| design.lifecycle.as_ref()),
-        )
-        .auditable;
+        let is_auditable = entity.lifecycle.auditable;
 
         // ux sort plane (issue #306): must agree with the query handler and
         // both repository impls — all resolve through the same helper.

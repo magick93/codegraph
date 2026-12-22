@@ -323,11 +323,7 @@ pub(crate) async fn schema_backed_api(
     entity: &str,
     api_version: &str,
 ) -> Option<ResolvedApi> {
-    let in_graph = matches!(db.get_schema(entity).await, Ok(Some(_)))
-        || matches!(db.get_schema(&format!("{entity}Type")).await, Ok(Some(_)));
-    if !in_graph {
-        return None;
-    }
+    schema_for_entity(db, config, entity).await?;
     resolve_entity_api(db, config, entity, api_version).await
 }
 
@@ -453,19 +449,23 @@ pub(crate) fn js_value_for_type(field: &str, rust_type: &str) -> String {
 
 /// Resolve the schema title a required entity-ref points at (`$ref` leaf
 /// stem, then `+Type`).
-pub(super) async fn ref_target_title(db: &dyn GraphQuerier, prop: &PropertyNode) -> Option<String> {
+pub(super) async fn ref_target_title(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    prop: &PropertyNode,
+) -> Option<String> {
     let target = prop.ref_target.as_deref()?;
     let leaf = target.rsplit('/').next().unwrap_or(target);
     let leaf = leaf.rsplit("::").next().unwrap_or(leaf);
     let stem = leaf.trim_end_matches(".json").trim_end_matches(".schema");
-    if let Some(schema) = schema_for_entity(db, stem).await {
+    if let Some(schema) = schema_for_entity(db, config, stem).await {
         return Some(schema.title);
     }
     // `$ref` paths carry the file stem (`group` / `group.schema`), while the
     // schema title is the PascalCase type (`GroupType`). Try that spelling,
     // then fall back to a table/rel-path scan.
     let pascal = codegraph_naming::to_pascal_case(stem);
-    if let Some(schema) = schema_for_entity(db, &pascal).await {
+    if let Some(schema) = schema_for_entity(db, config, &pascal).await {
         return Some(schema.title);
     }
     db.list_schemas(None)
@@ -480,16 +480,16 @@ pub(super) async fn ref_target_title(db: &dyn GraphQuerier, prop: &PropertyNode)
         .map(|schema| schema.title)
 }
 
-/// Resolve the schema node for an entity title (exact, then `+Type`).
+/// The schema an entity name denotes ([`codegraph_core::class_title`]).
 pub(crate) async fn schema_for_entity(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     entity: &str,
 ) -> Option<codegraph_core::types::SchemaNode> {
-    match db.get_schema(entity).await {
-        Ok(Some(schema)) => Some(schema),
-        Ok(None) => db.get_schema(&format!("{entity}Type")).await.ok()?,
-        Err(_) => None,
-    }
+    codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The first enum value of the codelist backing `field` on `entity`'s
@@ -498,11 +498,12 @@ pub(crate) async fn schema_for_entity(
 /// and mox enum targets (`PayRunStatus`, no path suffix).
 pub(crate) async fn codelist_fixture_value(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     entity: Option<&str>,
     field: &str,
 ) -> Option<String> {
     let entity = entity?;
-    let schema = schema_for_entity(db, entity).await?;
+    let schema = schema_for_entity(db, config, entity).await?;
     let props = db.get_properties(&schema.title).await.ok()?;
     let prop = props.iter().find(|p| {
         p.name == field
@@ -582,6 +583,7 @@ async fn codelist_first_value(db: &dyn GraphQuerier, prop: &PropertyNode) -> Opt
 /// entries, so a DTO-exact required value wins over the DSL placeholder.
 pub(crate) async fn project_fixture_keys(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     entity: Option<&str>,
     entries: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
@@ -591,7 +593,7 @@ pub(crate) async fn project_fixture_keys(
     if entries.is_empty() {
         return entries;
     }
-    let Some(schema) = schema_for_entity(db, entity).await else {
+    let Some(schema) = schema_for_entity(db, config, entity).await else {
         return entries;
     };
     let Ok(props) = db.get_properties(&schema.title).await else {
@@ -644,11 +646,11 @@ pub(crate) async fn with_required_entries(
     entries: Vec<(String, String)>,
     casing: DtoKeyCasing,
 ) -> Vec<(String, String)> {
-    let entries = project_fixture_keys(db, entity, entries).await;
+    let entries = project_fixture_keys(db, config, entity, entries).await;
     let Some(entity) = entity else {
         return entries;
     };
-    let Some(schema) = schema_for_entity(db, entity).await else {
+    let Some(schema) = schema_for_entity(db, config, entity).await else {
         return entries;
     };
     let MachineInfo {
@@ -711,7 +713,7 @@ pub(crate) async fn with_required_entries(
             prop.effective_kind(),
             Some(RefClassificationKind::StructuredWrapper)
         ) {
-            if let Some(value) = structured_wrapper_value(db, prop, casing).await {
+            if let Some(value) = structured_wrapper_value(db, config, prop, casing).await {
                 present.insert(key.clone());
                 out.push((key.clone(), value));
             }
@@ -736,11 +738,12 @@ pub(crate) async fn with_required_entries(
 /// required members (codelists use their first enum value).
 pub(super) async fn structured_wrapper_value(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     prop: &PropertyNode,
     casing: DtoKeyCasing,
 ) -> Option<String> {
-    let title = ref_target_title(db, prop).await?;
-    let schema = schema_for_entity(db, &title).await?;
+    let title = ref_target_title(db, config, prop).await?;
+    let schema = schema_for_entity(db, config, &title).await?;
     let props = db.get_properties(&schema.title).await.ok()?;
     let mut members = Vec::new();
     for member in props.iter().filter(|p| p.is_required && !p.is_id) {
@@ -819,7 +822,7 @@ async fn plan_required_refs_inner(
     if stack.len() >= 4 {
         return plan;
     }
-    let Some(schema) = schema_for_entity(db, entity).await else {
+    let Some(schema) = schema_for_entity(db, config, entity).await else {
         return plan;
     };
     let Ok(props) = db.get_properties(&schema.title).await else {
@@ -849,7 +852,7 @@ async fn plan_required_refs_inner(
         // The graph edge first, then the shared name-convention resolver
         // (`vendor_id` with no `$ref`/edge) — the same rule the entity e2e
         // plane seeds its dependencies with (issue #806).
-        let target_title = match ref_target_title(db, prop).await {
+        let target_title = match ref_target_title(db, config, prop).await {
             Some(title) => title,
             None => {
                 let Some(target) = crate::fk_convention::resolve_convention_ref(
@@ -1570,6 +1573,7 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = project_fixture_keys(
             &engine,
+            &project_config(),
             Some("ChildType"),
             vec![("workerTypeCode".to_string(), "'casual'".to_string())],
         )
@@ -1586,6 +1590,7 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = project_fixture_keys(
             &engine,
+            &project_config(),
             Some("ChildType"),
             vec![("vendor".to_string(), "'dep_0_id'".to_string())],
         )
@@ -1602,6 +1607,7 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = project_fixture_keys(
             &engine,
+            &project_config(),
             Some("ChildType"),
             vec![("parties".to_string(), "[]".to_string())],
         )
@@ -1618,6 +1624,7 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = project_fixture_keys(
             &engine,
+            &project_config(),
             Some("ChildType"),
             vec![("approvalStatusCode".to_string(), "'draft'".to_string())],
         )
@@ -1634,11 +1641,17 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = vec![("workerTypeCode".to_string(), "'casual'".to_string())];
         assert_eq!(
-            project_fixture_keys(&engine, None, entries.clone()).await,
+            project_fixture_keys(&engine, &project_config(), None, entries.clone()).await,
             entries
         );
         assert_eq!(
-            project_fixture_keys(&engine, Some("NoSuchType"), entries.clone()).await,
+            project_fixture_keys(
+                &engine,
+                &project_config(),
+                Some("NoSuchType"),
+                entries.clone()
+            )
+            .await,
             entries
         );
     }
@@ -1648,6 +1661,7 @@ entities = ["GroupType", "ChildType", "PositionType"]
         let engine = projection_engine();
         let entries = project_fixture_keys(
             &engine,
+            &project_config(),
             Some("ChildType"),
             vec![
                 ("title".to_string(), "'Test title'".to_string()),

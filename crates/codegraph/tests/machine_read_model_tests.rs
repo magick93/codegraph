@@ -111,7 +111,14 @@ async fn generate_fixture_tree() -> Result<HashMap<String, String>, Box<dyn std:
 
     let ifml_path = home.join("app.ifml");
     let compiled = codegraph::ifml_compile::compile_and_check_ifml(&ifml_path)?;
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &compiled.compilation.model).await?;
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &compiled.compilation.model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await?;
     codegraph::ingest::ifml_ingest::ingest_ifml_manifest(
         &engine,
         &compiled.manifest,
@@ -373,9 +380,15 @@ async fn fixture_engine() -> impl GraphQuerier {
     .expect("schemas");
     let ifml_path = home.join("app.ifml");
     let compiled = codegraph::ifml_compile::compile_and_check_ifml(&ifml_path).expect("ifml");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &compiled.compilation.model)
-        .await
-        .expect("ifml model");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &compiled.compilation.model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("ifml model");
     codegraph::ingest::ddd_ingest::ingest_ddd_files(
         &engine,
         &engine,

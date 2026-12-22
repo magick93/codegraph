@@ -1,4 +1,5 @@
 pub mod caching_querier;
+pub mod class_title;
 pub mod error;
 pub mod mock;
 pub mod traits;

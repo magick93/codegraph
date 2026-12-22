@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -85,13 +86,11 @@ pub(crate) async fn effective_operations(
     config: &DomainConfig,
     domain: &str,
     schema_title: &str,
-    entity_name: &str,
 ) -> Vec<String> {
-    let mut operations = resolve_entity_operations(db, config, domain, entity_name).await;
-    if let Some(design_ops) = design_surface.operations_for(schema_title) {
-        operations = design_ops;
+    match design_surface.operations_for(schema_title) {
+        Some(design_ops) => design_ops,
+        None => resolve_entity_operations(db, config, domain, schema_title).await,
     }
-    operations
 }
 
 pub struct QueryGenerator {
@@ -128,11 +127,8 @@ impl EntityGenerator for QueryGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
@@ -141,37 +137,20 @@ impl EntityGenerator for QueryGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
         // DDD design surface (issue #449): a design covering this title
         // replaces the operations with its repository built-in mapping and
         // drives the FTS surface + filter fields from its search
         // definition.
-        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-        let operations = effective_operations(
-            db,
-            &design_surface,
-            config,
-            &domain,
-            schema_title,
-            &entity_name,
-        )
-        .await;
-
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let operations = entity.operations.clone();
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
 
         // Issue #1085: the ONE filter resolution every plane reads.
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            &entity.designs,
             schema_title,
             entity_cfg,
         )
@@ -203,24 +182,7 @@ impl EntityGenerator for QueryGenerator {
             false
         };
 
-        // Issue #786: the ONE lifecycle decision (append-only + auditable),
-        // over this plane's own design-overridden operation set.
-        let is_auditable = crate::lifecycle::EntityLifecycle::decide_with(
-            config
-                .domains
-                .get(&domain)
-                .and_then(|d| d.get_entity_config(schema_title))
-                .is_some_and(|ec| ec.is_append_only()),
-            &operations,
-            design_surface
-                .design_for(schema_title)
-                .map(|design| design.flags.auditable),
-            config.domains.get(&domain).and_then(|d| d.auditable),
-            design_surface
-                .design_for(schema_title)
-                .and_then(|design| design.lifecycle.as_ref()),
-        )
-        .auditable;
+        let is_auditable = entity.lifecycle.auditable;
 
         // ux sort plane (issue #306): thread the param only when the
         // allow-list is non-empty, so the trait/query/repository
@@ -273,7 +235,7 @@ impl EntityGenerator for QueryGenerator {
         // SeaORM provider refuses checked SQL by name.
         if project.is_cornucopia() {
             let error_type = format!("{}Error", codegraph_naming::to_pascal_case(&domain));
-            for finder in design_surface.sql_finders_for(schema_title, &entity_name)? {
+            for finder in entity.designs.sql_finders_for(schema_title, &entity_name)? {
                 let projection = finder.projection.as_ref().ok_or_else(|| {
                     Error::Config(format!(
                         "checked SQL read `{}` returns no DTO boundary",

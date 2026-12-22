@@ -9,6 +9,7 @@ use crate::ProjectConfig;
 use crate::error::Result;
 use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
+use crate::resolved_entity::ResolvedEntity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
 use codegraph_config::{DomainConfig, EntityConfig};
@@ -17,7 +18,7 @@ use super::include_path::ResolvedIncludePath;
 use super::include_plan::{IncludePlanCtx, build_include_plan};
 use super::router::{ChildInfo, CrossRefInfo};
 
-use super::api_model::{resolve_entity_operations, resolve_path_segment};
+use super::api_model::resolve_path_segment;
 
 mod guards;
 mod imports;
@@ -538,11 +539,8 @@ impl EntityGenerator for HandlerGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
@@ -551,14 +549,10 @@ impl EntityGenerator for HandlerGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
-
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let path_segment = entity.path_segment.clone();
+        let operations = entity.operations.clone();
 
         let tag = entity_cfg
             .and_then(|ec| ec.tag.clone())
@@ -574,20 +568,15 @@ impl EntityGenerator for HandlerGenerator {
 
         // Issue #1085: the design surface decides FTS and the filter set for
         // the handler exactly as it does for the repository behind it.
-        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
         let fts_rest_mode = entity_cfg
             .map(|ec| ec.search.fts_rest_mode.clone())
             .unwrap_or_else(|| "query_param".to_string());
 
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            &entity.designs,
             schema_title,
             entity_cfg,
         )
@@ -604,7 +593,6 @@ impl EntityGenerator for HandlerGenerator {
             db,
             config,
             &domain,
-            &entity_name,
             schema_title,
             stripped_title,
             entity_cfg,
@@ -1063,12 +1051,10 @@ impl Default for HandlerTopology {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // TODO(#751): gather the title spellings into one param struct
 async fn resolve_handler_topology(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
-    entity_name: &str,
     schema_title: &str,
     stripped_title: &str,
     entity_cfg: Option<&EntityConfig>,
@@ -1122,7 +1108,7 @@ async fn resolve_handler_topology(
 
     // Detect cross-aggregate entity references.
     topo.cross_refs =
-        detect_cross_refs(db, config, domain, entity_name, entity_cfg, &topo.children).await;
+        detect_cross_refs(db, config, domain, schema_title, entity_cfg, &topo.children).await?;
 
     // Graph/config discovery order is not stable across processes (HashMap
     // iteration, unordered MATCH rows); sort so emitted handler code
@@ -1357,60 +1343,55 @@ async fn detect_cross_refs(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
-    entity_name: &str,
+    schema_title: &str,
     entity_cfg: Option<&EntityConfig>,
     resolved_children: &[ChildInfo],
-) -> Vec<CrossRefInfo> {
+) -> Result<Vec<CrossRefInfo>> {
     let mut resolved_cross_refs: Vec<CrossRefInfo> = vec![];
-    {
-        let schema_title_with_type = format!("{}Type", entity_name);
-        if let Ok(referenced) = db.get_referenced_schemas(&schema_title_with_type).await {
-            let parent_name = entity_cfg.and_then(|ec| ec.parent.as_deref()).unwrap_or("");
-            let child_names: std::collections::HashSet<&str> = resolved_children
-                .iter()
-                .map(|c| c.entity_name.as_str())
-                .collect();
+    let referenced = db.get_referenced_schemas(schema_title).await?;
+    let parent_name = entity_cfg.and_then(|ec| ec.parent.as_deref()).unwrap_or("");
+    let child_names: std::collections::HashSet<&str> = resolved_children
+        .iter()
+        .map(|c| c.entity_name.as_str())
+        .collect();
 
-            for ref_schema_node in &referenced {
-                let ref_title = &ref_schema_node.title;
-                let ref_entity_name =
-                    super::router::strip_suffix(ref_title, &config.defaults.type_suffix);
+    for ref_schema_node in &referenced {
+        let ref_title = &ref_schema_node.title;
+        let ref_entity_name = super::router::strip_suffix(ref_title, &config.defaults.type_suffix);
 
-                if ref_entity_name == entity_name {
-                    continue;
-                }
-                if ref_entity_name == parent_name {
-                    continue;
-                }
-                if child_names.contains(ref_entity_name) {
-                    continue;
-                }
+        if ref_title == schema_title {
+            continue;
+        }
+        if ref_entity_name == parent_name {
+            continue;
+        }
+        if child_names.contains(ref_entity_name) {
+            continue;
+        }
 
-                // Only include refs that are entities in any domain
-                if let Ok(Some(ref_schema)) = db.get_schema_in_domain(ref_title, domain).await {
-                    if ref_schema.pg_table_name().is_empty() {
-                        continue;
-                    }
-                    // Find domain of referenced entity
-                    let ref_domain = ref_schema
-                        .domain
-                        .clone()
-                        .unwrap_or_else(|| domain.to_string());
-                    let fk_col = codegraph_naming::to_snake_case(ref_entity_name) + "_id";
-                    let link_rel = codegraph_naming::to_snake_case(ref_entity_name);
-                    resolved_cross_refs.push(CrossRefInfo {
-                        entity_name: ref_entity_name.to_string(),
-                        module_name: ref_schema.pg_table_name().clone(),
-                        domain: ref_domain,
-                        path_segment: resolve_path_segment(None, &ref_schema),
-                        fk_column: fk_col,
-                        link_rel,
-                    });
-                }
+        // Only include refs that are entities in any domain
+        if let Ok(Some(ref_schema)) = db.get_schema_in_domain(ref_title, domain).await {
+            if ref_schema.pg_table_name().is_empty() {
+                continue;
             }
+            // Find domain of referenced entity
+            let ref_domain = ref_schema
+                .domain
+                .clone()
+                .unwrap_or_else(|| domain.to_string());
+            let fk_col = codegraph_naming::to_snake_case(ref_entity_name) + "_id";
+            let link_rel = codegraph_naming::to_snake_case(ref_entity_name);
+            resolved_cross_refs.push(CrossRefInfo {
+                entity_name: ref_entity_name.to_string(),
+                module_name: ref_schema.pg_table_name().clone(),
+                domain: ref_domain,
+                path_segment: resolve_path_segment(None, &ref_schema),
+                fk_column: fk_col,
+                link_rel,
+            });
         }
     }
-    resolved_cross_refs
+    Ok(resolved_cross_refs)
 }
 
 fn compute_ancestor_path_params(

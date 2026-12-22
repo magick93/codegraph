@@ -181,12 +181,14 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
         "{invoice}"
     );
     // No synthetic marker on the invoice's own queries; the reverse-FK
-    // `reminder` include filters the REMINDER's `deleted_at` (issue #784),
+    // `reminder` include filters the REMINDER's `deleted_at` (issue #784), the
+    // `latestPayment` include the PAYMENT's,
     // and the contained `payments` read and Restrict probe test the
     // PAYMENT's (issues #1059, #1062).
     for query in invoice.split("--! ").skip(1) {
         assert!(
             query.starts_with("include_reminder")
+                || query.starts_with("include_payment")
                 || query.starts_with("list_invoice_payment")
                 || query.starts_with("propagate_invoice")
                 || !query.contains("deleted_at"),
@@ -208,6 +210,27 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
     let session = file(&out, "queries/shop/session.sql");
     assert!(session.contains("DELETE FROM"), "{session}");
     assert!(!session.contains("deleted_at"), "{session}");
+}
+
+/// A contained entity has no repository, so no operations of its own, but its
+/// root's delete soft-deletes it. The serving role must keep UPDATE on it.
+#[tokio::test]
+async fn a_contained_soft_deleting_entity_keeps_its_update_grant() {
+    let (_root, out) = generate(false).await;
+    let revoked: Vec<String> = std::fs::read_dir(out.join("migrations"))
+        .expect("migrations")
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .flat_map(|sql| {
+            sql.lines()
+                .filter(|line| line.starts_with("REVOKE UPDATE, DELETE"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        !revoked.iter().any(|line| line.contains("shop.shipment ")),
+        "{revoked:?}"
+    );
 }
 
 #[tokio::test]

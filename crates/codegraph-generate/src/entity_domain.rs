@@ -13,7 +13,7 @@ use codegraph_core::traits::GraphQuerier;
 
 /// The domain key one entity title belongs to: the schema-declared domain
 /// first, then the `domains.toml` `entities` scan (`title`, then
-/// `title + Type`).
+/// `title` + the type suffix).
 pub async fn entity_domain(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -28,9 +28,13 @@ pub async fn entity_domain(
         .domains
         .iter()
         .find(|(_, entry)| {
-            [entity_title, &format!("{entity_title}Type")]
-                .iter()
-                .any(|candidate| entry.entities.iter().any(|e| e == candidate))
+            entry.entities.iter().any(|title| {
+                codegraph_core::class_title::names_title(
+                    entity_title,
+                    &config.defaults.type_suffix,
+                    title,
+                )
+            })
         })
         .map(|(name, _)| name.clone())
 }

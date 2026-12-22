@@ -234,7 +234,8 @@ impl IfmlE2eTestGenerator {
     ) -> Vec<(String, String)> {
         let mut entries = fixture_entries(c);
         for (field, value) in entries.iter_mut() {
-            if let Some(code) = codelist_fixture_value(db, c.entity.as_deref(), field).await {
+            if let Some(code) = codelist_fixture_value(db, config, c.entity.as_deref(), field).await
+            {
                 *value = format!("'{}'", js_string(&code));
             }
         }
@@ -461,7 +462,7 @@ impl IfmlE2eTestGenerator {
                     api_version,
                     c.entity.as_deref(),
                     api.base_path,
-                    self.valid_fixture_entries(db, c, &workflow).await,
+                    self.valid_fixture_entries(db, config, c, &workflow).await,
                 )
                 .await,
         })
@@ -477,6 +478,7 @@ impl IfmlE2eTestGenerator {
     pub(super) async fn valid_fixture_entries(
         &self,
         db: &dyn GraphQuerier,
+        config: &DomainConfig,
         c: &IfmlComponent,
         workflow: &RenderWorkflow,
     ) -> Vec<(String, String)> {
@@ -484,7 +486,8 @@ impl IfmlE2eTestGenerator {
         let mut entries =
             super::fixtures::strip_workflow_status(entries, Some(&workflow.status_field));
         for (field, value) in entries.iter_mut() {
-            if let Some(code) = codelist_fixture_value(db, c.entity.as_deref(), field).await {
+            if let Some(code) = codelist_fixture_value(db, config, c.entity.as_deref(), field).await
+            {
                 *value = format!("'{}'", js_string(&code));
             }
         }
@@ -636,7 +639,8 @@ impl IfmlE2eTestGenerator {
                 .entity
                 .as_deref()
                 .and_then(|entity| workflow_for_entity(config, entity));
-            let chip_checks = ux_chip_checks(db, c, plan, &entries, workflow.as_ref()).await;
+            let chip_checks =
+                ux_chip_checks(db, config, c, plan, &entries, workflow.as_ref()).await;
             if columns.is_empty() && chip_checks.is_empty() {
                 // Nothing the fallback markup renders differently under the
                 // ux plane — no vacuous spec.
@@ -1032,7 +1036,8 @@ impl IfmlE2eTestGenerator {
     ) -> Vec<(String, String)> {
         let mut entries = fixture_entries(c);
         for (field, value) in entries.iter_mut() {
-            if let Some(code) = codelist_fixture_value(db, c.entity.as_deref(), field).await {
+            if let Some(code) = codelist_fixture_value(db, config, c.entity.as_deref(), field).await
+            {
                 *value = format!("'{}'", js_string(&code));
             }
         }
@@ -1272,7 +1277,7 @@ impl IfmlE2eTestGenerator {
             let Some(api) = schema_backed_api(db, config, entity, api_version).await else {
                 continue;
             };
-            let Some(schema) = schema_for_entity(db, entity).await else {
+            let Some(schema) = schema_for_entity(db, config, entity).await else {
                 continue;
             };
             let Some(domain) = entity_domain(db, config, &schema.title).await else {

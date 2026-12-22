@@ -8,9 +8,9 @@ use serde::Serialize;
 use super::common::collect_ui_fields;
 use crate::GenerationEntry;
 use crate::ProjectConfig;
-use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
 use crate::render_template_with_project;
+use crate::resolved_entity::ResolvedEntity;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::DomainConfig;
 
@@ -101,13 +101,12 @@ impl GlobalGenerator for UiTypeGenerator {
         let mut entities = Vec::new();
 
         for entry in generation_order {
-            let schema = match db
-                .get_schema_in_domain(&entry.schema_title, &entry.domain)
-                .await?
-            {
-                Some(s) => s,
-                None => continue,
+            let Some(entity) =
+                ResolvedEntity::find(db, config, &entry.domain, &entry.schema_title).await?
+            else {
+                continue;
             };
+            let schema = &entity.schema;
 
             let entity_name = schema.rust_type_name().clone();
             let module_name = schema.pg_table_name().clone();
@@ -117,12 +116,9 @@ impl GlobalGenerator for UiTypeGenerator {
                 continue;
             }
 
-            let entity_cfg = config
-                .domains
-                .get(&domain)
-                .and_then(|d| d.get_entity_config(&entity_name));
+            let entity_cfg = entity.config;
 
-            let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+            let operations = entity.operations.clone();
 
             let dto_config = entity_cfg.map(|ec| &ec.dto);
             let immutable_fields: Vec<String> = dto_config

@@ -988,13 +988,10 @@ async fn resolve_class_schema(
     config: &DomainConfig,
     class: &str,
 ) -> Option<codegraph_core::types::SchemaNode> {
-    let suffixed = format!("{class}{}", config.defaults.type_suffix);
-    for candidate in [class.to_string(), suffixed] {
-        if let Ok(Some(schema)) = db.get_schema(&candidate).await {
-            return Some(schema);
-        }
-    }
-    None
+    codegraph_core::class_title::schema_for_class(db, class, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The generated entity DTO type names a boundary must not shadow.

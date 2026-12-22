@@ -113,9 +113,15 @@ async fn grant_when_expr_persists_expr_json() {
 async fn ifml_conditionals_persist_expr_json() {
     let model = phero_ifml::parse_ifml(IFML).expect("fixture model must parse");
     let engine = MockEngine::new();
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("ingest ifml model");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("ingest ifml model");
 
     let containers = engine.get_ifml_view_containers().await.expect("views");
     let promo = containers
@@ -173,9 +179,15 @@ async fn ifml_conditionals_persist_expr_json() {
 async fn unconditional_ifml_nodes_have_no_expr_json() {
     let model = phero_ifml::parse_ifml(IFML).expect("fixture model must parse");
     let engine = MockEngine::new();
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("ingest ifml model");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("ingest ifml model");
 
     let containers = engine.get_ifml_view_containers().await.expect("views");
     let detail = containers
