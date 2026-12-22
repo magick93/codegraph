@@ -300,18 +300,9 @@ async fn resolve_subject(
         ));
     };
     let suffix = &input.config.defaults.type_suffix;
-    let mut schema = input
-        .db
-        .get_schema(target)
+    let schema = codegraph_core::class_title::schema_by_name(input.db, target, suffix)
         .await
         .map_err(|e| e.to_string())?;
-    if schema.is_none() && !target.ends_with(suffix.as_str()) {
-        schema = input
-            .db
-            .get_schema(&format!("{target}{suffix}"))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
     let Some(schema) = schema else {
         return Err(format!(
             "`[service_ops.\"{key}\"] forbid_self`: the reference `{reference}` names \

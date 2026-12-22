@@ -2397,7 +2397,7 @@ pub(super) async fn page_component_context(
     if let Some(form) = form.as_mut()
         && let Some(entity) = c.entity.as_deref().filter(|e| !e.is_empty())
     {
-        let props = ux_props_for_entity(db, entity).await;
+        let props = ux_props_for_entity(db, config, entity).await;
         for field in &mut form.fields {
             field.placeholder_ts = super::render::input_placeholder_ts(
                 &field.input_type,
@@ -2424,7 +2424,8 @@ pub(super) async fn page_component_context(
     let (ux_list_columns, timeline) = match ux {
         Some(uxg) => {
             let rules = uxg.rules;
-            let props = ux_props_for_entity(db, c.entity.as_deref().unwrap_or_default()).await;
+            let props =
+                ux_props_for_entity(db, config, c.entity.as_deref().unwrap_or_default()).await;
             let status_field = c
                 .entity
                 .as_deref()
@@ -2747,7 +2748,8 @@ pub(super) async fn page_component_context(
             let props = if c.entity.as_deref().is_none_or(str::is_empty) {
                 HashMap::new()
             } else {
-                super::ux::ux_props_for_entity(db, c.entity.as_deref().unwrap_or_default()).await
+                super::ux::ux_props_for_entity(db, config, c.entity.as_deref().unwrap_or_default())
+                    .await
             };
             let js_name = sanitize_ident(&c.name);
             Some(super::render::render_form_tanstack(

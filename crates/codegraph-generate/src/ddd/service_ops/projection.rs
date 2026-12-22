@@ -1,8 +1,8 @@
 //! The projection-read plane (issue #768): the shape predicate that decides
 //! which ops lower as projection reads, and the execution lowering they
 //! carry. Split from `routes.rs` (#751).
-use super::transitions::short_class_name;
 use super::types::{ExecutionKind, ProjectionDerived, ProjectionReadPlan};
+use codegraph_core::class_title::leaf_class_name;
 
 /// The #768 projection-read predicate: a PUBLIC abstract op whose return
 /// slot is a projection boundary of the bound entity. `Some(collection)`
@@ -44,7 +44,7 @@ pub(crate) fn projection_shape_candidate(
         .map(|d| d.class.as_str());
     let source = crate::ddd::boundary_derive::shape_source_class(shape)?;
     match entity_class {
-        Some(entity_class) if short_class_name(&source) == short_class_name(entity_class) => {}
+        Some(entity_class) if leaf_class_name(&source) == leaf_class_name(entity_class) => {}
         _ => return None,
     }
     let returns_many = op
@@ -67,7 +67,7 @@ pub(crate) fn projection_shape_candidate(
             let entity_class = entity_class?;
             crate::ddd::signature::signature_type(&op.params[0].type_json)
                 .class_name()
-                .map(|class| short_class_name(class) == short_class_name(entity_class))
+                .map(|class| leaf_class_name(class) == leaf_class_name(entity_class))
                 .unwrap_or(false)
                 .then_some(false)
         }

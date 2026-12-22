@@ -488,7 +488,8 @@ async fn clean_stale_ifml_output(ctx: &GeneratorContext<'_>) {
     if route_frameworks.is_empty() {
         return;
     }
-    let querier = ifml::IfmlGraphQuerier::new(ctx.db());
+    let querier =
+        ifml::IfmlGraphQuerier::new(ctx.db()).with_type_suffix(&ctx.config.defaults.type_suffix);
     let Ok(model) = querier.get_ifml_model().await else {
         return;
     };
@@ -1118,6 +1119,7 @@ pub async fn run_ifml_generators(
     let db: &dyn GraphQuerier = &cached_db;
 
     let querier = ifml::IfmlGraphQuerier::new(db)
+        .with_type_suffix(&config.defaults.type_suffix)
         .with_unmodified_grants(project.codegen.unmodified_grants)
         .with_rbac(config.rbac.as_ref());
     let model = querier.get_ifml_model().await.map_err(Error::Graph)?;

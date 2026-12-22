@@ -1,4 +1,5 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::leaf_class_name;
 use codegraph_naming::to_snake_case;
 use heck::ToLowerCamelCase;
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
@@ -35,7 +36,7 @@ fn trigger_candidates(op_name: &str, entity_class: &str, entity_table: &str) -> 
     let snake = to_snake_case(op_name);
     let mut candidates = vec![TriggerName::new(snake.clone())];
     for suffix in [
-        to_snake_case(&short_class_name(entity_class)),
+        to_snake_case(leaf_class_name(entity_class)),
         to_snake_case(entity_table),
     ] {
         if !suffix.is_empty()
@@ -47,13 +48,6 @@ fn trigger_candidates(op_name: &str, entity_class: &str, entity_table: &str) -> 
     candidates.sort();
     candidates.dedup();
     candidates
-}
-
-pub(super) fn short_class_name(class: &str) -> String {
-    // phero-ir references are `pkg::Name` or `pkg.Name` (child scopes use the
-    // dotted spelling) — compare the last segment under both qualifiers.
-    let after_ns = class.rsplit("::").next().unwrap_or(class);
-    after_ns.rsplit('.').next().unwrap_or(after_ns).to_string()
 }
 
 /// The state names an op-level `when` condition pins as its source: equality

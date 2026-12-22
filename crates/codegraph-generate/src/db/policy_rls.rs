@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use codegraph_core::class_title::schema_for_class;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{ActorNode, CapabilityNode, GrantEdge, SchemaNode};
 use serde::Serialize;
@@ -177,12 +178,6 @@ fn role_for(actor: &ActorNode) -> String {
     }
 }
 
-/// Strip the pherolang package qualifier: the class name is the last `::`
-/// segment of `capability.class`.
-pub(crate) fn unqualified_class(class: &str) -> String {
-    class.rsplit("::").next().unwrap_or(class).to_string()
-}
-
 /// OR-join lowered per-grant predicates for one capability; an empty list
 /// means the grant set is unconditional (`true`). Lowered predicates are
 /// already fully parenthesized, so joining adds exactly one outer pair.
@@ -192,21 +187,6 @@ fn join_predicates(predicates: &[String]) -> String {
         [one] => one.clone(),
         many => format!("({})", many.join(" OR ")),
     }
-}
-
-/// Resolve the schema node for a capability's class: exact title first, then
-/// the configured type suffix (`Candidate` → `CandidateType`).
-pub(crate) async fn schema_for_class(
-    db: &dyn GraphQuerier,
-    class: &str,
-    type_suffix: &str,
-) -> Option<SchemaNode> {
-    let unqualified = unqualified_class(class);
-    if let Some(schema) = db.get_schema(&unqualified).await.ok().flatten() {
-        return Some(schema);
-    }
-    let suffixed = format!("{unqualified}{type_suffix}");
-    db.get_schema(&suffixed).await.ok().flatten()
 }
 
 /// Walk the policy graph and build the render context. Any `when`
@@ -277,15 +257,14 @@ async fn resolve_policy(
                 _ => {
                     if let Some(when) = &permit.when {
                         let class = entry.class.clone().unwrap_or_default();
-                        let schema =
-                            schema_for_class(db, &class, type_suffix)
-                                .await
-                                .ok_or_else(|| {
-                                    Error::Validation(class_not_mapped_error(
-                                        &permit.capability,
-                                        &class,
-                                    ))
-                                })?;
+                        let schema = schema_for_class(db, &class, type_suffix)
+                            .await?
+                            .ok_or_else(|| {
+                                Error::Validation(class_not_mapped_error(
+                                    &permit.capability,
+                                    &class,
+                                ))
+                            })?;
                         let fields = fields_for_schema(db, &schema).await?;
                         let predicate = lower_when_expr(when, &permit.capability, &class, &fields)
                             .map_err(Error::Validation)?;
@@ -305,7 +284,7 @@ async fn resolve_policy(
     for ((name, kind), grants) in &per_capability {
         let class = grants.class.clone().unwrap_or_default();
         let schema = schema_for_class(db, &class, type_suffix)
-            .await
+            .await?
             .ok_or_else(|| Error::Validation(class_not_mapped_error(name, &class)))?;
         if !schema.is_entity || schema.pg_table_name().is_empty() {
             return Err(Error::Validation(class_not_mapped_error(name, &class)));
@@ -432,19 +411,6 @@ mod tests {
     #[test]
     fn unspecified_kind_defaults_to_human() {
         assert_eq!(role_for(&actor("Finance", None)), "finance");
-    }
-
-    #[test]
-    fn class_takes_the_last_qualified_segment() {
-        assert_eq!(
-            unqualified_class("pherolang.conformance.actors::Ticket"),
-            "Ticket"
-        );
-        assert_eq!(
-            unqualified_class("recruiting::CandidateType"),
-            "CandidateType"
-        );
-        assert_eq!(unqualified_class("CandidateType"), "CandidateType");
     }
 
     #[test]

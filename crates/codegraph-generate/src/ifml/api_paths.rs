@@ -1,4 +1,5 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{names_title, schema_by_name};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::SchemaNode;
 use serde::Serialize;
@@ -69,10 +70,9 @@ pub async fn resolve_entity_api(
         && !resources.is_empty()
     {
         let target = normalized_resource_name(entity);
-        let suffixed = format!("{entity}Type");
-        let resource = resources
-            .iter()
-            .find(|r| r.schema_title == entity || r.schema_title == suffixed || r.name == target);
+        let resource = resources.iter().find(|r| {
+            names_title(entity, &config.defaults.type_suffix, &r.schema_title) || r.name == target
+        });
         if let Some(resource) = resource {
             // api_ingest defaults path_segment to the raw entity name
             // (e.g. "CustomerType"); the actual route uses the normalized
@@ -155,13 +155,10 @@ async fn resolve_schema_with_domain(
     config: &DomainConfig,
     entity: &str,
 ) -> Option<(String, SchemaNode)> {
-    let schema = match db.get_schema(entity).await {
-        Ok(Some(schema)) => schema,
-        _ => match db.get_schema(&format!("{entity}Type")).await {
-            Ok(Some(schema)) => schema,
-            _ => return None,
-        },
-    };
+    let schema = schema_by_name(db, entity, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()?;
     let domain = schema
         .domain
         .clone()
@@ -187,7 +184,7 @@ pub fn id_param_from(params: &[super::context::ParameterDef]) -> Option<String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::api::api_model::normalized_resource_name;
 
@@ -216,7 +213,7 @@ mod tests {
         assert_eq!(normalized_resource_name("CustomerType"), "Customer");
     }
 
-    fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
+    pub(in crate::ifml) fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
         SchemaNode {
             namespace: None,
             schema_id: format!("id:{title}"),
@@ -287,6 +284,25 @@ parent = "CoverageType"
         );
         assert!(!api.has_read);
         assert!(!api.has_create);
+    }
+
+    #[tokio::test]
+    async fn entity_resolution_follows_the_configured_type_suffix() {
+        let engine = codegraph_core::mock::MockEngine::builder()
+            .with_schema(schema("CoverageDto", "benefits", true))
+            .build();
+        let mut config = config();
+        assert!(
+            resolve_entity_api(&engine, &config, "Coverage", "v1")
+                .await
+                .is_none()
+        );
+        config.defaults.type_suffix = "Dto".to_string();
+        assert!(
+            resolve_entity_api(&engine, &config, "Coverage", "v1")
+                .await
+                .is_some()
+        );
     }
 
     #[tokio::test]

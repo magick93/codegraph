@@ -594,14 +594,10 @@ pub async fn wire_alias_refs(
         .collect();
 
     for pending in pending {
-        let resolved = if title_to_schema_id.contains_key(&pending.alias) {
-            Some(pending.alias.clone())
-        } else {
-            let suffixed = format!("{}{}", pending.alias, type_suffix);
-            title_to_schema_id
-                .contains_key(&suffixed)
-                .then_some(suffixed)
-        };
+        let resolved =
+            codegraph_core::class_title::resolve_title(&pending.alias, type_suffix, |title| {
+                title_to_schema_id.contains_key(title)
+            });
         let Some(title) = resolved else {
             let unresolvable = UnresolvedAlias {
                 alias: pending.alias.clone(),

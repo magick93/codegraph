@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ingest::compiler_stack::compile_evt_str;
 use codegraph_config::config::DomainConfig;
+use codegraph_core::class_title::{leaf_class_name, resolve_title};
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
     EvtChannelNode, EvtCloudEventsNode, EvtDatatypeNode, EvtDeliveryModeNode,
@@ -21,7 +22,6 @@ use codegraph_core::types::{
 use phero_driver::{CompileInputs, DomainImports, RuneImports, SchemaImports};
 
 use crate::error::{Error, Result};
-use crate::ingest::ddd_ingest::{resolve_with_suffix, short_name};
 use crate::ingest::phero_imports::{collect_domains, discover_rosetta_files, scan_rune_imports};
 
 /// Counters for one [`ingest_evt_files`] run.
@@ -133,7 +133,7 @@ pub async fn ingest_evt_files(
                 None if datatypes.knows(ty) => None,
                 None => {
                     let name = ty.qualified_name().unwrap_or_else(|| "?".to_string());
-                    let short = short_name(&name);
+                    let short = leaf_class_name(&name);
                     let suffixed = format!("{short}{type_suffix}");
                     eprintln!(
                         "Warning: evt contract '{file_path}' field type '{name}' matches no \
@@ -362,7 +362,9 @@ pub fn resolve_type_title(
         phero_ir::TypeRef::Primitive(_) => None,
         _ => {
             let qualified = ty.qualified_name()?;
-            resolve_with_suffix(short_name(&qualified), type_suffix, titles)
+            resolve_title(leaf_class_name(&qualified), type_suffix, |t| {
+                titles.contains(t)
+            })
         }
     }
 }

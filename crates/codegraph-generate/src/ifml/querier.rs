@@ -312,20 +312,17 @@ impl<'a> IfmlGraphQuerier<'a> {
     }
 
     async fn resolve_schema_title_by_name(&self, entity: &str) -> Result<String, GraphError> {
-        if self.db.get_schema(entity).await?.is_some() {
-            return Ok(entity.to_string());
-        }
-        let suffixed = format!("{entity}Type");
-        if self.db.get_schema(&suffixed).await?.is_some() {
-            return Ok(suffixed);
-        }
-        Ok(entity.to_string())
+        let schema =
+            codegraph_core::class_title::schema_by_name(self.db, entity, &self.type_suffix).await?;
+        Ok(schema.map_or_else(|| entity.to_string(), |schema| schema.title))
     }
 }
 
 /// Implementation that queries the Grafeo graph
 pub struct IfmlGraphQuerier<'a> {
     db: &'a dyn GraphQuerier,
+    /// `defaults.type_suffix`: how an entity name maps to a schema title.
+    type_suffix: String,
     /// `unmodified_grants` (issue #635): what a kind-less grant admits. The
     /// client-side role→capability map is a HUMAN session's surface, so it
     /// carries only permits admitting human sessions — matching the
@@ -340,9 +337,17 @@ impl<'a> IfmlGraphQuerier<'a> {
     pub fn new(db: &'a dyn GraphQuerier) -> Self {
         Self {
             db,
+            type_suffix: codegraph_config::config::DefaultsConfig::default().type_suffix,
             unmodified_grants: codegraph_core::types::GrantSessionKind::Any,
             rbac: None,
         }
+    }
+
+    /// Resolve entity names with the project's `defaults.type_suffix`.
+    #[must_use]
+    pub fn with_type_suffix(mut self, type_suffix: &str) -> Self {
+        self.type_suffix = type_suffix.to_string();
+        self
     }
 
     /// Thread the domains.toml `[rbac]` config (issue #239).
@@ -674,6 +679,21 @@ mod tests {
             }
             other => panic!("expected Navigate action, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn entity_titles_follow_the_configured_type_suffix() {
+        let schema = crate::ifml::api_paths::tests::schema("CustomerDto", "sales", true);
+        let engine = MockEngine::builder().with_schema(schema).build();
+
+        let querier = IfmlGraphQuerier::new(&engine).with_type_suffix("Dto");
+        assert_eq!(
+            querier
+                .resolve_schema_title_by_name("Customer")
+                .await
+                .unwrap(),
+            "CustomerDto"
+        );
     }
 
     #[tokio::test]

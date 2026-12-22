@@ -11753,6 +11753,23 @@ proposed.
 - When adding new template files for a dialect, place them in `templates/db/<dialect>/` and the generator selects the right template path based on `database_target`.
 - The `project.database_target` and `project.persistence_provider` variables are available in all Tera templates via `ProjectConfig`.
 
+### Class names and schema titles
+
+`codegraph_core::class_title` is the one rule matching an authored class name
+to a schema title: the last `::`/`.` segment, then the exact title, then the
+title plus `defaults.type_suffix`.
+
+- `schema_for_class` / `schema_by_name` read the graph and return its errors;
+  `resolve_title` takes a set of known titles; `names_title` compares;
+  `title_candidates` lists the spellings.
+- Never write `format!("{name}Type")`. A `.mox` title is usually bare
+  (`Vendor`), so a rebuilt title misses; use the title already in hand.
+- Different on purpose: `ingest/chart_ingest.rs` tries the suffixed title
+  before the bare one, the hurl contract also tries the `$ref` file stem, and
+  `machines.rs` resolves codelists.
+- Gate: `ddd_pipeline_tests ::
+  bare_and_suffixed_titles_generate_the_same_backend`.
+
 ### Size budgets (issue #751)
 
 - **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. Seven pre-existing over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).

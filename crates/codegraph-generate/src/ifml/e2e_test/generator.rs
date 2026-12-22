@@ -330,8 +330,9 @@ impl GlobalGenerator for IfmlE2eTestGenerator {
             gaps.clear();
         }
 
-        let querier =
-            IfmlGraphQuerier::new(db).with_unmodified_grants(self.api_key_authz.unmodified_grants);
+        let querier = IfmlGraphQuerier::new(db)
+            .with_type_suffix(&config.defaults.type_suffix)
+            .with_unmodified_grants(self.api_key_authz.unmodified_grants);
         let model = querier
             .get_ifml_model()
             .await

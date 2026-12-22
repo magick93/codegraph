@@ -477,7 +477,7 @@ async fn projection_imports_for(
             let Some(class) = crate::ddd::boundary_derive::shape_source_class(shape) else {
                 continue;
             };
-            let leaf = crate::ddd::design::leaf_name(&class);
+            let leaf = codegraph_core::class_title::leaf_class_name(&class);
             if leaf != schema.title && leaf != config.defaults.strip_suffix(&schema.title) {
                 continue;
             }
@@ -490,7 +490,7 @@ async fn projection_imports_for(
         // entity's repository returns is spelled beside `{Entity}Response`
         // too, whatever its direction or source.
         for repo in &model.repositories {
-            let leaf = crate::ddd::design::leaf_name(&repo.design_class);
+            let leaf = codegraph_core::class_title::leaf_class_name(&repo.design_class);
             if leaf != schema.title && leaf != config.defaults.strip_suffix(&schema.title) {
                 continue;
             }

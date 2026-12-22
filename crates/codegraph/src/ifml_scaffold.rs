@@ -139,9 +139,8 @@ pub async fn ifml_scaffold(args: IfmlScaffoldArgs<'_>) -> Result<()> {
             schema: schema_name,
         });
         for title in titles {
-            let schema = schemas_by_title
-                .get(title.as_str())
-                .or_else(|| schemas_by_title.get(&format!("{title}{suffix}")));
+            let schema = codegraph_core::class_title::title_candidates(title, suffix)
+                .find_map(|candidate| schemas_by_title.get(candidate.as_str()));
             let Some(schema) = schema else {
                 eprintln!("  skipping '{title}': no schema loaded with that title");
                 continue;

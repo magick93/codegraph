@@ -28,6 +28,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+use codegraph_core::class_title::leaf_class_name;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{DddDesignNode, DddRepositoryNode, DddSearchNode};
 use codegraph_type_contracts::RefClassificationKind;
@@ -68,7 +69,7 @@ pub(crate) fn is_declared_create(
     }
     crate::ddd::signature::signature_type_opt(op.return_type.as_ref())
         .and_then(|slot| slot.class_name().map(str::to_string))
-        .is_some_and(|name| leaf_name(&name) == leaf_name(design_class))
+        .is_some_and(|name| leaf_class_name(&name) == leaf_class_name(design_class))
 }
 
 pub(crate) fn warn_once(key: &str, message: &str) {
@@ -205,7 +206,7 @@ impl DddDesignSurface {
         crate::ddd::repository_sql::lower_sql_op(
             op,
             &repo.name,
-            leaf_name(&repo.design_class),
+            leaf_class_name(&repo.design_class),
             &self.dto_shapes,
         )
     }
@@ -480,7 +481,7 @@ impl DddDesignSurface {
         let Some(design) = self.design_for(schema_title) else {
             return Ok(Vec::new());
         };
-        let design_class_leaf = leaf_name(&design.class);
+        let design_class_leaf = leaf_class_name(&design.class);
         let mut finders = Vec::new();
         for op in &repo.operations {
             // Declared signatures lower as equality finders (existing
@@ -694,7 +695,7 @@ pub async fn query_refusals(db: &dyn GraphQuerier) -> Result<Vec<String>> {
                 continue;
             }
             let features = EntityFeatures::from_graph(db, title).await?;
-            let design_class_leaf = leaf_name(&design.class);
+            let design_class_leaf = leaf_class_name(&design.class);
             for op in repo.operations.iter().filter(|op| op.query_json.is_some()) {
                 if let Err(error) = lower_query_op(
                     op,
@@ -713,11 +714,6 @@ pub async fn query_refusals(db: &dyn GraphQuerier) -> Result<Vec<String>> {
         }
     }
     Ok(refusals)
-}
-
-/// The last segment of an authored (possibly package-qualified) class name.
-pub(crate) fn leaf_name(class: &str) -> &str {
-    class.rsplit(['.', ':']).next().unwrap_or(class)
 }
 
 /// Build filter fields from a design search's declared `filters`, in the
@@ -867,7 +863,7 @@ fn resolve_finder_signature(
             ));
         };
         let source_ok = crate::ddd::boundary_derive::shape_source_class(shape)
-            .map(|class| leaf_name(&class) == design_class_leaf)
+            .map(|class| leaf_class_name(&class) == design_class_leaf)
             .unwrap_or(false);
         // A read model is an OUTPUT boundary (the constructor plane emits
         // `from_row` for output shapes only) — an input mirror-as-request

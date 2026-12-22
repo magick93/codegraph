@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::schema_by_name;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{PropertyNode, SchemaNode};
 use codegraph_type_contracts::RefClassificationKind;
@@ -750,22 +751,14 @@ async fn resolve_ref_target(
     type_suffix: &str,
     ref_target: &str,
 ) -> Option<SchemaNode> {
-    if let Ok(Some(schema)) = db.get_schema(ref_target).await {
-        return Some(schema);
-    }
-    let suffixed = format!("{ref_target}{type_suffix}");
-    if let Ok(Some(schema)) = db.get_schema(&suffixed).await {
+    if let Ok(Some(schema)) = schema_by_name(db, ref_target, type_suffix).await {
         return Some(schema);
     }
     let stem = codegraph_core::types::codelist_enum_name_from_ref(&Some(ref_target.to_string()))?;
     if stem == ref_target {
         return None;
     }
-    if let Ok(Some(schema)) = db.get_schema(&stem).await {
-        return Some(schema);
-    }
-    let suffixed = format!("{stem}{type_suffix}");
-    db.get_schema(&suffixed).await.ok().flatten()
+    schema_by_name(db, &stem, type_suffix).await.ok().flatten()
 }
 
 /// The required FK parents of an entity: required, scalar, non-null

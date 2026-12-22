@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ingest::compiler_stack::compile_ddd_str;
 use codegraph_config::config::DomainConfig;
+use codegraph_core::class_title::{leaf_class_name, resolve_title};
 use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
     DddAggregateBoundary, DddAggregateMembership, DddAggregateOrigin, DddApplicationNode,
@@ -153,10 +154,10 @@ pub async fn ingest_ddd_files(
         let file_path = compiled.path.clone();
         let unresolved = std::cell::Cell::new(0usize);
         let mut graph =
-            ddd_model_graph_from_phero(model, &file_path, &|name: &str| match resolve_with_suffix(
+            ddd_model_graph_from_phero(model, &file_path, &|name: &str| match resolve_title(
                 name,
                 type_suffix,
-                &titles,
+                |t| titles.contains(t),
             ) {
                 Some(title) => Some(title),
                 None => {
@@ -522,30 +523,6 @@ pub fn render_ddd_diagnostics(compiled: &DddCompiled) -> String {
     blocks.join("\n")
 }
 
-/// Resolve a design class / search entity name against the graph's schema
-/// titles: exact match first, then title + `type_suffix` (the
-/// `Customer` → `CustomerType` convention — the `wire_alias_refs` chain).
-/// `None` means the class is not (yet) in the schema graph.
-pub fn resolve_with_suffix(
-    name: &str,
-    type_suffix: &str,
-    titles: &HashSet<String>,
-) -> Option<String> {
-    if titles.contains(name) {
-        return Some(name.to_string());
-    }
-    let suffixed = format!("{name}{type_suffix}");
-    titles.contains(&suffixed).then_some(suffixed)
-}
-
-/// The authored name's class part: phero-ir references are bare, `pkg.Name`,
-/// or `pkg::Name` — resolution compares the LAST segment after both
-/// qualifiers against the schema titles.
-pub fn short_name(qualified: &str) -> &str {
-    let after_ns = qualified.rsplit("::").next().unwrap_or(qualified);
-    after_ns.rsplit('.').next().unwrap_or(after_ns)
-}
-
 /// Convert a compiled pherolang DDD design artifact into its graph-native
 /// representation.
 ///
@@ -638,7 +615,7 @@ pub fn ddd_model_graph_from_phero(
             let Some(class) = design.class.clone() else {
                 continue;
             };
-            let resolved_title = title_resolver(short_name(&class));
+            let resolved_title = title_resolver(leaf_class_name(&class));
             designs.push(DddDesignNode {
                 application: app_name.clone(),
                 module: module.name.clone(),
@@ -775,7 +752,7 @@ pub fn ddd_model_graph_from_phero(
 
         for (ordinal, search) in module.searches.iter().enumerate() {
             let entity_class = search.entity.clone();
-            let entity_title = title_resolver(short_name(&entity_class));
+            let entity_title = title_resolver(leaf_class_name(&entity_class));
             searches.push(DddSearchNode {
                 application: app_name.clone(),
                 module: module.name.clone(),
@@ -1113,35 +1090,5 @@ fn lifecycle_node(lifecycle: &phero_ir::ddd::Lifecycle) -> codegraph_core::types
             DeletionPropagation::SoftCascade => DddDeletionPropagation::SoftCascade,
             DeletionPropagation::Ignore => DddDeletionPropagation::Ignore,
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn short_name_takes_the_last_segment_of_both_qualifier_styles() {
-        assert_eq!(short_name("Book"), "Book");
-        assert_eq!(short_name("nz.example.library::Book"), "Book");
-        assert_eq!(short_name("nz.example.library.Book"), "Book");
-        assert_eq!(short_name("shop.pricing.Money"), "Money");
-    }
-
-    #[test]
-    fn resolve_with_suffix_prefers_exact_then_suffixed() {
-        let titles: HashSet<String> = ["Book", "MoneyType"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        assert_eq!(
-            resolve_with_suffix("Book", "Type", &titles),
-            Some("Book".to_string())
-        );
-        assert_eq!(
-            resolve_with_suffix("Money", "Type", &titles),
-            Some("MoneyType".to_string())
-        );
-        assert_eq!(resolve_with_suffix("Ghost", "Type", &titles), None);
     }
 }

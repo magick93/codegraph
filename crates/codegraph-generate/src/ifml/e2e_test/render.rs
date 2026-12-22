@@ -1030,6 +1030,7 @@ pub(crate) fn ux_column_checks(
 /// the created row's chip shows.
 pub(crate) async fn ux_chip_checks(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     c: &IfmlComponent,
     plan: &crate::ux::plan::UxPlan,
     entries: &[(String, String)],
@@ -1062,9 +1063,10 @@ pub(crate) async fn ux_chip_checks(
             let Some((_, literal)) = entries.iter().find(|(name, _)| name == field) else {
                 continue;
             };
-            let mut candidates: Vec<String> = codelist_values(db, c.entity.as_deref(), field)
-                .await
-                .unwrap_or_default();
+            let mut candidates: Vec<String> =
+                codelist_values(db, config, c.entity.as_deref(), field)
+                    .await
+                    .unwrap_or_default();
             if candidates.is_empty() {
                 candidates.push(js_literal_inner(literal));
             }
@@ -1111,7 +1113,7 @@ pub(crate) async fn ux_fixture_entries(
     let entries = fixture_entries(c);
     let mut entries = super::fixtures::strip_workflow_status(entries, workflow_status);
     for (field, value) in entries.iter_mut() {
-        if let Some(code) = codelist_fixture_value(db, c.entity.as_deref(), field).await {
+        if let Some(code) = codelist_fixture_value(db, config, c.entity.as_deref(), field).await {
             *value = format!("'{}'", js_string(&code));
         }
     }
@@ -1122,15 +1124,12 @@ pub(crate) async fn ux_fixture_entries(
 /// the property references one (`None` keeps the generic fixture value).
 async fn codelist_values(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     entity: Option<&str>,
     field: &str,
 ) -> Option<Vec<String>> {
     let entity = entity?;
-    let schema = match db.get_schema(entity).await {
-        Ok(Some(schema)) => Some(schema),
-        Ok(None) => db.get_schema(&format!("{entity}Type")).await.ok()?,
-        Err(_) => None,
-    }?;
+    let schema = super::fixtures::schema_for_entity(db, config, entity).await?;
     let props = db.get_properties(&schema.title).await.ok()?;
     let target = props
         .iter()

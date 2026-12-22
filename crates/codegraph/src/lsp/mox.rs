@@ -163,7 +163,10 @@ pub fn build_mox_state(
                 .clone()
                 .unwrap_or_else(|| file_stem_name(&decl.path));
             let file_exists = abs_path.exists();
-            let resolved_title = resolve_alias_title(schema_titles, &alias, type_suffix);
+            let resolved_title =
+                codegraph_core::class_title::resolve_title(&alias, type_suffix, |t| {
+                    schema_titles.contains(t)
+                });
             // Issue #279: carry the structured incompleteness vocabulary —
             // a missing target file is the hole's cause; when the file
             // exists but the alias matches no schema title, the alias is
@@ -272,20 +275,6 @@ fn file_stem_name(path: &str) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default()
-}
-
-/// The `wire_alias_refs` resolution order: exact title, then title +
-/// `type_suffix` (the `Customer` → `CustomerType` convention).
-fn resolve_alias_title(
-    schema_titles: &HashSet<String>,
-    alias: &str,
-    type_suffix: &str,
-) -> Option<String> {
-    if schema_titles.contains(alias) {
-        return Some(alias.to_string());
-    }
-    let suffixed = format!("{alias}{type_suffix}");
-    schema_titles.contains(&suffixed).then_some(suffixed)
 }
 
 fn feature_kind_str(kind: FeatureKind) -> &'static str {

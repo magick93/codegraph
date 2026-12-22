@@ -45,7 +45,7 @@ pub(crate) async fn build_ux_plans(
             if plans.contains_key(entity) {
                 continue;
             }
-            let props = ux_props_for_entity(db, entity).await;
+            let props = ux_props_for_entity(db, config, entity).await;
             let status_field = workflow_for_entity(config, entity).map(|wf| wf.status_field);
             let status_field = status_field.as_deref();
             let names = ux_plan_field_names(c, &props);
@@ -111,8 +111,12 @@ fn ux_plan_field_names(c: &IfmlComponent, props: &HashMap<String, PropertyNode>)
 
 /// The graph properties of an IFML component's bound entity keyed by
 /// property name (mirroring the route generator's resolution).
-async fn ux_props_for_entity(db: &dyn GraphQuerier, entity: &str) -> HashMap<String, PropertyNode> {
-    let Some(title) = ux_schema_title(db, entity).await else {
+async fn ux_props_for_entity(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    entity: &str,
+) -> HashMap<String, PropertyNode> {
+    let Some(title) = ux_schema_title(db, config, entity).await else {
         return HashMap::new();
     };
     let Ok(props) = db.get_properties(&title).await else {
@@ -126,15 +130,19 @@ async fn ux_props_for_entity(db: &dyn GraphQuerier, entity: &str) -> HashMap<Str
 
 /// Resolve the graph schema title for an IFML entity binding: exact match
 /// first, then the `{entity}Type` shape.
-async fn ux_schema_title(db: &dyn GraphQuerier, entity: &str) -> Option<String> {
+async fn ux_schema_title(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    entity: &str,
+) -> Option<String> {
     if entity.is_empty() {
         return None;
     }
-    if matches!(db.get_schema(entity).await, Ok(Some(_))) {
-        return Some(entity.to_string());
-    }
-    let suffixed = format!("{entity}Type");
-    matches!(db.get_schema(&suffixed).await, Ok(Some(_))).then_some(suffixed)
+    codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()
+        .map(|schema| schema.title)
 }
 
 /// The entity pipeline's UI-field projection of one graph property.

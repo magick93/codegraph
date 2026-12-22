@@ -383,18 +383,14 @@ pub async fn build_media_plan_for_domain(
     let mut media_classes = Vec::new();
     let mut media_titles = BTreeSet::new();
     for class in &media.media_classes {
-        let resolved = match db.get_schema(class).await? {
-            Some(s) => s,
-            None => {
-                let suffixed = format!("{class}{type_suffix}");
-                db.get_schema(&suffixed).await?.ok_or_else(|| {
-                    Error::Config(format!(
-                        "domain \"{domain_name}\" media: class \"{class}\" resolves to no schema \
-                         (tried \"{class}\" and \"{suffixed}\")"
-                    ))
-                })?
-            }
-        };
+        let resolved = codegraph_core::class_title::schema_by_name(db, class, type_suffix)
+            .await?
+            .ok_or_else(|| {
+                Error::Config(format!(
+                    "domain \"{domain_name}\" media: class \"{class}\" resolves to no schema \
+                     (tried \"{class}\" and \"{class}{type_suffix}\")"
+                ))
+            })?;
         if media_titles.insert(resolved.title.clone()) {
             media_classes.push(resolved.title);
         }

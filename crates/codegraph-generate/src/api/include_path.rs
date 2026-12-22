@@ -308,6 +308,7 @@ async fn resolve_explicit_paths(
                 current_source_title,
                 seg,
                 domain,
+                &config.defaults.type_suffix,
             )
             .await?;
             let target_title = target_schema.title.clone();
@@ -868,6 +869,7 @@ async fn resolve_schema_target(
     current_source_title: &str,
     seg: &str,
     domain: &str,
+    type_suffix: &str,
 ) -> Result<SchemaNode> {
     let seg_lower = seg.to_lowercase();
 
@@ -934,7 +936,7 @@ async fn resolve_schema_target(
             if pc.parent_title == current_source_title {
                 let child_stripped = pc
                     .child_title
-                    .strip_suffix("Type")
+                    .strip_suffix(type_suffix)
                     .unwrap_or(&pc.child_title)
                     .to_lowercase();
                 if child_stripped == seg_lower
@@ -957,7 +959,7 @@ async fn resolve_schema_target(
     //    relationship (e.g., WorkerType.person → PersonLegalType but Tier 3
     //    would incorrectly match PersonType by name).
     let pascal = codegraph_naming::to_pascal_case(seg);
-    let candidates = [format!("{pascal}Type"), pascal.clone()];
+    let candidates = [format!("{pascal}{type_suffix}"), pascal.clone()];
     for title in &candidates {
         if let Ok(Some(node)) = db.get_schema_in_domain(title, domain).await {
             if !node.is_entity || node.pg_table_name().is_empty() {

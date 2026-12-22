@@ -128,7 +128,8 @@ impl IfmlE2eTestGenerator {
         let entries = super::super::fixtures::strip_workflow_status(entries, Some(&status_field));
         let mut entries = entries;
         for (field, value) in entries.iter_mut() {
-            if let Some(code) = codelist_fixture_value(db, c.entity.as_deref(), field).await {
+            if let Some(code) = codelist_fixture_value(db, config, c.entity.as_deref(), field).await
+            {
                 *value = format!("'{}'", js_string(&code));
             }
         }

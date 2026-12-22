@@ -14,20 +14,23 @@ use super::context::{PageUxContext, RenderColumn, RenderColumnUx, RenderTable, R
 use super::roles::is_collection;
 use super::workflow::{js_quote, workflow_for_entity};
 
-/// Resolve the graph schema title for an IFML entity binding: exact match
-/// first, then the `{entity}Type` shape (mirrors the IFML querier's
-/// `resolve_schema_title_by_name`). `None` when the entity is not
+/// Resolve the graph schema title for an IFML entity binding (the rule in
+/// [`codegraph_core::class_title`]). `None` when the entity is not
 /// schema-backed — ux columns then resolve from the component's
 /// `(field, rust_type)` pairs alone.
-async fn ux_schema_title(db: &dyn GraphQuerier, entity: &str) -> Option<String> {
+async fn ux_schema_title(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    entity: &str,
+) -> Option<String> {
     if entity.is_empty() {
         return None;
     }
-    if matches!(db.get_schema(entity).await, Ok(Some(_))) {
-        return Some(entity.to_string());
-    }
-    let suffixed = format!("{entity}Type");
-    matches!(db.get_schema(&suffixed).await, Ok(Some(_))).then_some(suffixed)
+    codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix)
+        .await
+        .ok()
+        .flatten()
+        .map(|schema| schema.title)
 }
 
 /// Graph properties for an IFML component's bound entity, keyed by both
@@ -36,9 +39,10 @@ async fn ux_schema_title(db: &dyn GraphQuerier, entity: &str) -> Option<String> 
 /// `(field, rust_type)` pairs — an honest, signal-poor inference).
 pub(super) async fn ux_props_for_entity(
     db: &dyn GraphQuerier,
+    config: &DomainConfig,
     entity: &str,
 ) -> HashMap<String, PropertyNode> {
-    let Some(title) = ux_schema_title(db, entity).await else {
+    let Some(title) = ux_schema_title(db, config, entity).await else {
         return HashMap::new();
     };
     let Ok(props) = db.get_properties(&title).await else {
@@ -243,7 +247,7 @@ pub(super) async fn resolve_generation_ux(
             if plans.contains_key(entity) {
                 continue;
             }
-            let props = ux_props_for_entity(db, entity).await;
+            let props = ux_props_for_entity(db, config, entity).await;
             let status_field = workflow_for_entity(config, entity).map(|wf| wf.status_field);
             let entity_input = ux_entity_input(c, &props, status_field.as_deref());
             let input = entity_input.plan_input(entity);

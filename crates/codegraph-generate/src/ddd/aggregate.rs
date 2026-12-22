@@ -33,6 +33,9 @@
 use std::collections::{HashMap, HashSet};
 
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{
+    leaf_class_name, names_title, schema_for_class, title_candidates,
+};
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{DddAggregateOrigin, DddModelGraph};
 
@@ -51,16 +54,6 @@ pub fn authored_root_class_name(root_json: &serde_json::Value) -> Option<String>
         .map(str::to_string)
 }
 
-/// The unqualified leaf of a possibly package-qualified class reference
-/// (`payroll.PayRunType` / `payroll::PayRunType` / `PayRunType`).
-fn class_leaf(class: &str) -> &str {
-    class
-        .rsplit(['.', ':'])
-        .next()
-        .filter(|leaf| !leaf.is_empty())
-        .unwrap_or(class)
-}
-
 /// The `(resolved title, owning domain)` of a class name looked up in the
 /// graph — exact title first, then the `+type_suffix` spelling.
 async fn resolve_class_title(
@@ -68,13 +61,11 @@ async fn resolve_class_title(
     class: &str,
     type_suffix: &str,
 ) -> Option<(String, Option<String>)> {
-    let leaf = class_leaf(class);
-    for candidate in [leaf.to_string(), format!("{leaf}{type_suffix}")] {
-        if let Ok(Some(schema)) = db.get_schema(&candidate).await {
-            return Some((schema.title, schema.domain));
-        }
-    }
-    None
+    schema_for_class(db, class, type_suffix)
+        .await
+        .ok()
+        .flatten()
+        .map(|schema| (schema.title, schema.domain))
 }
 
 /// The authored boundary facts of one graph, title-keyed and resolved.
@@ -371,8 +362,7 @@ pub async fn authored_root_proven(db: &dyn GraphQuerier, type_suffix: &str, titl
             let Some(root_class) = authored_root_class_name(&membership.root_json) else {
                 return false;
             };
-            let leaf = class_leaf(&root_class);
-            leaf == title || format!("{leaf}{type_suffix}") == title
+            names_title(leaf_class_name(&root_class), type_suffix, title)
         })
     })
 }
@@ -477,10 +467,10 @@ pub async fn aggregate_boundary_warnings(
             let Some(root_class) = authored_root_class_name(&membership.root_json) else {
                 continue;
             };
-            let root_leaf = class_leaf(&root_class);
-            let cfg_names_root = cfg_child_parent.as_deref().is_some_and(|cfg| {
-                cfg == root_class || cfg == root_leaf || format!("{root_leaf}{type_suffix}") == cfg
-            });
+            let root_leaf = leaf_class_name(&root_class);
+            let cfg_names_root = cfg_child_parent
+                .as_deref()
+                .is_some_and(|cfg| cfg == root_class || names_title(root_leaf, &type_suffix, cfg));
 
             // (iv) The authored root class resolves to no schema.
             let resolved = resolve_class_title(db, &root_class, &type_suffix).await;
@@ -600,11 +590,8 @@ pub fn aggregate_boundary_warnings_from_compiled_model(
             // Config lookup by the class name and its `+suffix` spelling —
             // doctor has no graph to resolve the title through.
             let Some((domain_key, ec)) = config.domains.iter().find_map(|(key, entry)| {
-                let cfg = entry.get_entity_config(class).cloned().or_else(|| {
-                    entry
-                        .get_entity_config(&format!("{class}{type_suffix}"))
-                        .cloned()
-                })?;
+                let cfg = title_candidates(class, &type_suffix)
+                    .find_map(|title| entry.get_entity_config(&title).cloned())?;
                 Some((key.clone(), cfg))
             }) else {
                 continue;
@@ -616,12 +603,11 @@ pub fn aggregate_boundary_warnings_from_compiled_model(
             else {
                 continue;
             };
-            let cfg_leaf = class_leaf(&cfg_parent);
-            let root_leaf = class_leaf(&root_class);
+            let cfg_leaf = leaf_class_name(&cfg_parent);
+            let root_leaf = leaf_class_name(&root_class);
             let parent_matches = cfg_parent == root_class
                 || cfg_leaf == root_leaf
-                || cfg_parent == class
-                || cfg_parent == format!("{class}{type_suffix}");
+                || names_title(class, &type_suffix, &cfg_parent);
             if !parent_matches {
                 warnings.push(format!(
                     "aggregate boundary: design '{class}' (module {}) authors it as a member \

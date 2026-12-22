@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use codegraph_config::DomainConfig;
+use codegraph_core::class_title::{leaf_class_name, names_title, title_candidates};
 use codegraph_core::traits::GraphQuerier;
 
 use super::types::TypeUniverse;
@@ -126,14 +127,7 @@ impl ApiCatalog {
     /// type suffix (the `wire_alias_refs` chain).
     #[must_use]
     pub fn entity(&self, class: &str) -> Option<&EntityFacts> {
-        self.entities.get(class).or_else(|| {
-            let suffix = &self.types.type_suffix;
-            if suffix.is_empty() {
-                None
-            } else {
-                self.entities.get(&format!("{class}{suffix}"))
-            }
-        })
+        title_candidates(class, &self.types.type_suffix).find_map(|title| self.entities.get(&title))
     }
 }
 
@@ -157,20 +151,15 @@ pub(crate) fn service_route_shape(
     }
 }
 
-/// The last `::`/`.` segment of a type name.
-fn short_name(name: &str) -> &str {
-    name.rsplit(['.', ':']).next().unwrap_or(name)
-}
-
 fn type_name(value: &serde_json::Value) -> String {
     let slot = crate::ddd::signature::signature_type(value);
     if let Some(class) = slot.class_name() {
-        return short_name(class).to_string();
+        return leaf_class_name(class).to_string();
     }
     match slot.as_domain() {
         Some(t) => t
             .qualified_name()
-            .map(|q| short_name(&q).to_string())
+            .map(|q| leaf_class_name(&q).to_string())
             .unwrap_or_else(|| slot.describe()),
         None => slot.describe(),
     }
@@ -205,9 +194,7 @@ fn service_inputs(
             let type_ref = type_name(&p.type_json);
             OpInput {
                 record: address == OpAddress::Instance
-                    && (type_ref == entity_title
-                        || (!type_suffix.is_empty()
-                            && format!("{type_ref}{type_suffix}") == entity_title)),
+                    && names_title(&type_ref, type_suffix, entity_title),
                 name: p.name.clone(),
                 required: is_required(p.multiplicity.as_ref()),
                 type_ref,

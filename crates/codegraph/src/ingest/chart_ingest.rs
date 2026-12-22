@@ -254,13 +254,7 @@ fn resolve_entity(entity: &str, type_suffix: &str, titles: &HashSet<String>) -> 
     if titles.contains(entity) {
         return Some(entity.to_string());
     }
-    let short = entity
-        .rsplit("::")
-        .next()
-        .unwrap_or(entity)
-        .rsplit('.')
-        .next()
-        .unwrap_or(entity);
+    let short = codegraph_core::class_title::leaf_class_name(entity);
     let suffixed = format!("{short}{type_suffix}");
     if titles.contains(&suffixed) {
         return Some(suffixed);
