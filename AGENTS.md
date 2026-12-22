@@ -65,10 +65,10 @@ A wiped `target/` rebuilt through mbx restored in seconds in the trial
 `.mox` (pherolang) is the **primary text-based modeling language**; JSON
 Schema is the legacy/import surface. `codegraph run --mox-files model.mox
 --config domains.toml --output out/` works without `--schemas`. Pipeline
-order in `driver::run`: **Pass 1 mox** (bridges classes → Schema/Property/
+order in `driver::run`: **Pass mox** (bridges classes → Schema/Property/
 CodeList nodes; provenance `custom_annotations["source"]="mox"`; entity vs
 VO is author-declarative — a class targeted only by `contains` is a VO,
-`refers` wins) → **Pass 1a schemas** (skips mox-covered titles; mox wins
+`refers` wins) → **Pass schemas** (skips mox-covered titles; mox wins
 title conflicts by ordering) → IFML/api/openapi → auto-classify (bypasses
 mox schemas). `--schemas` alone emits a deprecation WARN pointing at
 `codegraph migrate` (which converts JSON Schema dirs to `.mox` packages,
@@ -663,7 +663,7 @@ retired).
   `label_field`, `value_fields`, `aggregate` (sum|avg|count|min|max).
   Metric: `value_field`, `aggregate`, `label`. Kind string sets are pinned
   equal to the core mirror (`codegraph_core::types::ChartKind`) by a KAT.
-- **Ingest** (driver **Pass 1f**, `ingest/chart_ingest.rs`, after the
+- **Ingest** (driver **Pass charts**, `ingest/chart_ingest.rs`, after the
   schema passes): resolves entity refs (exact → suffix → WARN + `None`)
   and field references against the graph (`ChartBindsEntity` /
   `ChartBindsProperty(role)` edges — misses WARN and drop). Unresolved
@@ -799,7 +799,7 @@ pherolang's Sculptor-style design layer: `.ddd` files compile — against their
 imported `.mox` domains (which may `import schema` JSON / `import sigil`
 rosetta) — into the versioned `phero_ir::ddd::DddModel` wire artifact
 (format v1). `codegraph run --mox-files model.mox --ddd-files design.ddd
---config domains.toml --output out/` ingests the design (driver **Pass 1c**,
+--config domains.toml --output out/` ingests the design (driver **Pass ddd**,
 after the IFML pass) and the DDD generators become model-driven. Normative
 docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
 
@@ -2951,7 +2951,7 @@ pherolang `.evt` event contracts compile — against their imported `.mox`
 domains — into the events plane: typed payload contracts, per-channel
 publishers, per-subscription consumers, and the transport bindings behind
 them. `codegraph run --mox-files model.mox --evt-files events.evt --config
-domains.toml --output out/` ingests the contracts (driver **Pass 1d**, after
+domains.toml --output out/` ingests the contracts (driver **Pass evt**, after
 the ddd pass, part of the graph-cache inputs group) and the events
 generators become model-driven; `--evt-files` also rides `codegraph doctor`
 (`check_evt_files`).
@@ -3727,7 +3727,7 @@ designs and `.ifml` flows — into the deployment plane: applications of
 components (kinded: api/worker/database/queue/objectStore/frontend) and
 `connects` edges, profiles (closed targets incl. `cloudflareWorkers` +
 defaults/policies/mappings), and deployments. `codegraph run
---deploy-files fleet.deploy ...` ingests them (driver **Pass 1e**, after
+--deploy-files fleet.deploy ...` ingests them (driver **Pass deploy**, after
 the evt pass, part of the graph-cache inputs group — a `.deploy` edit
 busts `.graph-cache/`); `--deploy-files` also rides `codegraph doctor`
 (`check_deploy_files`, plus two cross-checks: a `cloudflareWorkers`
@@ -3797,7 +3797,7 @@ A `.ddd` design application OWNS its `.cmmn` cases (pherolang CM1,
 ADR 0014: a `case "<path>";` module member), and the owned cases become a
 RUNNING runtime in the generated app: `codegraph run --mox-files model.mox
 --ddd-files design.ddd ...` — the cases ride the `.ddd` pass (driver
-**Pass 1c**, its stats line gains `, N cases` only when a design owns
+**Pass ddd**, its stats line gains `, N cases` only when a design owns
 some) and `codegraph doctor --ddd-files`. **There is no standalone
 `--cmmn-files` input** (removed in epic #872 batch B1 — under D1 the design
 artifact is the contract): a `.cmmn` file reaches codegraph only through
@@ -5941,7 +5941,7 @@ divergence-checked writer (`crates/codegraph/src/policy_sources.rs` →
 - **Sources.**
   - `--actor-files <x.actor|x.json>` (repeatable) on `run`, `ifml-generate`,
     `doctor`, `lsp` and the scaffolded wrapper (`RunArgs.actor_files`, driver
-    pass 1a′).
+    Pass actors).
   - Inline `actors { … }` blocks in a `.mox` model (upstream
     `phero_ir::Package::actors`; the mox stats line gains `, N actor blocks`).
   - The legacy `.ifml` `import "x.actor"`.
@@ -6684,9 +6684,9 @@ upstream, and codegraph now ENFORCES it:
   Gate: `cargo test -p codegraph --test ifml_expression_check_tests` (5:
   valid filter, unknown field names the token + an E010x code, broken
   union named, doctor + run-path parity).
-- **Run path** (driver Pass 1b): a compile or checker diagnostic is a
+- **Run path** (driver Pass ifml): a compile or checker diagnostic is a
   HARD error (`Error::IfmlModel` — the EvtModel precedent; a broken flow
-  never half-ingests). Pass 1b prints the manifest counts after the
+  never half-ingests). Pass ifml prints the manifest counts after the
   ingest stats. Crewbase-style models (invocations without declarations,
   `requires:` naming nothing) now fail with the exact token named — the
   fix, not a regression (codegraph#559).

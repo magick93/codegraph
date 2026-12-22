@@ -85,7 +85,7 @@ pub(in crate::driver) fn entity_names(
     names
 }
 
-/// Auto-classify, then Pass 2: update the graph with the entity flags.
+/// Auto-classify, then update the graph with the entity flags.
 pub(in crate::driver) async fn apply_entity_classification(
     be: &Backend,
     domain_config: &codegraph_config::config::DomainConfig,
@@ -102,7 +102,7 @@ pub(in crate::driver) async fn apply_entity_classification(
     .await
 }
 
-/// The full pipeline's classification group (driver passes 2/2b): entity
+/// The full pipeline's classification group: entity
 /// classification, then the pinned dependency faces. Skipped entirely by the caller when the graph cache reused
 /// the persisted graph.
 pub(in crate::driver) async fn run_classification_passes(
@@ -113,7 +113,7 @@ pub(in crate::driver) async fn run_classification_passes(
 ) -> Result<()> {
     apply_entity_classification(be, domain_config, classifier_config).await?;
 
-    // Pass 2b: pinned dependency faces (issue #276). Foreign schemas
+    // Pass dependencies: pinned dependency faces (issue #276). Foreign schemas
     // load AFTER classification so their artifact classification is
     // authoritative (never re-classified); local titles shadow foreign
     // titles (local wins dedup) and every shadow is reported.
@@ -125,7 +125,7 @@ pub(in crate::driver) async fn run_classification_passes(
     )
     .await?;
     if dep_stats.artifacts > 0 {
-        println!("Pass 2b: dependency faces — {dep_stats}");
+        println!("Pass dependencies: dependency faces — {dep_stats}");
         for title in &dep_stats.shadowed_titles {
             eprintln!(
                 "WARN dependency title {title} is also defined locally — local definition wins dedup"

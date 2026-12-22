@@ -510,7 +510,7 @@ fn payrun_schema() -> codegraph_core::types::SchemaNode {
 /// carries `machine_ir` + provenance onto the design node, resolved
 /// against the mox-bridged `PayRunType` title. The codelist rides the
 /// mox bridge (a separate pass), so the test pre-ingests it the way the
-/// driver's Pass 1 mox would.
+/// driver's Pass mox would.
 #[tokio::test]
 async fn a_ts_authored_machine_ingests_with_ir_and_provenance() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/machine_kernel");

@@ -27,22 +27,6 @@ pub async fn classify(
     mox_files: &[PathBuf],
     rosetta_files: &[PathBuf],
 ) -> Result<()> {
-    if schemas.is_none() && mox_files.is_empty() && rosetta_files.is_empty() {
-        return Err(crate::error::Error::Config(
-            "no model source: provide --mox-files or --rosetta-files (primary) or --schemas"
-                .to_string(),
-        ));
-    }
-    let domain_config = load_domain_config(config_path)?;
-    let classifier_config = load_classifier_config(classifier_path)?;
-    let be = in_memory_backend().await?;
-    let ui_overrides = load_ui_overrides(config_path)?;
-
-    // Mox-first: mox-authored schemas enter the report as
-    // `override:source=mox` and shadow same-titled JSON schemas. Imported
-    // schema files ingest through the JSON pipeline and their aliases wire
-    // after the schema pass (issue #230) so the report sees the same model
-    // the run does — it runs the run's own domain-plane passes.
     let sources = SourceArgs {
         schemas,
         classifier: classifier_path,
@@ -50,6 +34,15 @@ pub async fn classify(
         rosetta_files,
         ..SourceArgs::default()
     };
+    sources.require_model_source()?;
+    let domain_config = load_domain_config(config_path)?;
+    let classifier_config = load_classifier_config(classifier_path)?;
+    let be = in_memory_backend().await?;
+    let ui_overrides = load_ui_overrides(config_path)?;
+
+    // The run's own domain-plane passes, so the report sees the model the run
+    // does: mox-authored schemas shadow same-titled JSON schemas and show up
+    // as `override:source=mox`.
     models::ingest_models(
         &be,
         &domain_config,

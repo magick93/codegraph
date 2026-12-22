@@ -49,7 +49,7 @@ pub async fn ifml_generate(args: IfmlGenerateArgs<'_>) -> Result<()> {
     let be = in_memory_backend().await?;
     let domain_config = load_domain_config(config_path)?;
 
-    // Pass 1: ingest + classify schemas when provided (entity resolution
+    // Pass schemas: ingest + classify schemas when provided (entity resolution
     // enrichment for IFML data bindings). `classifier` is guaranteed Some
     // here by the guard above.
     if let (Some(schemas_dir), Some(classifier_path)) = (schemas, classifier) {
@@ -67,24 +67,24 @@ pub async fn ifml_generate(args: IfmlGenerateArgs<'_>) -> Result<()> {
         )
         .await?;
         println!(
-            "Pass 1 complete: {} schemas ingested",
+            "Pass schemas complete: {} schemas ingested",
             ingest_result.schemas_created
         );
 
-        // Auto-classify + Pass 2: reclassify with entity flags.
+        // Auto-classify, then reclassify with entity flags.
         classification::apply_entity_classification(&be, &domain_config, &classifier_config)
             .await?;
     }
 
-    // Pass 1a′: standalone actor policies (issue #236) — a policy without
+    // Pass actors: standalone actor policies (issue #236) — a policy without
     // views of its own still feeds the IFML guards and personas.
     designs::ingest_actor_files(&be, actor_files).await?;
 
-    // Pass 1b: ingest IFML DSL files through the checker gate (issue
+    // Pass ifml: ingest IFML DSL files through the checker gate (issue
     // #591 — the same front door the primary run path uses).
     ifml::ingest_ifml_files(&be, ifml_files, &domain_config.defaults.type_suffix).await?;
 
-    // Pass 1c: ingest API model from domain configuration.
+    // Pass api-model: ingest API model from domain configuration.
     designs::ingest_api_model(&be, &domain_config).await?;
 
     let frameworks: Vec<String> = if frameworks.is_empty() {

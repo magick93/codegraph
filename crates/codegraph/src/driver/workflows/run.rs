@@ -19,7 +19,7 @@ use crate::driver::ingestion::{PassLog, classification, designs, models};
 use crate::driver::outcome::RunOutcome;
 use crate::driver::post_generation::{check_generated_output, run_post_gen_scripts};
 use crate::driver::profile::resolve_run_profile;
-use crate::driver::validation::run_validation_gates;
+use crate::driver::validation::{check_case_versions, run_validation_gates};
 use crate::error::Result;
 
 /// Run the full pipeline: ingest + classify + generate.
@@ -70,14 +70,7 @@ pub async fn run_with_graph_cache(
         check,
     } = execution;
 
-    // Model-source guard: at least one of schemas / mox files / rosetta
-    // files is required, and schemas need a classifier config.
-    if schemas.is_none() && mox_files.is_empty() && rosetta_files.is_empty() {
-        return Err(crate::error::Error::Config(
-            "no model source: provide --mox-files or --rosetta-files (primary) or --schemas"
-                .to_string(),
-        ));
-    }
+    sources.require_model_source()?;
     if schemas.is_some() && classifier.is_none() {
         return Err(crate::error::Error::Config(
             "--classifier is required when --schemas is provided".to_string(),
@@ -219,44 +212,4 @@ pub async fn run_with_graph_cache(
         graph_cache_reused,
         inputs_hash,
     })
-}
-
-/// Case versioning (issue #881): the committed `cases.lock.json` beside
-/// domains.toml (`lock_dir`) pins every deployed case definition; a
-/// breaking change without a declared migration (or a version-rule
-/// violation) is refused before any tree is written. Skipped under the
-/// workers topology, where the case plane itself is refused
-/// (`check_case_deployment`, #878).
-///
-/// Its own function, awaited BOXED: inlined, its locals and the case
-/// planning future widened `run_with_graph_cache`'s debug-build poll frame,
-/// which every later stage (generation, the Tera parse) runs beneath — the
-/// 2 MiB test-thread stack of `boot_migration_tests` overflowed on a
-/// case-free model (PR #927 CI).
-async fn check_case_versions(
-    db: &dyn codegraph_core::traits::GraphQuerier,
-    domain_config: &codegraph_config::DomainConfig,
-    build_plan: Option<&codegraph_generate::profile::BuildPlan>,
-    lock_dir: &Path,
-    project_config: &codegraph_generate::ProjectConfig,
-) -> Result<()> {
-    if build_plan.is_some_and(|plan| {
-        plan.deployment_topology == codegraph_generate::profile::DeploymentTopology::Workers
-    }) {
-        return Ok(());
-    }
-    let refusals = Box::pin(codegraph_generate::cases::versioned_refusals(
-        db,
-        domain_config,
-        lock_dir,
-        &codegraph_generate::ddd::service_ops::BodyRenderContext::from_project(project_config),
-    ))
-    .await
-    .map_err(|error| crate::error::Error::Config(format!("case versioning: {error}")))?;
-    match refusals.first() {
-        Some(refusal) => Err(crate::error::Error::Config(format!(
-            "case versioning: {refusal}"
-        ))),
-        None => Ok(()),
-    }
 }

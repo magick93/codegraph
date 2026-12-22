@@ -1,5 +1,5 @@
 //! The domain-plane ingestion passes: mox-first, then rosetta, then JSON
-//! Schema, then the #230 alias wiring (driver passes 1/1b/1a).
+//! Schema, then the #230 alias wiring.
 //!
 //! Ordering is load-bearing: every title a pass bridges joins the skip-set
 //! the later passes honour, so mox wins over rosetta and both win over a
@@ -25,7 +25,7 @@ pub(in crate::driver) async fn ingest_models(
     sources: &SourceArgs<'_>,
     log: PassLog,
 ) -> Result<()> {
-    // Pass 1: Ingest pherolang .mox domain sources FIRST (mox-first, issue
+    // Pass mox: Ingest pherolang .mox domain sources FIRST (mox-first, issue
     // #231): vocabularies with facets, class operations, derived features,
     // and schema/property nodes for mox-authored classes and enums. The
     // bridged class titles win schema-title conflicts because the schema
@@ -41,7 +41,7 @@ pub(in crate::driver) async fn ingest_models(
     let mut json_pass_ran = false;
     if !sources.mox_files.is_empty() {
         if log.reports() {
-            println!("Pass 1: {} mox files to ingest", sources.mox_files.len());
+            println!("Pass mox: {} mox files to ingest", sources.mox_files.len());
         }
         let outcome = crate::ingest::mox_ingest::ingest_mox_files(
             be.ingestor(),
@@ -52,13 +52,13 @@ pub(in crate::driver) async fn ingest_models(
         )
         .await?;
         if log.reports() {
-            println!("Pass 1 complete: {}", outcome.stats);
+            println!("Pass mox complete: {}", outcome.stats);
         }
         mox_covered.extend(outcome.stats.bridged_titles.iter().cloned());
         mox_stats = outcome.stats;
         pending_alias_refs = outcome.pending_alias_refs;
 
-        // Pass 1 (imports): the .mox model's imported JSON schema files go
+        // Pass schema-imports: the .mox model's imported JSON schema files go
         // through the same pipeline as --schemas, BEFORE the schema pass so
         // their titles join the skip-set and a file passed both ways
         // ingests exactly once (issue #230).
@@ -74,7 +74,7 @@ pub(in crate::driver) async fn ingest_models(
             json_pass_ran = true;
             if log.reports() {
                 println!(
-                    "Pass 1 imports: {} schema files ingested",
+                    "Pass schema-imports: {} schema files ingested",
                     imported.ingested.schemas_created
                 );
             }
@@ -82,7 +82,7 @@ pub(in crate::driver) async fn ingest_models(
         }
     }
 
-    // Pass 1b: Rosetta (Rune DSL) data-plane bridge (issues #256, #257).
+    // Pass rosetta: Rosetta (Rune DSL) data-plane bridge (issues #256, #257).
     // Runs alongside mox and BEFORE the JSON schema pass: bridged titles
     // join the skip-set so a same-titled JSON schema never duplicates the
     // node. Mox keeps primary position (rosetta wins over JSON by passing
@@ -91,7 +91,7 @@ pub(in crate::driver) async fn ingest_models(
     if !sources.rosetta_files.is_empty() {
         if log.reports() {
             println!(
-                "Pass 1b: {} rosetta files to ingest",
+                "Pass rosetta: {} rosetta files to ingest",
                 sources.rosetta_files.len()
             );
         }
@@ -104,12 +104,12 @@ pub(in crate::driver) async fn ingest_models(
         )
         .await?;
         if log.reports() {
-            println!("Pass 1b complete: {}", outcome.stats);
+            println!("Pass rosetta complete: {}", outcome.stats);
         }
         mox_covered.extend(outcome.stats.bridged_titles.iter().cloned());
     }
 
-    // Pass 1a: Ingest JSON schemas (no entity classification). Optional
+    // Pass schemas: Ingest JSON schemas (no entity classification). Optional
     // under mox-first: skipped entirely when only .mox files are provided,
     // and titles already created from .mox are skipped within the pass.
     if let Some(schemas_dir) = sources.schemas {
@@ -127,13 +127,13 @@ pub(in crate::driver) async fn ingest_models(
         json_pass_ran = true;
         if log.reports() {
             println!(
-                "Pass 1a: {} schemas ingested",
+                "Pass schemas: {} schemas ingested",
                 ingest_result.schemas_created
             );
         }
     }
 
-    // Pass 1a (alias wiring): imported-schema aliases resolve now that both
+    // Pass aliases: imported-schema aliases resolve now that both
     // the imported files and the --schemas pass have run — exact title
     // match, then title + type suffix; misses warn and skip the edge
     // (issue #230).
@@ -148,13 +148,13 @@ pub(in crate::driver) async fn ingest_models(
         .await?;
         if log.reports() {
             println!(
-                "Pass 1a wiring: {} aliases resolved, {} unresolved",
+                "Pass aliases: {} aliases resolved, {} unresolved",
                 mox_stats.resolved_aliases, mox_stats.unresolved_aliases
             );
         }
     }
 
-    // Pass 1a (composite ranges): `[[composite_ranges]]` collapse a schema's
+    // Composite ranges: `[[composite_ranges]]` collapse a schema's
     // start/end fields into one range column (e.g. DATERANGE). The edges key
     // on schema title + property name, so the pass applies to mox and
     // rosetta classes too; before this, a run without a JSON pass never ran

@@ -112,7 +112,7 @@ fn doctor_fails_on_a_bad_expression() {
     );
 }
 
-/// The run path fails the bad expression too (driver Pass 1b is the same
+/// The run path fails the bad expression too (driver Pass ifml is the same
 /// front door).
 #[tokio::test]
 async fn the_run_path_fails_on_a_bad_expression() {
