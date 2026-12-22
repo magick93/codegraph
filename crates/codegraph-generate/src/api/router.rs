@@ -7,7 +7,10 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{Access, ParentCandidate};
 use serde::Serialize;
 
+use crate::ddd::design::DddDesignSurface;
+use crate::ddd::service_ops::BodyRenderContext;
 use crate::error::Result;
+use crate::filter_fields::entity_has_fts;
 use crate::render_template_with_project;
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
@@ -284,402 +287,17 @@ impl DomainGenerator for RouterGenerator {
         {
             return Ok(Vec::new());
         }
-        let mut entities = Vec::new();
-        // Maps pg_table_name → entity index (for dedup)
-        let mut module_to_idx: HashMap<String, usize> = HashMap::new();
-        // Maps schema title (e.g. "LER-RSType") → entity index.
-        // Used in the second pass to look up child/parent entities by title
-        // rather than by strip_type_suffix(title), which breaks for hyphenated
-        // titles like "LER-RSType" where rust_type_name == "LERRS" != "LER-RS".
-        let mut title_to_entity_idx: HashMap<String, usize> = HashMap::new();
-
-        for title in entity_titles {
-            let entity_cfg = config
-                .domains
-                .get(domain)
-                .and_then(|d| d.get_entity_config(title));
-            let generation_mode = entity_cfg
-                .and_then(|ec| ec.generation_mode.as_deref())
-                .unwrap_or(&config.defaults.generation_mode);
-            if generation_mode == "handler_only" || generation_mode == "ddd_only" {
-                continue;
-            }
-
-            if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await
-                && !schema.pg_table_name().is_empty()
-            {
-                // Dedup by module name to prevent duplicate route functions
-                if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name()) {
-                    title_to_entity_idx.insert(title.clone(), existing_idx);
-                    continue;
-                }
-                let entity_name = &schema.rust_type_name();
-                let operations = resolve_entity_operations(db, config, domain, entity_name).await;
-
-                let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
-                let has_workflow = workflow
-                    .map(|wf| wf.generate_action_endpoints)
-                    .unwrap_or(false);
-                let has_approval_status = workflow
-                    .and_then(|wf| wf.approval_status_field.as_ref())
-                    .is_some();
-
-                // The machine read-model route (issue #817): graph-driven,
-                // monolith-only (the #703 posture — workers compile no
-                // root `src/` tree, so the route would reference a module
-                // no worker crate carries), and only where the read model
-                // has a loader (issue #824) — the SAME resolver the
-                // emission site uses, so the router never mounts a module
-                // that was not emitted.
-                let has_machine = !project.is_workers_topology()
-                    && crate::machines::machine_read_model_surface_for_entity(
-                        db,
-                        config,
-                        domain,
-                        title,
-                        workflow.as_ref().map(|wf| wf.status_field.as_str()),
-                    )
-                    .await
-                    .is_some();
-
-                let has_embeddings = entity_cfg
-                    .map(|ec| !ec.search.embedding_columns.is_empty())
-                    .unwrap_or(false);
-                let has_fts = entity_cfg
-                    .and_then(|ec| ec.search.fts_columns.as_ref())
-                    .map(|cols| !cols.is_empty())
-                    .unwrap_or(false);
-                let fts_rest_mode = entity_cfg
-                    .map(|ec| ec.search.fts_rest_mode.clone())
-                    .unwrap_or_else(|| "query_param".to_string());
-
-                // Media route fields (issue #625 PR-C): plan-driven, mode-
-                // gated (through-app | presigned). The driver's pre-generation
-                // pass already hard-failed a broken media config, so a plan
-                // error here cannot silently drop routes. The surface carries
-                // the SAME `max_bytes` the handler checks (issue #710).
-                // #703: the media route tree is a MONOLITH surface — the
-                // route generator is registry-gated off under workers, so the
-                // router must not import or mount the modules either (the
-                // DELETE cleanup block's `!workers` precedent). An empty
-                // surface keeps the worker router free of `super::media_*`
-                // references to files that were never emitted.
-                let media_surface = if project.is_workers_topology() {
-                    crate::media::plan::MediaRouteSurface::default()
-                } else {
-                    crate::media::plan::media_route_surface(db, config, domain, title)
-                        .await
-                        .unwrap_or_default()
-                };
-
-                let permissions = entity_cfg
-                    .map(|ec| ec.permissions.clone())
-                    .unwrap_or_default();
-                let permission_scope = permissions.scope.clone().unwrap_or_default();
-                let public_skip = route_auth_is_public(
-                    project.integration.public_operations_rls,
-                    schema.access,
-                    entity_cfg.and_then(|ec| ec.public_operations.as_deref()),
-                    &operations,
-                );
-                let has_permissions = !permission_scope.is_empty() && !public_skip;
-
-                let entity_idx = entities.len();
-                module_to_idx.insert(schema.pg_table_name().clone(), entity_idx);
-                title_to_entity_idx.insert(title.clone(), entity_idx);
-
-                let role = entity_cfg
-                    .and_then(|ec| ec.role.clone())
-                    .unwrap_or_else(|| "root".into());
-                let service_ops = crate::ddd::service_ops::routes_for_entity(
-                    db,
-                    config,
-                    domain,
-                    title,
-                    // Free function (no generator instance): builds the index per
-                    // call. The monolith path above memoizes it per pass.
-                    &crate::ddd::service_ops::BodyRenderContext::from_project(project)
-                        .with_boundary_cache(self.boundaries.clone()),
-                )
-                .await
-                .map_err(|e| {
-                    codegraph_core::error::Error::Config(format!(
-                        "service ops: entity '{title}': {e}"
-                    ))
-                })?;
-
-                entities.push(RouterEntity {
-                    mox_ops: crate::api::handler::routable_mox_ops(db, title, entity_name).await,
-                    service_ops,
-                    entity_name: entity_name.clone(),
-                    module_name: schema.pg_table_name().clone(),
-                    path_segment: resolve_path_segment(entity_cfg, &schema),
-                    has_create: operations.contains(&"create".to_string()),
-                    has_update: operations.contains(&"update".to_string()),
-                    has_delete: operations.contains(&"delete".to_string()),
-                    has_read: operations.contains(&"read".to_string()),
-                    has_list: operations.contains(&"list".to_string()),
-                    has_workflow,
-                    has_machine,
-                    lifecycle_ops: crate::lifecycle_ops::mounted_lifecycle_ops(
-                        db, config, domain, title,
-                    )
-                    .await?,
-                    has_approval_status,
-                    has_embeddings,
-                    has_fts,
-                    fts_rest_mode,
-                    role,
-                    param_name: param_name_from_path_segment(&resolve_path_segment(
-                        entity_cfg, &schema,
-                    )),
-                    parent: None,
-                    children: vec![],
-                    cross_refs: vec![],
-                    media_fields: media_surface.fields,
-                    media_max_bytes: media_surface.max_bytes,
-                    media_mode_presigned: !project.is_workers_topology()
-                        && crate::media::plan::media_upload_mode(config, domain)
-                            .is_some_and(|m| m == codegraph_core::types::UploadMode::Presigned),
-                    hierarchy_field: entity_cfg.and_then(|ec| ec.hierarchy_field.clone()),
-                    pipeline_middleware: Vec::new(),
-                    has_pipeline_layer: false,
-                    has_permissions,
-                    permission_scope,
-                    permission_record_scoped: permissions.record_scoped,
-                    api_key_scope: entity_cfg
-                        .and_then(|ec| ec.api_key_scope.clone())
-                        .unwrap_or_else(|| schema.pg_table_name().clone()),
-                });
-            }
-        }
-
-        // Second pass: populate parent/child relationships.
-        // AUTHORED aggregate boundaries (Source 0, issue #666 slice 4b)
-        // take priority over everything: an authored member nests under
-        // its authored root; a class proven root by a member's authored
-        // declaration overrides a config child declaration. Undecided
-        // boundaries assign nothing (byte-identical).
-        // Manual config takes priority over graph detection.
-        // Second pass: populate parent/child relationships.
-        // Manual config takes priority over graph detection.
-        {
-            let authored = crate::ddd::aggregate::AuthoredBoundaryIndex::from_graph(
-                db,
-                &config.defaults.type_suffix,
-            )
-            .await;
-            crate::ddd::aggregate::apply_authored_nesting(
-                &authored,
-                config,
-                domain,
-                &mut entities,
-                &title_to_entity_idx,
-                &self.parent_candidates,
-            );
-            // Source 1: manual config from domains.toml (role/parent/parent_ref).
-            // A class PROVEN root by an authored membership skips Source 1
-            // entirely — the authored root verdict wins over a config child
-            // declaration (issue #666 slice 4b).
-            for title in entity_titles {
-                if authored.proven_root(title) {
-                    continue;
-                }
-                if let Some(ec) = config
-                    .domains
-                    .get(domain)
-                    .and_then(|d| d.get_entity_config(title))
-                    && ec.role.as_deref() == Some("child")
-                    && let Some(parent_title) = &ec.parent
-                {
-                    // Use title_to_entity_idx so hyphenated schema titles
-                    // like "LER-RSType" (rust_type_name "LERRS") resolve
-                    // correctly instead of failing via strip_type_suffix.
-                    if let (Some(&ci), Some(&pi)) = (
-                        title_to_entity_idx.get(title.as_str()),
-                        title_to_entity_idx.get(parent_title.as_str()),
-                    ) && entities[ci].parent.is_none()
-                    {
-                        let parent_name = strip_suffix(parent_title, &config.defaults.type_suffix);
-                        let fk_column = ec.parent_ref.clone().unwrap_or_else(|| {
-                            format!("{}_id", codegraph_naming::to_snake_case(parent_name))
-                        });
-                        let parent_module = entities[pi].module_name.clone();
-                        let parent_path = entities[pi].path_segment.clone();
-                        let parent_entity = entities[pi].entity_name.clone();
-
-                        entities[ci].role = "child".to_string();
-                        entities[ci].parent = Some(ParentInfo {
-                            entity_name: parent_entity,
-                            module_name: parent_module,
-                            path_segment: parent_path,
-                            fk_column,
-                        });
-
-                        let child_entity = entities[ci].entity_name.clone();
-                        let child_module = entities[ci].module_name.clone();
-                        let child_path = entities[ci].path_segment.clone();
-                        entities[pi].children.push(ChildInfo {
-                            entity_name: child_entity,
-                            module_name: child_module,
-                            path_segment: child_path,
-                        });
-                    }
-                }
-            }
-
-            // Source 2: graph-detected parent_candidates (only for entities
-            // not already assigned by manual config above)
-            for pc in &self.parent_candidates {
-                let child_idx = title_to_entity_idx.get(pc.child_title.as_str()).copied();
-                let parent_idx = title_to_entity_idx.get(pc.parent_title.as_str()).copied();
-
-                if let (Some(ci), Some(pi)) = (child_idx, parent_idx)
-                    && entities[ci].parent.is_none()
-                    && entities[ci].role != "root"
-                {
-                    let fk_column =
-                        crate::fk_column_for_candidate(pc, &config.defaults.type_suffix);
-                    let parent_module = entities[pi].module_name.clone();
-                    let parent_path = entities[pi].path_segment.clone();
-                    let parent_entity = entities[pi].entity_name.clone();
-
-                    entities[ci].role = "child".to_string();
-                    entities[ci].parent = Some(ParentInfo {
-                        entity_name: parent_entity,
-                        module_name: parent_module,
-                        path_segment: parent_path,
-                        fk_column,
-                    });
-
-                    let child_entity = entities[ci].entity_name.clone();
-                    let child_module = entities[ci].module_name.clone();
-                    let child_path = entities[ci].path_segment.clone();
-                    entities[pi].children.push(ChildInfo {
-                        entity_name: child_entity,
-                        module_name: child_module,
-                        path_segment: child_path,
-                    });
-                }
-            }
-        }
-
-        // Warn on entities with nesting depth > 3 (long URLs).
-        for entity in &entities {
-            if entity.role == "child" {
-                let title = format!("{}Type", entity.entity_name);
-                let depth = calculate_nesting_depth(&title, &self.parent_candidates);
-                if depth > 3 {
-                    tracing::warn!(
-                        "Entity '{}' nesting depth is {} (max 3). URL will be long: consider restructuring.",
-                        entity.entity_name,
-                        depth
-                    );
-                }
-            }
-        }
-
-        // Third pass: detect cross-aggregate entity references.
-        {
-            let index: HashMap<String, usize> = entities
-                .iter()
-                .enumerate()
-                .map(|(i, e)| (e.entity_name.clone(), i))
-                .collect();
-
-            let mut cross_refs_by_idx: HashMap<usize, Vec<CrossRefInfo>> = HashMap::new();
-
-            for (i, entity) in entities.iter().enumerate() {
-                let schema_title = format!("{}Type", entity.entity_name);
-                let referenced = match db.get_referenced_schemas(&schema_title).await {
-                    Ok(refs) => refs,
-                    Err(_) => continue,
-                };
-
-                let parent_name = entity
-                    .parent
-                    .as_ref()
-                    .map(|p| p.entity_name.as_str())
-                    .unwrap_or("");
-                let child_names: std::collections::HashSet<&str> = entity
-                    .children
-                    .iter()
-                    .map(|c| c.entity_name.as_str())
-                    .collect();
-
-                for ref_schema_node in &referenced {
-                    let ref_title = &ref_schema_node.title;
-                    let ref_entity_name = strip_suffix(ref_title, &config.defaults.type_suffix);
-
-                    // Skip self
-                    if ref_entity_name == entity.entity_name {
-                        continue;
-                    }
-                    // Skip parent
-                    if ref_entity_name == parent_name {
-                        continue;
-                    }
-                    // Skip children
-                    if child_names.contains(ref_entity_name) {
-                        continue;
-                    }
-                    // Only link to entities present in this domain's entity list
-                    let Some(&ref_idx) = index.get(ref_entity_name) else {
-                        continue;
-                    };
-
-                    let ref_entity = &entities[ref_idx];
-                    let fk_col = codegraph_naming::to_snake_case(ref_entity_name) + "_id";
-                    let link_rel = codegraph_naming::to_snake_case(ref_entity_name);
-                    cross_refs_by_idx.entry(i).or_default().push(CrossRefInfo {
-                        entity_name: ref_entity.entity_name.clone(),
-                        module_name: ref_entity.module_name.clone(),
-                        domain: domain.to_string(),
-                        path_segment: ref_entity.path_segment.clone(),
-                        fk_column: fk_col,
-                        link_rel,
-                    });
-                }
-            }
-
-            for (i, refs) in cross_refs_by_idx {
-                entities[i].cross_refs = refs;
-            }
-        }
-
-        let perms = db.get_permissions().await.unwrap_or_default();
-        let has_permission_middleware = !perms.is_empty();
-
-        let _pipelines = db.get_pipelines().await.unwrap_or_default();
-        let endpoints = db.get_http_endpoints().await.unwrap_or_default();
-
-        for entity in &mut entities {
-            let base_path = format!("/api/v1/{}/{}", domain, entity.path_segment);
-            if let Some(endpoint) = endpoints
-                .iter()
-                .find(|ep| ep.path_template.starts_with(&base_path))
-                && let Ok(Some(pipeline)) =
-                    db.get_pipeline_for_endpoint(&endpoint.path_template).await
-            {
-                entity.pipeline_middleware = pipeline.middleware.unwrap_or_default();
-                entity.has_pipeline_layer = !entity.pipeline_middleware.is_empty();
-            }
-        }
-
-        let ctx = RouterContext {
-            domain: domain.to_string(),
-            entities,
-            has_permission_middleware,
-            has_custom_routes: config
-                .domains
-                .get(domain)
-                .map(|d| d.custom_routes)
-                .unwrap_or(false),
-            has_functions_http: crate::ddd::functions_api::domains_with_http(db, config)
-                .await?
-                .iter()
-                .any(|d| d == domain),
-        };
+        let ctx = router_context(
+            db,
+            domain,
+            entity_titles,
+            config,
+            &self.parent_candidates,
+            project,
+            // Memoizes the DTO boundary index across this generator's domains.
+            &BodyRenderContext::from_project(project).with_boundary_cache(self.boundaries.clone()),
+        )
+        .await?;
 
         // An entity whose design mounts no route still gets its (empty)
         // routes fn; its handler-module import is then unused.
@@ -744,6 +362,30 @@ pub async fn build_router_context(
     parent_candidates: &[ParentCandidate],
     project: &ProjectConfig,
 ) -> Result<RouterContext> {
+    router_context(
+        db,
+        domain,
+        entity_titles,
+        config,
+        parent_candidates,
+        project,
+        &BodyRenderContext::from_project(project),
+    )
+    .await
+}
+
+/// [`build_router_context`] with the caller's service-op render context, so
+/// the router generator can share its boundary cache across domains.
+async fn router_context(
+    db: &dyn GraphQuerier,
+    domain: &str,
+    entity_titles: &[String],
+    config: &DomainConfig,
+    parent_candidates: &[ParentCandidate],
+    project: &ProjectConfig,
+    body: &BodyRenderContext,
+) -> Result<RouterContext> {
+    let design_surface = DddDesignSurface::from_graph(db).await?;
     let mut entities = Vec::new();
     // Maps pg_table_name → entity index (for dedup)
     let mut module_to_idx: HashMap<String, usize> = HashMap::new();
@@ -784,10 +426,11 @@ pub async fn build_router_context(
                 .and_then(|wf| wf.approval_status_field.as_ref())
                 .is_some();
 
-            // The machine read-model route (issue #817): the SAME helper
-            // as the sibling build_router_context site so the api contract
-            // cannot drift (#590 precedent). Monolith-only (#703 posture)
-            // and only where the read model has a loader (issue #824).
+            // The machine read-model route (issue #817): monolith-only (the
+            // #703 posture: workers compile no root `src/` tree), and only
+            // where the read model has a loader (issue #824). The emission
+            // site uses the same resolver, so the router never mounts a
+            // module that was not emitted.
             let has_machine = !project.is_workers_topology()
                 && crate::machines::machine_read_model_surface_for_entity(
                     db,
@@ -806,18 +449,17 @@ pub async fn build_router_context(
                 .map(|ec| ec.search.fts_rest_mode.clone())
                 .unwrap_or_else(|| "query_param".to_string());
 
-            let search = entity_cfg.map(|ec| &ec.search);
-            let has_fts = search
-                .and_then(|s| s.fts_columns.as_ref())
-                .map(|cols| !cols.is_empty())
-                .unwrap_or(false);
+            // The handler's own answer (issue #1085), so the router mounts
+            // `/search` exactly when the search handler is emitted.
+            let has_fts = entity_has_fts(&design_surface, title, entity_cfg);
 
-            // Media route fields (issue #625 PR-C) — the SAME helper as the
-            // sibling build_router_context site so the api contract cannot
-            // drift (#590 precedent). The surface also carries the configured
-            // `max_bytes` the handler checks (issue #710).
-            // #703: the media route tree is a MONOLITH surface — the same
-            // `!workers` gate as the sibling site (see the comment there).
+            // Media route fields (issue #625 PR-C): plan-driven and
+            // mode-gated (through-app | presigned). The driver's
+            // pre-generation pass already hard-failed a broken media config,
+            // so a plan error here cannot silently drop routes. The surface
+            // carries the same `max_bytes` the handler checks (issue #710).
+            // #703: the route generator is off under workers, so the worker
+            // router must not reference `super::media_*` modules either.
             let media_surface = if project.is_workers_topology() {
                 crate::media::plan::MediaRouteSurface::default()
             } else {
@@ -845,19 +487,14 @@ pub async fn build_router_context(
             let role = entity_cfg
                 .and_then(|ec| ec.role.clone())
                 .unwrap_or_else(|| "root".into());
-            let service_ops = crate::ddd::service_ops::routes_for_entity(
-                db,
-                config,
-                domain,
-                title,
-                // Free function (no generator instance): the boundary index is
-                // rebuilt per call here; the monolith router path memoizes it.
-                &crate::ddd::service_ops::BodyRenderContext::from_project(project),
-            )
-            .await
-            .map_err(|e| {
-                codegraph_core::error::Error::Config(format!("service ops: entity '{title}': {e}"))
-            })?;
+            let service_ops =
+                crate::ddd::service_ops::routes_for_entity(db, config, domain, title, body)
+                    .await
+                    .map_err(|e| {
+                        codegraph_core::error::Error::Config(format!(
+                            "service ops: entity '{title}': {e}"
+                        ))
+                    })?;
 
             entities.push(RouterEntity {
                 mox_ops: crate::api::handler::routable_mox_ops(db, title, entity_name).await,

@@ -266,10 +266,9 @@ pub struct AuthoredParent {
 }
 
 /// The router-plane Source 0 (issue #666 slice 4b): assign parent/children
-/// from the AUTHORED aggregate boundary at both `build_router_context`
-/// sites (the router generator + the shared context builder), so the
-/// router and the api contract cannot disagree with the handler/query
-/// planes (whose FK resolution rides the same authored facts).
+/// from the AUTHORED aggregate boundary in `build_router_context`, which the
+/// router and the api contract share, so neither can disagree with the
+/// handler/query planes (whose FK resolution rides the same authored facts).
 ///
 /// Precedence: an authored MEMBER wins over any config parent; a class
 /// PROVEN root by a member's authored declaration overrides a config child

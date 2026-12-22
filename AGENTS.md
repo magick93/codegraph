@@ -1056,7 +1056,8 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   design search's `filters` when a search exists (a domains.toml
   `filter_fields` beside it warns and is ignored), else `filter_fields`,
   else the auto-discovery heuristic — and `filter_fields::entity_has_fts`
-  the one FTS answer. The list handler (`ALLOWED_FILTER_KEYS` /
+  the one FTS answer (the router's `/search` mount and the API contract
+  read it too). The list handler (`ALLOWED_FILTER_KEYS` /
   `ORDERABLE_FILTER_KEYS`), the repository trait + both impls, the query
   handler, the CLI and the nested-filter plane all read them, so a
   declared filter is never refused 400 by a handler whose repository
@@ -1364,7 +1365,7 @@ parent), and `authored_root_proven` (the per-entity root proof).
   declaration (top-level root); undecided means EXACTLY today's
   derivation, byte-identical (every gate is `is_empty()`/`None` on models
   without authored boundaries). Consumption sites: the ROUTER's Source 0
-  in BOTH `build_router_context` copies (`apply_authored_nesting`, setting
+  in `build_router_context` (`apply_authored_nesting`, setting
   role/parent/children with the FK column; Source 1 skips proven roots);
   the HANDLER topology (`apply_authored_parent` between the config and
   graph arms — re-points the parent, clears it on the root override);
@@ -1451,8 +1452,8 @@ authorization modes (issue #635)").
   MERGED across multiple `.actor` imports (each file valid, union
   violates).
 - **Emission**: `RouterEntity.service_ops` + `HandlerContext.service_ops`
-  (root entities only — child bindings are a recorded follow-up; both
-  `build_router_context` sites so the api contract cannot drift) → gated
+  (root entities only — child bindings are a recorded follow-up; filled in
+  `build_router_context`, which the router and the api contract share) → gated
   loops in `templates/api/{router,handler}.tera` (provider-generic: the
   handlers call only the queries/commands API, so the plane rides BOTH
   topologies — pinned compiling natively AND on wasm32 by

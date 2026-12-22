@@ -307,6 +307,46 @@ async fn declared_search_filters_reach_the_list_handler_with_range_operators() {
     }
 }
 
+/// A `.ddd` `search` alone (no `fts_columns` in domains.toml) serves the
+/// dedicated `/search` endpoint: the handler and the router read one
+/// full-text answer, and the API contract lists the route the router mounts.
+#[tokio::test]
+async fn design_search_mounts_the_dedicated_search_route() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("domains.toml"),
+        format!(
+            "{LIBRARY_DOMAINS_TOML}\n[domains.library.entity_config.Movie.search]\nfts_rest_mode = \"dedicated\"\n"
+        ),
+    )
+    .unwrap();
+    let output = root.path().join("generated");
+    run_pipeline(
+        &root.path().join("domains.toml"),
+        &output,
+        &fixture("library.mox"),
+        &[fixture("library.ddd")],
+    )
+    .await;
+    let files = collect_files(&output);
+
+    let handler = read_out(&files, "src/api/library/movie_handler.rs");
+    assert!(
+        handler.contains("pub async fn search("),
+        "the design search emits the handler: {handler}"
+    );
+    let router = read_out(&files, "src/api/library/router.rs");
+    assert!(
+        router.contains("axum::routing::get(movie_handler::search)"),
+        "the router mounts the emitted search handler: {router}"
+    );
+    let contract = read_out(&files, "api-contracts/library.json");
+    assert!(
+        contract.contains("/search\""),
+        "the API contract lists the mounted search route: {contract}"
+    );
+}
+
 // ── determinism ─────────────────────────────────────────────────────────
 
 #[tokio::test]
