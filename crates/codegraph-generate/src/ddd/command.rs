@@ -99,6 +99,16 @@ pub struct CommandContext {
     /// GET function.
     #[serde(default)]
     pub create_extras: bool,
+    /// Emit `create_all_in` (issue #1115): the domain holds a hand-written
+    /// operation body and the entity is creatable.
+    #[serde(default)]
+    pub create_all: bool,
+    /// `create_all_in` is one bulk statement-function call.
+    #[serde(default)]
+    pub create_all_one_statement: bool,
+    /// The repository's `find_by_id` takes `include_deleted`.
+    #[serde(default)]
+    pub create_all_auditable: bool,
     /// `delete_in` runs the delete as ONE generated statement function call
     /// ([`crate::db::statement_fns::serves_delete`]; never with hooks).
     #[serde(default)]
@@ -402,6 +412,10 @@ impl EntityGenerator for CommandGenerator {
             one_statement_update,
             one_statement_create,
             create_extras,
+            create_all: operations.contains(&"create".to_string())
+                && crate::ddd::service_ops::domain_has_manual_op(db, config, &domain).await,
+            create_all_one_statement: one_statement_create && !create_extras,
+            create_all_auditable: lifecycle.auditable,
             one_statement_delete,
             is_auditable,
             update_extras,

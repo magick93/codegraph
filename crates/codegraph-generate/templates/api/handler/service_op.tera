@@ -138,6 +138,10 @@ pub struct {{ op.execution.plan.request_struct }} {
         (status = 404, description = "Not found"),
         (status = 405, description = "Not the QUERY method"),
         (status = 422, description = "A decision failed, or its outputs do not fill the DTO"),
+{% elif op.execution.kind == "manual" and op.execution.background %}
+        (status = 202, description = "Accepted: the operation runs in the background and records its outcome on the record", body = {{ entity_name }}Response),
+        (status = 403, description = "Denied by the actor policy"),
+        (status = 404, description = "Not found"),
 {% else %}
         (status = 200, description = "Accepted"),
         (status = 403, description = "Denied by the actor policy"),
@@ -148,6 +152,7 @@ pub struct {{ op.execution.plan.request_struct }} {
 {% endif %}
 {% if op.execution.kind == "update" and (op.execution.state | default(value=false)) and op.invariant_block %}        (status = 409, description = "The transition is not allowed from the current state, or a design invariant denied the write"),
 {% elif op.execution.kind == "update" and (op.execution.state | default(value=false)) %}        (status = 409, description = "The transition is not allowed from the current state"),
+{% elif op.execution.kind == "manual" and op.execution.state %}        (status = 409, description = "The declared transition is not allowed from the current state{% if op.invariant_block %}, or a design invariant denied it{% endif %}"),
 {% elif op.execution.kind == "update" and op.invariant_block %}        (status = 409, description = "Denied by a design invariant (INVARIANT_VIOLATION)"),
 {% endif %}
 {% if op.execution.kind == "seam" %}
@@ -224,37 +229,11 @@ pub async fn {{ op.fn_name }}_exec(
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);
     let _ = &body;
-{% if op.record_load | default(value=true) %}{% if op.gather %}
-    // The record and the read models its decisions read, in one gather
-    // function call (issue #1091).
-    let (response, mut gathered) = state.{{ domain }}_{{ module_name }}_queries
-        .gather_{{ op.gather.op_snake }}({{ param_name }}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
-        .await
-        .map_err(|e: {{ domain | pascal_case }}Error| {
-            AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
-                .with_correlation_id(correlation_id)
-        })?
-        .ok_or_else(|| AppError::not_found("{{ entity_name }} not found").with_correlation_id(correlation_id))?;
-{% else %}
-    let {% if op.record_unread | default(value=false) %}_{% endif %}response = state.{{ domain }}_{{ module_name }}_queries
-        .{% if role == "child" %}find_by_id_scoped({{ param_name }}, parent_id{% else %}find_by_id({{ param_name }}{% endif %}{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
-        .await
-        .map_err(|e: {{ domain | pascal_case }}Error| {
-            AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
-                .with_correlation_id(correlation_id)
-        })?
-        .ok_or_else(|| AppError::not_found({% if role == "child" %}format!("{{ entity_name }} { {{- param_name -}} } not found under parent {parent_id}"){% else %}"{{ entity_name }} not found"{% endif %}).with_correlation_id(correlation_id))?;
-{% endif %}{% endif %}
-{% if op.authorize_fn | default(value="") | length > 0 %}
-{% if op.authorize_async | default(value=false) %}
-    if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response{% if op.authorize_unit | default(value=false) %}, &unit{% endif %}).await {
-{% else %}
-    if let Err(reason) = {{ op.fn_name }}_authorize(api_key_info.role.as_str(){% if op.record_load | default(value=true) %}, &response{% endif %}) {
-{% endif %}
-        return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
-    }
-{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}
-{% if op.execution.kind == "seam" %}{# the seam arm's else-branch tag line #}
+{% if op.execution.begin_unit | default(value=false) %}    // The hand-written body's writes must join one transaction, so the
+    // unit begins before its first statement (issue #1115).
+    unit.begin_now().await
+        .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
+{% endif %}{% include "api/handler/service_op_prelude.tera" %}{% if op.execution.kind == "seam" %}{# the seam arm's else-branch tag line #}
 {% endif %}
 {{ op.execution_block }}
 {% if op.execution.kind == "child_op" %}{# the child arm's action-chain tag line #}
@@ -280,5 +259,27 @@ pub async fn {{ op.fn_name }}_exec_in(
 {% endif %}
 {{ op.exec_in_block }}
 }
-{% endif %}{% endfor %}
+{% endif %}{% if op.in_block | default(value="") | length > 0 %}
+/// Service operation `{{ op.op_name }}` on the CALLER's unit of work (issue
+/// #1115): what a hand-written body calls to run a generated operation inside
+/// its own transaction. It runs the route's own steps (record load, gates,
+/// decisions, transition, invariants, write) and answers the record; it
+/// neither commits nor rolls back — return its `Err` and the caller's unit
+/// rolls everything back.
+#[allow(clippy::too_many_arguments)]
+pub async fn {{ op.fn_name }}_in(
+    unit: &crate::uow::Tx<'_>,
+    state: &AppState,
+    api_key_info: &ApiKeyInfo,
+    headers: &HeaderMap,
+{% if op.execution.kind == "child_op" and op.execution.action == "add" %}{{ exec_add_params }}{% elif op.execution.kind != "create" %}{{ exec_item_params }}{% endif %}{% if op.execution.kind == "child_op" and op.execution.action == "add" and not op.execution.payload %}    body: Create{{ entity_name }}Body,
+{% else %}    body: Option<serde_json::Value>,
+{% endif %}) -> Result<crate::domain::{{ domain }}::{{ module_name }}::dto_response::{{ entity_name }}Response, AppError> {
+    let correlation_id = extract_correlation_id(headers);
+{% if not (op.execution.kind == "child_op" and op.execution.action == "add" and not op.execution.payload) %}    let body = body.map(Json);
+{% endif %}    let _ = &body;
+{% include "api/handler/service_op_prelude.tera" %}
+{{ op.in_block }}
+}
+{% endif %}{% if op.job_fns | default(value="") | length > 0 %}{{ op.job_fns }}{% endif %}{% endfor %}
 {% endif %}

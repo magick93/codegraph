@@ -246,7 +246,7 @@ mod worker_impl {
         Ok(response)
 {% else %}        Ok(router(state).call(req).await?)
 {% endif %}    }
-{% if has_workflow_timers or has_webhooks or has_events %}
+{% if has_workflow_timers or has_webhooks or has_events or operation_queue %}
 
     /// Cron-triggered periodic sweep for the {{ name }} domain.
     ///
@@ -301,11 +301,16 @@ mod worker_impl {
         crate::webhook_dispatch::dispatch_cycle(&state, "{{ channel }}", &env, "{{ queue_binding }}")
             .await
             .map_err(|e| worker::Error::RustError(e))?;
-{% endfor %}{% endif %}
+{% endfor %}{% endif %}{% if operation_queue %}        // Re-send this domain's due background operations (issue #1115): a
+        // send that was lost, and every retry whose time has come.
+        crate::operation_jobs::sweep(&state, "{{ name }}")
+            .await
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+{% endif %}
         Ok(())
     }
 {% endif %}
-{% if cf_event_consumers %}
+{% if cf_event_consumers or operation_queue %}
 
     /// Cloudflare Queues consumer (issue #543). worker-rs gives a worker ONE
     /// queue entry point, so the batch's queue name decides the message
@@ -313,7 +318,9 @@ mod worker_impl {
     /// registered consumers (ack when every consumer succeeds, retry
     /// otherwise — the queue's `max_retries` + dead-letter queue replace the
     /// pgmq visibility timeout){% if has_webhooks %}; the webhook queue carries
-    /// delivery jobs{% endif %}.
+    /// delivery jobs{% endif %}{% if operation_queue %}; the operations queue carries the ids of
+    /// background operations (issue #1115), one per batch, so each run gets an
+    /// invocation's whole budget{% endif %}.
     #[event(queue)]
     async fn queue(
         message_batch: MessageBatch<serde_json::Value>,
@@ -325,14 +332,35 @@ mod worker_impl {
 {% endif %}
         let state = app_state_from_env(&env).await?;
         let queue_name = message_batch.queue();
-        let is_event_queue = [{% for queue in cf_event_consumers %}"{{ queue.queue_name }}", {% endfor %}]
+{% if operation_queue %}        // The deployed name carries the environment's suffix.
+        let is_operation_queue = queue_name.starts_with("{{ operation_queue }}");
+{% endif %}{% if cf_event_consumers %}        let is_event_queue = [{% for queue in cf_event_consumers %}"{{ queue.queue_name }}", {% endfor %}]
             .contains(&queue_name.as_str());
-        for message in message_batch.iter() {
+{% endif %}        for message in message_batch.iter() {
             let Ok(msg) = message else {
                 continue;
             };
             let body = msg.body().clone();
-            if is_event_queue {
+{% if operation_queue %}            if is_operation_queue {
+                let job: crate::operation_jobs::JobMessage = match serde_json::from_value(body) {
+                    Ok(job) => job,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "undecodable operation job; dropped");
+                        msg.ack();
+                        continue;
+                    }
+                };
+                match crate::operation_jobs::run(&state, job.job_id).await {
+                    // Settled, or put back: the job's row holds its schedule.
+                    Ok(()) => msg.ack(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, job_id = %job.job_id, "operation job not settled; the cron will re-send it");
+                        msg.ack();
+                    }
+                }
+                continue;
+            }
+{% endif %}{% if cf_event_consumers %}            if is_event_queue {
                 let outcomes =
                     crate::events::consumers::dispatch_registered(&*state.client_source, body)
                         .await;
@@ -344,7 +372,7 @@ mod worker_impl {
                 }
                 continue;
             }
-{% if has_webhooks %}            let job: crate::webhook_dispatch::DeliveryJob = match serde_json::from_value(body) {
+{% endif %}{% if has_webhooks %}            let job: crate::webhook_dispatch::DeliveryJob = match serde_json::from_value(body) {
                 Ok(job) => job,
                 Err(e) => {
                     tracing::warn!(error = %e, "undecodable webhook delivery job; dropped");

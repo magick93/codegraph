@@ -431,6 +431,8 @@ pub(super) async fn contained_child_routes(
                     gather: None,
                     composite_step: false,
                     exec_in_block: String::new(),
+                    in_block: String::new(),
+                    job_fns: String::new(),
                 };
                 route.execution_block = super::render::render_execution_block(&route);
                 routes.push(route);

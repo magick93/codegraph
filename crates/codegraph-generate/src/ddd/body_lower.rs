@@ -211,6 +211,10 @@ pub struct BodyPlan {
     /// `true` when any path may answer a declared 4xx — the hurl and e2e
     /// planners refuse to guess an expected status then.
     pub may_refuse: bool,
+    /// `true` when some path returns a value that is not the aggregate
+    /// record: the op then has no record-answering `_in` form (issue #1115).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returns_value: bool,
     /// The declared raises as documented responses (one per status).
     pub responses: Vec<BodyRaiseResponse>,
 }
@@ -487,6 +491,8 @@ struct Lowerer<'a> {
     /// only reader of `latest` — is unreachable, so it is not rendered and
     /// saves discard their reloaded record.
     diverges: bool,
+    /// Some `return` answers a non-record value.
+    returns_value: bool,
 }
 
 impl<'a> Lowerer<'a> {
@@ -508,6 +514,7 @@ impl<'a> Lowerer<'a> {
             top_level_saves: 0,
             latest_assignments: 0,
             diverges: false,
+            returns_value: false,
         }
     }
 
@@ -671,6 +678,7 @@ impl<'a> Lowerer<'a> {
                 })
                 .collect(),
             may_refuse: self.may_refuse,
+            returns_value: self.returns_value,
             responses,
         })
     }
@@ -885,6 +893,7 @@ impl<'a> Lowerer<'a> {
                  subset (collections cannot be navigated or returned)"
             )));
         }
+        self.returns_value |= !value.is_record();
         Ok(format!(
             "    return Ok(axum::Json(serde_json::json!({{\n        \"data\": &({}),\n        \
              \"meta\": {{ \"correlation_id\": correlation_id.to_string() }}\n    }})).into_response());\n",

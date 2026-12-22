@@ -71,7 +71,25 @@ queue = "{{ queue.queue_name }}"
 max_batch_size = 10
 max_retries = {{ queue.max_retries }}
 dead_letter_queue = "{{ queue.queue_name }}-dlq"
-{% endfor %}
+{% endfor %}{% if operation_queue %}
+
+# Background operations (issue #1115): a request queues the id of the job it
+# committed, and this worker runs it under that request's session. One job per
+# invocation. Create the queue with `wrangler queues create {{ operation_queue }}`.
+[[queues.producers]]
+binding = "{{ operation_queue_binding }}"
+queue = "{{ operation_queue }}"
+
+[[queues.consumers]]
+queue = "{{ operation_queue }}"
+max_batch_size = 1
+max_retries = 0
+
+# A run may use up to 5 minutes of CPU time (the default is 30 seconds). It
+# applies to every invocation of this worker.
+[limits]
+cpu_ms = 300000
+{% endif %}
 {% for binding in service_bindings %}
 
 [[services]]

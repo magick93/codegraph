@@ -1029,18 +1029,35 @@ pub fn case_events_migration(
     .map(Some)
 }
 
+/// What a wrapped execution block answers ([`wrap_with_signals`]).
+pub enum SignalledAnswer<'a> {
+    /// The route's HTTP response: only a 2xx signals.
+    Response,
+    /// An operation's `_in` form (issue #1115), answering the record type
+    /// named here.
+    Record(&'a str),
+}
+
 /// Wrap a service op's pre-rendered execution block so a SUCCEEDED call
 /// sends the domain-event signal of every listened event (pherolang#452):
 /// the block runs inside an `async` block (its early `return`s and `?`s end
 /// the block, not the handler), and the signal is sent only when the
-/// response is a success.
+/// answer is a success.
 pub fn wrap_with_signals(
     block: &str,
     aggregate: &str,
     id_param: &str,
     operation: &str,
     events: &[String],
+    answer: SignalledAnswer<'_>,
 ) -> String {
+    let (answer_type, succeeded) = match answer {
+        SignalledAnswer::Response => (
+            "axum::response::Response".to_string(),
+            "outcome.as_ref().is_ok_and(|response| response.status().is_success())",
+        ),
+        SignalledAnswer::Record(entity) => (entity.to_string(), "outcome.is_ok()"),
+    };
     let literal = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
     let mut out = String::from(
         "    // Host-raised case listeners (pherolang#452): a case listens for this\n\
@@ -1049,12 +1066,12 @@ pub fn wrap_with_signals(
          \x20   let case_signal_tenant = api_key_info.organization_id;\n",
     );
     out.push_str(&format!("    let case_signal_id = {id_param};\n"));
-    out.push_str("    let outcome: Result<axum::response::Response, AppError> = async {\n");
+    out.push_str(&format!(
+        "    let outcome: Result<{answer_type}, AppError> = async {{\n"
+    ));
     out.push_str(block.trim_end());
     out.push_str("\n    }\n    .await;\n");
-    out.push_str(
-        "    if outcome.as_ref().is_ok_and(|response| response.status().is_success()) {\n",
-    );
+    out.push_str(&format!("    if {succeeded} {{\n"));
     // The request's unit of work (issue #1086) commits after this block, so
     // the signal waits for the commit: a consumer re-reading the row must
     // see the write.
@@ -1476,6 +1493,7 @@ mod tests {
             "id",
             "TicketService.raiseRefund",
             &["RefundRequested".to_string()],
+            SignalledAnswer::Response,
         );
         let block = wrapped
             .find("async {\n    let x = 1;")

@@ -295,7 +295,12 @@ pub async fn transition_binding_warnings(
     for model in &models {
         for service in &model.services {
             for op in &service.operations {
-                if op.transition.is_some() || op.is_protected || !consults_the_machine(op) {
+                if op.transition.is_some()
+                    || op.is_protected
+                    || !consults_the_machine(op)
+                    // A hand-written body (issue #1115) infers no transition.
+                    || super::self_guard::manual_config(config, &service.name, &op.name)
+                {
                     continue;
                 }
                 let Some(title) = bind_entity(model, op, db, &type_suffix).await else {

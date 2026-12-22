@@ -137,7 +137,13 @@ impl ValidationPass {
             Self::check_repository_sql(db, config, options.persistence_provider),
             Self::check_service_op_bodies(db, config),
             Self::check_transition_bindings(db, config),
-            Self::check_service_op_guards(db, config, workers_topology),
+            Self::check_service_op_guards(
+                db,
+                config,
+                workers_topology,
+                options.database_target
+                    == codegraph_generate::db::dialect::DatabaseTarget::Postgres,
+            ),
             Self::check_invariants(db, config, options.rules_plane_missing),
             Self::check_child_add_parent_load(db, config),
             Self::check_aggregate_boundaries(db, config),
@@ -825,6 +831,7 @@ impl ValidationPass {
         db: &dyn GraphQuerier,
         config: &DomainConfig,
         workers_topology: bool,
+        postgres: bool,
     ) -> Vec<ValidationIssue> {
         let Ok(refusals) =
             codegraph_generate::ddd::service_ops::guard_refusals(db, config, workers_topology)
@@ -832,8 +839,12 @@ impl ValidationPass {
         else {
             return Vec::new();
         };
+        // Issue #1115: the config half of a background operation.
         refusals
             .into_iter()
+            .chain(
+                codegraph_generate::ddd::service_ops::background_config_refusals(config, postgres),
+            )
             .map(|message| ValidationIssue {
                 severity: Severity::Error,
                 entity: "(service op guard)".to_string(),

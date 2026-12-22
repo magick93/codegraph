@@ -42,6 +42,10 @@ mod gate_reset;
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 
+/// The hand-written operation legs (issue #1115).
+#[path = "fixtures/manual_op_gate/drive.rs"]
+mod manual_ops;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +53,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use test_framework::axum_server;
+use test_framework::personas;
 use test_framework::pgmq::apply_pgmq_band;
 use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
 use test_framework::process::have_tool;
@@ -105,6 +110,38 @@ class TaskType {
     String title
     int points
     String[0..1] grade
+}
+
+enum RunStatus {
+    Draft = 0
+    Calculating = 1
+    Calculated = 2
+    Failed = 3
+}
+
+class RunType {
+    String title
+    RunStatus runStatus
+    int total
+    String[0..1] failureReason
+    contains SlipType[0..*] slips
+}
+
+class SlipType {
+    String employee
+    int net
+    contains SlipLineType[0..*] lines
+}
+
+class SlipLineType {
+    String code
+    int amount
+}
+
+class TaxType {
+    refers RunType[1] run
+    String label
+    int amount
 }
 "#;
 
@@ -186,6 +223,34 @@ application Time {
             save;
             delete;
         }
+        service RunService {
+            inject RunRepository;
+            prepare => RunRepository.save transition Calculate;
+            calculate => RunRepository.save transition Calculate;
+            finish => RunRepository.save transition Finish;
+        }
+        entity RunType repository RunRepository {
+            findById;
+            findAll;
+            save;
+        }
+        machine runStatus: RunStatus {
+            initial Draft;
+            Draft -> Calculating via Calculate;
+            Calculating -> Calculated via Finish;
+            Calculating -> Failed via Fail;
+            terminal Calculated;
+            terminal Failed;
+        }
+        service TaxService {
+            inject TaxRepository;
+            settle => TaxRepository.save;
+        }
+        entity TaxType repository TaxRepository {
+            findById;
+            findAll;
+            save;
+        }
     }
 }
 "#;
@@ -220,9 +285,29 @@ role = "root"
 
 [domains.time.entity_config.TaskType]
 role = "root"
+
+[domains.time.entity_config.RunType]
+role = "root"
+
+[domains.time.entity_config.TaxType]
+role = "root"
+
+[service_ops."RunService.prepare"]
+implemented = "manual"
+
+[service_ops."RunService.calculate"]
+implemented = "manual"
+run = "background"
+on_failure = { transition = "Fail", reason = "failureReason" }
+
+[manual_ops]
+dir = "{manual_ops_dir}"
 "#;
 
 const DOMAIN: &str = "time";
+
+/// The logged-in member whose session starts a background operation.
+const MEMBER: &str = "00000000-0000-4000-8000-0000000000a1";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -357,7 +442,12 @@ async fn generate(leg: Leg) -> PathBuf {
     let scratch = tempfile::tempdir().expect("fixture tempdir");
     let config = scratch.path().join("domains.toml");
     let mox = scratch.path().join("model/time.mox");
-    fs::write(&config, DOMAINS_TOML).unwrap();
+    let bodies = manifest_dir().join("tests/fixtures/manual_op_gate/bodies");
+    fs::write(
+        &config,
+        DOMAINS_TOML.replace("{manual_ops_dir}", &bodies.display().to_string()),
+    )
+    .unwrap();
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
     let ddd = scratch.path().join("model/time.ddd");
@@ -475,6 +565,8 @@ fn is_background(sql: &str) -> bool {
         // The webhook dispatcher handling an earlier write's event.
         "find_webhook_subscriptions",
         "claim_case_",
+        // The background-operation runner's poll (issue #1115).
+        "due_operation_jobs",
         "case_timer",
         "event_consumption",
         "pg_advisory",
@@ -808,7 +900,7 @@ fn the_committed_baseline_parses_and_covers_both_legs() {
 
 // ── The live gate ─────────────────────────────────────────────────────────
 
-const OPERATIONS: [&str; 11] = [
+const OPERATIONS: [&str; 13] = [
     "create",
     "bulk-create",
     "delete",
@@ -820,6 +912,9 @@ const OPERATIONS: [&str; 11] = [
     "locked-update",
     "action-save",
     "action-delete",
+    // A hand-written body writing 2 and 10 records (issue #1115).
+    "manual-2",
+    "manual-10",
 ];
 
 const LEGS: [Leg; 4] = [Leg::Monolith, Leg::MonolithFns, Leg::Worker, Leg::WorkerFns];
@@ -1553,6 +1648,36 @@ fn build_worker(
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         ));
     }
+    // The slice Cloudflare runs (what `worker-build` compiles), against the
+    // same real `cornucopia-queries` build: the hand-written bodies, their
+    // `_in` calls and the operations queue consumer (issue #1115).
+    let wasm = Command::new("cargo")
+        .args(["check", "--lib", "-p", &package, "--manifest-path"])
+        .arg(output.join("workers").join("Cargo.toml"))
+        .args([
+            "--no-default-features",
+            "--features",
+            "cloudflare-worker",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
+        .env("CORNUCOPIA_DATABASE_URL", cornucopia_url)
+        .env("CARGO_TARGET_DIR", leg.target_dir())
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .map_err(|e| format!("spawn cargo check: {e}"))?;
+    if !wasm.status.success() {
+        let stderr = String::from_utf8_lossy(&wasm.stderr);
+        let errors: Vec<&str> = stderr
+            .lines()
+            .skip_while(|line| !line.starts_with("error"))
+            .take(60)
+            .collect();
+        return Err(format!(
+            "the worker does not compile for wasm32:\n{}",
+            errors.join("\n")
+        ));
+    }
     let bin = leg.target_dir().join("debug").join(&package);
     if bin.is_file() {
         Ok((
@@ -1696,6 +1821,18 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
              GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA pgmq TO app_user;",
         )
         .await?;
+        personas::install_personas(
+            &db,
+            &scratch,
+            &output.join("migrations"),
+            "Statement Count",
+            &[personas::Persona {
+                user: MEMBER,
+                email: "member@example.test",
+                role: "member",
+            }],
+        )
+        .await?;
         let api_key = db.provision_api_key().await?;
         let other_org_key = other_org_api_key(&scratch).await?;
 
@@ -1737,18 +1874,30 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
                 ("DATABASE_URL", proxied.as_str()),
                 ("SUPABASE_JWT_SECRET", jwt_secret),
                 ("APP_NAME", "statement-count-gate"),
+                ("OPERATION_JOB_POLL_SECS", "1"),
             ],
             &format!("statement-count-{}", leg.name()),
             &leg.logs_dir(),
         )
         .await?;
-        let reports = drive(
-            leg,
-            &counter,
-            &api_base(leg, server.port),
-            &api_key,
-            &other_org_key,
-        )
+        let base = api_base(leg, server.port);
+        let reports = async {
+            let (mut reports, mut bodies) =
+                drive(leg, &counter, &base, &api_key, &other_org_key).await?;
+            manual_ops::ManualCtx {
+                counter: &counter,
+                base: &base,
+                db: &scratch,
+                api_key: &api_key,
+                other_org_key: &other_org_key,
+                member_jwt: &personas::mint_jwt(jwt_secret, MEMBER),
+                member: MEMBER,
+            }
+            .drive(&mut reports, &mut bodies)
+            .await
+            .map_err(|e| format!("hand-written operations: {e}"))?;
+            Ok::<_, String>((reports, bodies))
+        }
         .await;
         drop(server);
         let (reports, bodies) = reports?;
@@ -1851,6 +2000,16 @@ async fn statement_counts_stay_within_the_baseline() {
                 (report.statement_count(), report.flights),
             );
         }
+    }
+    // A body's bulk writes cost the same for 2 records as for 10 (#1115).
+    for leg in [Leg::MonolithFns, Leg::WorkerFns] {
+        let count = |op: &str| measured[&(leg.name().to_string(), op.to_string())].0;
+        assert_eq!(
+            count("manual-2"),
+            count("manual-10"),
+            "{}: a hand-written operation's statements grow with its records",
+            leg.name()
+        );
     }
     for leg in LEGS {
         gate_reset::reclaim_build_cache_on_ci(&leg.target_dir());

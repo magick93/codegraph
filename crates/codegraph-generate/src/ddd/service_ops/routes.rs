@@ -297,8 +297,13 @@ pub(super) fn covered_statuses(execution: &ExecutionKind) -> Vec<u16> {
         ExecutionKind::ContainedAdd { .. } => covered.extend([201u16, 404, 422]),
         _ => covered.push(404),
     }
+    let manual_state = match execution {
+        ExecutionKind::Manual { state, .. } => state.as_ref(),
+        _ => None,
+    };
     if execution
         .transition_state()
+        .or(manual_state)
         .is_some_and(|state| !state.op.is_empty())
     {
         covered.push(409);
@@ -479,6 +484,25 @@ async fn finish_route(route: &mut ServiceOpRoute, facts: FinishRoute<'_>) -> Res
     });
     route.execution_block = render_execution_block(route);
     Ok(())
+}
+
+/// The entity's sole `id` business identity, as a statement body names it.
+fn body_identity(
+    props: &[codegraph_core::types::PropertyNode],
+) -> Option<crate::ddd::body_lower::IdentityKey> {
+    crate::db::ddl::sole_identity_column(props).and_then(|column| {
+        props
+            .iter()
+            .find(|p| p.is_id && (p.pg_column_name() == column || to_snake_case(&p.name) == column))
+            .map(|p| crate::ddd::body_lower::IdentityKey {
+                rust_name: if p.rust_field_name().is_empty() {
+                    column.clone()
+                } else {
+                    p.rust_field_name().clone()
+                },
+                uuid: p.rust_field_type().contains("Uuid"),
+            })
+    })
 }
 
 /// [`routes_for_entity`], with the composite routes (issue #1104) planned
@@ -663,19 +687,7 @@ pub(super) async fn routes_for_entity_inner(
             .iter()
             .any(|s| s.operations.iter().any(|op| !op.bodies.is_empty()))
     });
-    let identity = crate::db::ddl::sole_identity_column(&props).and_then(|column| {
-        props
-            .iter()
-            .find(|p| p.is_id && (p.pg_column_name() == column || to_snake_case(&p.name) == column))
-            .map(|p| crate::ddd::body_lower::IdentityKey {
-                rust_name: if p.rust_field_name().is_empty() {
-                    column.clone()
-                } else {
-                    p.rust_field_name().clone()
-                },
-                uuid: p.rust_field_type().contains("Uuid"),
-            })
-    });
+    let identity = body_identity(&props);
     let mox_ops = if any_body {
         crate::api::handler::routable_mox_ops(db, entity_title, &schema.rust_type_name()).await
     } else {
@@ -802,6 +814,7 @@ pub(super) async fn routes_for_entity_inner(
                     raises: &raises,
                     params: &params,
                     throws: &throws,
+                    statement_functions: body.statement_functions,
                 };
                 if create_shape && op.delegation_target.is_some() {
                     warn_create_reclassification(&service.name, &op.name);
@@ -884,6 +897,8 @@ pub(super) async fn routes_for_entity_inner(
                         &op.name,
                     ),
                     exec_in_block: String::new(),
+                    in_block: String::new(),
+                    job_fns: String::new(),
                     decision_calls,
                 };
                 finish_route(
@@ -1969,6 +1984,8 @@ async fn child_op_routes(
                     gather: None,
                     composite_step: false,
                     exec_in_block: String::new(),
+                    in_block: String::new(),
+                    job_fns: String::new(),
                 };
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).

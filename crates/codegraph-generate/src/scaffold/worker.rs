@@ -317,6 +317,13 @@ pub struct WorkerDomain {
     /// model), when the model declared a non-default policy; `None` keeps
     /// the drain template's hardcoded constants (byte-identical).
     pub evt_delivery: Option<WorkerEvtDelivery>,
+    /// The Cloudflare Queue carrying this domain's background operations
+    /// (issue #1115, `run = "background"`): the job module, the consumer
+    /// branch and the re-send sweep. `None` without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_queue: Option<String>,
+    /// The binding both ends use ([`super::operation_jobs::QUEUE_BINDING`]).
+    pub operation_queue_binding: &'static str,
 }
 
 impl WorkerDomain {
@@ -626,6 +633,8 @@ pub fn build_worker_domains(
                         drop_on_failure: drain.drop_on_failure,
                     })
                 },
+                operation_queue: None,
+                operation_queue_binding: super::operation_jobs::QUEUE_BINDING,
             }
         })
         .collect()
@@ -982,6 +991,18 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             None
         };
 
+        // Background operations (issue #1115): their queue and, for the
+        // re-send sweep, the every-minute cron.
+        let operation_jobs = crate::ddd::service_ops::job_targets(db, config).await;
+        for domain in &mut domains {
+            if operation_jobs.iter().any(|job| job.domain == domain.name) {
+                domain.operation_queue = Some(format!("{app_name}-{}-operations", domain.name));
+                if !domain.cron_triggers.iter().any(|c| c == "*/1 * * * *") {
+                    domain.cron_triggers.push("*/1 * * * *".to_string());
+                }
+            }
+        }
+
         // Deploy environments (crewbase#111): refused before anything is
         // written when they could only render wrong.
         super::worker_env::validate(config, &domains).map_err(crate::error::Error::Config)?;
@@ -1022,6 +1043,10 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
 
         // ── API-key management migrations ────────────────────────────────
         let mut files = auth_migrations(tera, project, &self.output_dir, grant_schemas)?;
+
+        if !operation_jobs.is_empty() {
+            files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
+        }
 
         // ── Workspace manifest ───────────────────────────────────────────
         let workspace_cargo = render_template_with_project(
@@ -1204,6 +1229,21 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
                     path: base.join("src").join("uow.rs"),
                     content: uow,
                 });
+
+                if domain.operation_queue.is_some() {
+                    let targets: Vec<_> = operation_jobs
+                        .iter()
+                        .filter(|job| job.domain == domain.name)
+                        .cloned()
+                        .collect();
+                    files.push(super::operation_jobs::module(
+                        tera,
+                        project,
+                        &targets,
+                        &base,
+                        Some(super::operation_jobs::QUEUE_BINDING),
+                    )?);
+                }
 
                 // Client-generic workflow engine adapter: bridges
                 // codegraph_workflow's WorkflowTx/WorkflowClient to the

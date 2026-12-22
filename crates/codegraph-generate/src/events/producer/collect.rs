@@ -652,6 +652,7 @@ mod tests {
             publishing_block: (write_sites == 1).then(String::new),
             assigned_fields: Vec::new(),
             may_refuse: false,
+            returns_value: false,
             responses: Vec::new(),
         }
     }

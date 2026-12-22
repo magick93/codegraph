@@ -801,6 +801,8 @@ impl EntityGenerator for HandlerGenerator {
                 invariant_enforcement: &invariant_enforcement,
                 guard_blocks: &guard_blocks,
                 invariant_blocks: &invariant_blocks,
+                composable: crate::ddd::service_ops::domain_has_manual_op(db, config, &domain)
+                    .await,
             },
         )
         .await?;

@@ -212,3 +212,240 @@ implemented = "external"
         .expect_err("only `manual` is accepted");
     assert!(err.to_string().contains("manual"), "{err}");
 }
+
+/// The `{fn}_in` callable's text.
+fn in_fn<'a>(handler: &'a str, op: &str) -> &'a str {
+    handler_fn(handler, &format!("service_op_{op}_in"))
+}
+
+/// Every record-answering operation of a domain holding a hand-written body
+/// is callable on that body's unit of work: the route's own steps, with no
+/// unit opened, committed or released.
+#[tokio::test]
+async fn generated_operations_are_callable_on_the_bodys_unit() {
+    let fixture = with_config(MANUAL);
+    let out = tempdir();
+    generate(&fixture, out.path()).await;
+    let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
+
+    let submit = in_fn(&handler, "submit");
+    let load = submit.find("find_by_id_in(&unit").expect("the load");
+    let gate = submit.find("service_op_submit_authorize(").expect("gate");
+    let write = submit.find("_commands.update_in(").expect("the write");
+    assert!(load < gate && gate < write, "{submit}");
+    assert!(
+        submit.contains("    unit: &crate::uow::Tx<'_>,")
+            && submit.contains("Ok(updated)")
+            && !submit.contains("unit_db")
+            && !submit.contains(".commit()")
+            && !submit.contains("into_response"),
+        "{submit}"
+    );
+    // A hand-written operation is callable too; a delete answers no record.
+    assert!(in_fn(&handler, "approve").contains("manual_ops::approve(&context"));
+    assert!(!handler.contains("service_op_purge_in("));
+
+    // Without a hand-written body the handler is unchanged.
+    let plain = write_fixture_in("manual_ops_plain", PAYROLL_DDD);
+    let out = tempdir();
+    generate(&plain, out.path()).await;
+    let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
+    assert!(
+        !handler.contains("_in(\n    unit: &crate::uow::Tx"),
+        "{handler}"
+    );
+}
+
+/// A declared `transition` runs before the body, which receives the moved
+/// record; an operation that declares none infers none.
+#[tokio::test]
+async fn a_declared_transition_runs_before_the_body() {
+    let bound = PAYROLL_DDD.replace(
+        "approve => PayRunRepository.save capability ApprovePayRun",
+        "approve => PayRunRepository.save capability ApprovePayRun transition Approve",
+    );
+    assert_ne!(bound, PAYROLL_DDD, "the fixture's `approve` delegation");
+    let fixture = write_fixture_in("manual_ops_transition", &bound);
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(MANUAL);
+    fs::write(&fixture.config, config).unwrap();
+    let out = tempdir();
+    generate(&fixture, out.path()).await;
+    let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
+
+    let approve = handler_fn(&handler, "service_op_approve_exec");
+    let gate = approve.find("service_op_approve_authorize(").expect("gate");
+    let kernel = approve.find("MachineRuntime::from_json").expect("kernel");
+    let write = approve.find("_commands.update_in(").expect("the move");
+    let moved = approve.find("let response = updated;").expect("rebind");
+    let body = approve
+        .find("manual_ops::approve(&context, response")
+        .expect("body");
+    assert!(
+        gate < kernel && kernel < write && write < moved && moved < body,
+        "gate → machine → write → body:\n{approve}"
+    );
+    assert!(handler.contains("The declared transition is not allowed from the current state"));
+
+    // `archive` declares no transition, so none is applied.
+    let archive = handler_fn(&handler, "service_op_archive_exec");
+    assert!(!archive.contains("MachineRuntime"), "{archive}");
+}
+
+/// `PAYROLL_DDD` with a machine edge a background run fails along.
+fn background_ddd() -> String {
+    PAYROLL_DDD.replace(
+        "submit => PayRunRepository.save capability SubmitPayRun when (payRunStatus == Draft);",
+        "submit => PayRunRepository.save capability SubmitPayRun transition Submit when (payRunStatus == Draft);",
+    )
+}
+
+const BACKGROUND: &str = r#"
+[service_ops."PayRunService.submit"]
+implemented = "manual"
+run = "background"
+on_failure = { transition = "Abandon", reason = "note" }
+"#;
+
+fn background_fixture(ddd: &str, table: &str) -> fixture::Fixture {
+    let fixture = write_fixture_in("manual_ops_background", ddd);
+    let mut config = fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(table);
+    fs::write(&fixture.config, config).unwrap();
+    fixture
+}
+
+/// A background operation answers 202 from the transaction that moved the
+/// record and recorded the job; the body runs from the job callable, on a
+/// unit the runner opened, with none of the request's gates.
+#[tokio::test]
+async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() {
+    let ddd = background_ddd();
+    assert_ne!(ddd, PAYROLL_DDD, "the fixture's `submit` delegation");
+    let fixture = background_fixture(&ddd, BACKGROUND);
+    let out = tempdir();
+    generate(&fixture, out.path()).await;
+    let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
+
+    let exec = handler_fn(&handler, "service_op_submit_exec");
+    let gate = exec.find("service_op_submit_authorize(").expect("gate");
+    let moved = exec.find("let response = updated;").expect("transition");
+    let job = exec
+        .find("crate::operation_jobs::enqueue(\n                &unit,")
+        .or_else(|| exec.find("crate::operation_jobs::enqueue("))
+        .expect("the job row");
+    let commit = exec.find("unit.commit()").expect("one commit");
+    assert!(
+        gate < moved && moved < job && job < commit,
+        "gate → transition → job → commit:\n{exec}"
+    );
+    assert!(
+        exec.contains("StatusCode::ACCEPTED") && !exec.contains("manual_ops::"),
+        "{exec}"
+    );
+    assert!(handler.contains("(status = 202,"), "{handler}");
+    // The op answers before its body runs, so nothing can compose it.
+    assert!(!handler.contains("service_op_submit_in("));
+
+    let job = handler_fn(&handler, "service_op_submit_job");
+    assert!(
+        job.contains("find_by_id_in(&unit")
+            && job.contains("manual_ops::submit(&context, response")
+            && !job.contains("_authorize(")
+            && !job.contains("unit_db"),
+        "{job}"
+    );
+    let failed = handler_fn(&handler, "service_op_submit_failed");
+    assert!(
+        failed.contains(r#"if !["Calculating"].contains(&current_state.as_str())"#)
+            && failed.contains(r#""pay_run_status": "Cancelled", "note": reason"#),
+        "{failed}"
+    );
+
+    let jobs = read(&out.path().join("src/operation_jobs.rs"));
+    assert!(
+        jobs.contains(r#""PayRunService.submit" => {"#)
+            && jobs.contains("crate::api::payroll::pay_run_handler::service_op_submit_job("),
+        "{jobs}"
+    );
+    assert!(
+        read(&out.path().join("src/server.rs")).contains("crate::operation_jobs::spawn(state"),
+        "the monolith polls"
+    );
+    let migration = read(&out.path().join("migrations/026000_operation_jobs.sql"));
+    assert!(migration.contains("ENABLE ROW LEVEL SECURITY"));
+
+    // Nothing of it without a background operation.
+    let plain = with_config(MANUAL);
+    let out = tempdir();
+    generate(&plain, out.path()).await;
+    assert!(!out.path().join("src/operation_jobs.rs").exists());
+    assert!(
+        !out.path()
+            .join("migrations/026000_operation_jobs.sql")
+            .exists()
+    );
+}
+
+/// Every gap of a background operation is named before a tree is written.
+#[tokio::test]
+async fn an_incomplete_background_operation_is_refused_by_name() {
+    let bound = background_ddd();
+    let on_failure = r#"on_failure = { transition = "Abandon", reason = "note" }"#;
+    let submit = "[service_ops.\"PayRunService.submit\"]\n";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            bound.as_str(),
+            format!("{submit}run = \"background\"\n{on_failure}\n"),
+            "without `implemented = \"manual\"`",
+        ),
+        (
+            PAYROLL_DDD,
+            format!("{submit}implemented = \"manual\"\nrun = \"background\"\n{on_failure}\n"),
+            "it declares no `transition`",
+        ),
+        (
+            bound.as_str(),
+            format!("{submit}implemented = \"manual\"\nrun = \"background\"\n"),
+            "it has no `on_failure`",
+        ),
+        (
+            bound.as_str(),
+            BACKGROUND.replace("Abandon", "Reverse"),
+            "does not leave `Calculating`",
+        ),
+        (
+            bound.as_str(),
+            BACKGROUND.replace("Abandon", "Explode"),
+            "declares no such trigger",
+        ),
+        (
+            bound.as_str(),
+            BACKGROUND.replace("reason = \"note\"", "reason = \"payRunId\""),
+            "must be an optional `String`",
+        ),
+        (
+            bound.as_str(),
+            BACKGROUND.replace("reason = \"note\"", "reason = \"nope\""),
+            "is not a field of",
+        ),
+        (
+            bound.as_str(),
+            format!("{submit}implemented = \"manual\"\n{on_failure}\n"),
+            "`on_failure` without `run = \"background\"`",
+        ),
+    ];
+    for (ddd, table, expected) in cases {
+        let fixture = background_fixture(ddd, &format!("\n{table}"));
+        let engine = ingest(&fixture).await;
+        let config = codegraph_config::config::parse_domain_config(&fixture.config).unwrap();
+        let issues = codegraph::validate::ValidationPass::run(&engine, &config).await;
+        assert!(
+            issues.iter().any(|issue| {
+                matches!(issue.severity, codegraph::validate::Severity::Error)
+                    && issue.message.contains(expected)
+            }),
+            "expected `{expected}`: {issues:?}"
+        );
+    }
+}

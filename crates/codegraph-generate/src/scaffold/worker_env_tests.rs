@@ -509,3 +509,60 @@ fn every_deployed_worker_needs_a_cache_disabled_id_for_its_auth_checks() {
     );
     assert!(err.contains("auth checks"), "{err}");
 }
+
+/// Issue #1115: a background operation's queue carries one job per
+/// invocation, under a suffixed name per environment.
+#[test]
+fn an_operations_queue_is_suffixed_and_takes_one_job_per_batch() {
+    let config = config(
+        "[workers.environments.staging]\nhyperdrive_id = \"x\"\nhyperdrive_nocache_id = \"y\"\n",
+    );
+    let mut core = domains(&config).remove(0);
+    core.operation_queue = Some("hr-core-operations".to_string());
+    core.env_sections = worker_env_sections(&config, &core);
+    let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let tera = crate::template_engine::create_tera(&template_dir).unwrap();
+    let rendered = render_template_with_project(
+        &tera,
+        "scaffold/worker_wrangler.tera",
+        &core,
+        &ProjectConfig::default(),
+    )
+    .unwrap();
+    let wrangler: toml::Value = toml::from_str(&rendered)
+        .unwrap_or_else(|e| panic!("wrangler.toml must parse: {e}\n{rendered}"));
+    let staging = env(&wrangler, "staging").expect("[env.staging]");
+    for (section, queue) in [
+        (&wrangler, "hr-core-operations"),
+        (staging, "hr-core-operations-staging"),
+    ] {
+        let find = |side: &str| {
+            section["queues"][side]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|q| q["queue"].as_str() == Some(queue))
+                .unwrap_or_else(|| panic!("no {side} entry for {queue}:\n{rendered}"))
+        };
+        assert_eq!(
+            find("producers")["binding"].as_str(),
+            Some("OPERATION_QUEUE")
+        );
+        assert_eq!(find("consumers")["max_batch_size"].as_integer(), Some(1));
+        assert_eq!(section["limits"]["cpu_ms"].as_integer(), Some(300_000));
+    }
+}
+
+/// The cron re-sends lost and retried jobs, so turning it off is refused.
+#[test]
+fn validation_refuses_background_operations_without_crons() {
+    let config = config(ENVIRONMENTS);
+    let mut all = domains(&config);
+    validate(&config, &all).expect("the reference environments");
+    all[0].operation_queue = Some("hr-core-operations".to_string());
+    let err = validate(&config, &all).unwrap_err();
+    assert!(
+        err.contains("`crons = false`, but the `core` worker runs background operations"),
+        "{err}"
+    );
+}

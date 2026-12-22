@@ -1494,6 +1494,8 @@ async fn collection_add_plans_ok_then_not_found_legs() {
         gather: None,
         composite_step: false,
         exec_in_block: String::new(),
+        in_block: String::new(),
+        job_fns: String::new(),
     };
     let legs = super::assembly::plan_action_legs(&db, "PayRunLineType", &route).await;
     let kinds: Vec<ActionActKind> = legs.iter().map(|(kind, _)| *kind).collect();

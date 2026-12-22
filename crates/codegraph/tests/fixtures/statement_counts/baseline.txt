@@ -9,6 +9,8 @@ monolith delete 7 11
 monolith get 11 20
 monolith list 12 18
 monolith locked-update 8 14
+monolith manual-10 82 98
+monolith manual-2 34 50
 monolith scoped-get 8 14
 monolith search 22 27
 monolith update 12 17
@@ -20,6 +22,8 @@ monolith-fns delete 3 7
 monolith-fns get 3 8
 monolith-fns list 3 8
 monolith-fns locked-update 3 7
+monolith-fns manual-10 12 20
+monolith-fns manual-2 12 20
 monolith-fns scoped-get 3 7
 monolith-fns search 3 7
 monolith-fns update 3 8
@@ -32,6 +36,8 @@ worker delete 6 5
 worker get 10 6
 worker list 11 7
 worker locked-update 8 7
+worker manual-10 73 72
+worker manual-2 33 32
 worker scoped-get 8 5
 worker search 22 14
 worker update 11 8
@@ -44,6 +50,8 @@ worker-fns delete 3 3
 worker-fns get 3 3
 worker-fns list 3 3
 worker-fns locked-update 3 3
+worker-fns manual-10 12 11
+worker-fns manual-2 12 11
 worker-fns scoped-get 3 3
 worker-fns search 3 3
 worker-fns update 3 3

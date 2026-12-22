@@ -9,7 +9,9 @@ pub mod entity;
 pub mod error;
 /// Request unit of work: one transaction per request (issue #1086).
 pub mod uow;
-pub mod integrations;
+{% if has_operation_jobs %}/// Background service operations (issue #1115).
+pub mod operation_jobs;
+{% endif %}pub mod integrations;
 {% if project.has_extension_points %}pub mod integration_dispatch;
 pub mod integration_catalog;
 pub mod integration_router;

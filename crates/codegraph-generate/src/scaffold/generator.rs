@@ -55,6 +55,9 @@ pub struct ScaffoldContext {
     /// `AppState::case_runtime` slot. Skipped when false (byte-identity).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_cases: bool,
+    /// Some operation runs in the background (issue #1115): the
+    /// `operation_jobs` module, its migration and its polling loop.
+    pub has_operation_jobs: bool,
     /// The identity + API-key admin routes are mounted (issue #993).
     pub has_auth_routes: bool,
     /// Whether a case decision task is bound (issue #875) — gates the
@@ -504,6 +507,7 @@ impl GlobalGenerator for ScaffoldGenerator {
         // `.cmmn` artifacts carry cases.
         let has_cases = crate::cases::graph_has_cases(db).await?;
         let has_case_decisions = has_cases && crate::cases::graph_has_case_decisions(db).await?;
+        let operation_jobs = crate::ddd::service_ops::job_targets(db, config).await;
         let has_ddd_decisions = crate::ddd::decisions::graph_has_ddd_decisions(db).await;
 
         let ctx = ScaffoldContext {
@@ -530,6 +534,7 @@ impl GlobalGenerator for ScaffoldGenerator {
             has_seed: self.has_seed,
             has_events,
             has_cases,
+            has_operation_jobs: !operation_jobs.is_empty(),
             has_auth_routes: project.auth_api_routes_enabled() && !self.has_atproto,
             has_case_decisions,
             has_ddd_decisions,
@@ -643,6 +648,17 @@ impl GlobalGenerator for ScaffoldGenerator {
             path: self.output_dir.join("src").join("uow.rs"),
             content: uow,
         });
+
+        if !operation_jobs.is_empty() {
+            files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
+            files.push(super::operation_jobs::module(
+                tera,
+                project,
+                &operation_jobs,
+                &self.output_dir,
+                None,
+            )?);
+        }
 
         // Lifecycle-hook handle adapters (issue #509): adapt the provider's
         // native transaction/connection handles to the hooks crate's
@@ -1018,6 +1034,7 @@ mod tests {
             has_seed: false,
             has_events: false,
             has_cases: false,
+            has_operation_jobs: false,
             has_auth_routes: false,
             has_case_decisions: false,
             has_ddd_decisions: false,

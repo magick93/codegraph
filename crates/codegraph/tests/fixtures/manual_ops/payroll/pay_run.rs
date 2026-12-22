@@ -1,11 +1,15 @@
 //! The service-ops compile gate's committed hand-written body (issue
-//! #1115): it patches the pay run through the command plane and reads it
-//! back, both on the request's unit of work, so the write commits with the
-//! route's transaction (or rolls back with it).
+//! #1115): it patches the pay run through the command plane, adds N lines
+//! with one all-or-nothing bulk create, and runs two generated operations
+//! (a `save` delegation and a child's) through their `_in` callables. All of
+//! it is on the request's unit of work, so it commits with the route's
+//! transaction (or rolls back with it).
 
-use crate::api::payroll::pay_run_handler::ManualOpContext;
+use crate::api::payroll::pay_run_handler::{ManualOpContext, service_op_archive_in};
+use crate::api::payroll::pay_run_line_handler::service_op_reprice_in;
 use crate::domain::payroll::pay_run::dto_response::PayRunResponse;
 use crate::domain::payroll::pay_run::dto_update::UpdatePayRunRequest;
+use crate::domain::payroll::pay_run_line::dto_create::CreatePayRunLineRequest;
 use crate::error::AppError;
 
 fn domain_error(e: crate::domain::payroll::errors::PayrollError, what: &str) -> AppError {
@@ -18,7 +22,6 @@ pub async fn approve(
     record: PayRunResponse,
     body: Option<serde_json::Value>,
 ) -> Result<PayRunResponse, AppError> {
-    let _ = (context.api_key_info, context.headers, context.correlation_id);
     let bonus = body
         .as_ref()
         .and_then(|value| value.get("bonus"))
@@ -36,11 +39,35 @@ pub async fn approve(
         .update_in(context.unit, record.id, patch, domain_types::SourceContext::api())
         .await
         .map_err(|e| domain_error(e, "Failed to save the pay run"))?;
-    context
+    let items = (1..=3)
+        .map(|n| serde_json::from_value(serde_json::json!({ "line_id": format!("L{n}") })))
+        .collect::<Result<Vec<CreatePayRunLineRequest>, _>>()
+        .map_err(|e| AppError::validation(e.to_string(), Vec::new()))?;
+    let lines = context
         .state
-        .payroll_pay_run_queries
-        .find_by_id_in(context.unit, record.id, false)
+        .payroll_pay_run_line_commands
+        .create_all_in(context.unit, items, record.id, domain_types::SourceContext::api())
         .await
-        .map_err(|e| domain_error(e, "Failed to reload the pay run"))?
-        .ok_or_else(|| AppError::not_found("PayRun not found"))
+        .map_err(|e| domain_error(e, "Failed to add the lines"))?;
+    for line in &lines {
+        service_op_reprice_in(
+            context.unit,
+            context.state,
+            context.api_key_info,
+            context.headers,
+            record.id,
+            line.id,
+            Some(serde_json::json!({ "notes": "priced" })),
+        )
+        .await?;
+    }
+    service_op_archive_in(
+        context.unit,
+        context.state,
+        context.api_key_info,
+        context.headers,
+        record.id,
+        Some(serde_json::json!({ "note": format!("{} lines", lines.len()) })),
+    )
+    .await
 }

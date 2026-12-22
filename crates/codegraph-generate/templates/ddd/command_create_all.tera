@@ -1,0 +1,95 @@
+
+
+    /// Create every item inside the caller's unit of work, all or nothing
+    /// (issue #1115): the created rows in request order, or the first item's
+    /// error. What a hand-written body calls to write N records of a sibling
+    /// aggregate. Return the `Err` from the body and the whole unit rolls
+    /// back; [`Self::bulk_create`] is the per-item partial-success form.
+{% if create_all_one_statement %}    /// One statement whatever the item count (issue #1091), on the unit's own
+    /// transaction.
+{% else %}    /// Each item runs the expanded create{% if create_extras %} (its in-transaction hooks or case start
+    /// included){% endif %} and is read back.
+{% endif %}    pub async fn create_all_in(
+        &self,
+        unit: &crate::uow::Tx<'_>,
+        items: Vec<Create{{ entity_name }}Request>,
+{% if parent_ref %}
+        parent_id: Uuid,
+{% endif %}
+        source: {{ project.domain_types_crate }}::SourceContext,
+    ) -> Result<Vec<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error> {
+        for (index, item) in items.iter().enumerate() {
+            if let Err(report) = garde::Validate::validate(item) {
+                let msg = report.into_inner()
+                    .into_iter()
+                    .map(|(path, error)| format!("{}: {}", path, error.message()))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err({{ domain | pascal_case }}Error::Unprocessable(format!("item {index}: {msg}")));
+            }
+        }
+{% if not create_all_one_statement or machine_create_guard or lifecycle_status_guard %}        // Say which item was refused.
+        let at = |index: usize, error: {{ domain | pascal_case }}Error| match error {
+            {{ domain | pascal_case }}Error::Unprocessable(message) => {{ domain | pascal_case }}Error::Unprocessable(format!("item {index}: {message}")),
+            {{ domain | pascal_case }}Error::InternalError(message) => {{ domain | pascal_case }}Error::InternalError(format!("item {index}: {message}")),
+            other => other,
+        };
+{% endif %}        let mut created = Vec::with_capacity(items.len());
+{% if create_all_one_statement %}        let _ = source;
+        if items.is_empty() {
+            return Ok(created);
+        }
+{% if machine_create_guard or lifecycle_status_guard %}        let items = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| Self::bulk_prepare(item).map_err(|e| at(index, e)))
+            .collect::<Result<Vec<_>, _>>()?;
+{% endif %}{% if project.persistence_provider == "cornucopia" %}        let conn = unit.fn_tx_conn().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let outcomes = self.repo.bulk_create_aggregate(&conn, &unit.session_json(), &items{% if parent_ref %}, parent_id{% endif %}).await
+{% else %}        unit.begin_now().await?;
+        let outcomes = self.repo.bulk_create_aggregate(unit.fn_conn(), &unit.session_json(), &items{% if parent_ref %}, parent_id{% endif %}).await
+{% endif %}            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            match outcome {
+                Ok(Some(row)) => created.push(row),
+                Ok(None) => {
+                    return Err({{ domain | pascal_case }}Error::InternalError(format!("item {index}: the created {{ entity_name }} is not visible to the session")));
+                }
+                // The function rolled this item back alone; the caller's
+                // `Err` rolls back the others.
+                Err((code, message, constraint)) => {
+                    return Err(match crate::error::classify_sqlstate(code.as_deref(), message, constraint.as_deref()) {
+                        crate::error::DbErrorClass::Forbidden(message) => {{ domain | pascal_case }}Error::Forbidden(message),
+                        crate::error::DbErrorClass::Conflict(message) => {
+                            tracing::warn!(index, "create_all_in: {message}");
+                            {{ domain | pascal_case }}Error::Conflict
+                        }
+                        crate::error::DbErrorClass::Unprocessable(message) => {{ domain | pascal_case }}Error::Unprocessable(format!("item {index}: {message}")),
+                        crate::error::DbErrorClass::Internal(message) => {{ domain | pascal_case }}Error::InternalError(format!("item {index}: {message}")),
+                    });
+                }
+            }
+        }
+        for id in created.iter().map(|row| row.id) {
+            unit.after_commit(async move {
+                tracing::info!(entity_id = %id, event = "created", "{{ entity_name }}");
+            });{% if has_extension_points %}
+            if let Some(dispatcher) = self.dispatcher.clone() {
+                let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
+                unit.after_commit(async move {
+                    dispatcher.notify(organization_id, "{{ entity_ref }}", "created", id, correlation_id).await;
+                });
+            }{% endif %}
+        }
+        Ok(created)
+{% else %}        for (index, item) in items.into_iter().enumerate() {
+            let id = self.create_in(unit, item, {% if parent_ref %}parent_id, {% endif %}source.clone()).await
+                .map_err(|e| at(index, e))?;
+            let row = self.repo.find_by_id(unit.conn(){% if project.db_statement_functions and project.persistence_provider != "cornucopia" %}.await?{% endif %}, id{% if create_all_auditable %}, false{% endif %}).await
+                .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?
+                .ok_or_else(|| {{ domain | pascal_case }}Error::InternalError(format!("item {index}: the created {{ entity_name }} is not visible to the session")))?;
+            created.push(row);
+        }
+        Ok(created)
+{% endif %}    }
