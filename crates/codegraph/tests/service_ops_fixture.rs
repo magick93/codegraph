@@ -1770,10 +1770,15 @@ pub async fn ingest_ifml(
     fs::write(&path, source).unwrap();
     let compiled = codegraph::ifml_compile::compile_and_check_ifml(&path)
         .expect("the flow compiles and checks");
-    let stats =
-        codegraph::ingest::ifml_ingest::ingest_ifml_model(engine, &compiled.compilation.model)
+    let stats = codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        engine,
+        &compiled.compilation.model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(engine, "Type")
             .await
-            .expect("the flow ingests");
+            .unwrap(),
+    )
+    .await
+    .expect("the flow ingests");
     stats.actions
 }
 

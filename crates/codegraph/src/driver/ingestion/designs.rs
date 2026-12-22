@@ -25,7 +25,8 @@ pub(in crate::driver) async fn run_design_ingest_passes(
     // Pass 1b: Ingest IFML DSL files (if provided) through the shared
     // front door (issue #591, see `ingestion::ifml`).
     if !sources.ifml_files.is_empty() {
-        super::ifml::ingest_ifml_files(be, sources.ifml_files).await?;
+        super::ifml::ingest_ifml_files(be, sources.ifml_files, &domain_config.defaults.type_suffix)
+            .await?;
     }
 
     // Pass 1c: Ingest pherolang .ddd design files (issue #449): compiled

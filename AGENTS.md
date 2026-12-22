@@ -8902,8 +8902,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `37` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v37.md`.
+  `38` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v38.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8917,7 +8917,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 38` while the constant is 37), NOT derived from
+  (`formatVersion 39` while the constant is 38), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8984,7 +8984,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   35→36 `DddServiceOperation.steps` (composite service operations,
   issue #1104, pherolang#525),
   36→37 `DddServiceOperation.emitted_refs` (the emitted-event payload
-  bindings a composite publishes from, issue #1104) —
+  bindings a composite publishes from, issue #1104),
+  37→38 IFML `BindsToEntity`/`BindsToProperty` edges linking to the resolved
+  schema title instead of an assumed `{Entity}Type` —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

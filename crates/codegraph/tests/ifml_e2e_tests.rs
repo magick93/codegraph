@@ -1,4 +1,32 @@
-use codegraph_core::traits::GraphQuerier;
+use codegraph_core::traits::{GraphIngestor, GraphQuerier};
+
+/// An entity schema with the given title.
+fn schema_titled(title: &str) -> codegraph_core::types::SchemaNode {
+    codegraph_core::types::SchemaNode {
+        namespace: None,
+        custom_annotations: Default::default(),
+        access: None,
+        annotations: None,
+        schema_id: format!("shop/{title}"),
+        title: title.to_string(),
+        description: None,
+        schema_type: "object".to_string(),
+        classification: "entity_reference".to_string(),
+        domain: Some("shop".to_string()),
+        rel_path: format!("shop/{title}.json"),
+        name: title.to_string(),
+        table_name: None,
+        api_path_segment: title.to_lowercase(),
+        parent_schema: None,
+        is_entity: true,
+        is_codelist: false,
+        is_primitive_wrapper: false,
+        has_all_of: false,
+        has_one_of: false,
+        has_any_of: false,
+        has_definitions: false,
+    }
+}
 
 /// Full multi-view IFML fixture used by round-trip tests.
 const FULL_IFML: &str = r#"
@@ -131,7 +159,9 @@ fn test_ifml_invalid_syntax() {
 /// Test IFML ingestion into mock graph
 #[tokio::test]
 async fn test_ifml_ingest_into_mock() {
-    let engine = codegraph_core::mock::MockEngine::new();
+    let engine = codegraph_core::mock::MockEngine::builder()
+        .with_schema(schema_titled("ItemType"))
+        .build();
     let ifml = r#"
 view "TestView" {
     component "grid" {
@@ -145,9 +175,15 @@ view "TestView" {
 "#;
 
     let model = phero_ifml::parse_ifml(ifml).unwrap();
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     assert_eq!(containers.len(), 1);
@@ -165,6 +201,51 @@ view "TestView" {
     assert_eq!(binding.entity_title, "ItemType");
     assert_eq!(binding.fields, vec!["name", "value"]);
     assert_eq!(binding.api_operation, None);
+}
+
+/// A `data:` binding links to the schema the entity name denotes, whichever
+/// way the title is spelled. A bare `.mox` title used to get no edge.
+#[tokio::test]
+async fn data_bindings_link_bare_suffixed_and_custom_suffixed_titles() {
+    let model = phero_ifml::parse_ifml(
+        r#"
+view "Items" {
+    component "grid" {
+        type: list;
+        data: Item;
+        fields: [name];
+    }
+}
+"#,
+    )
+    .unwrap();
+    for (title, type_suffix, linked) in [
+        ("Item", "Type", true),
+        ("ItemType", "Type", true),
+        ("ItemDto", "Dto", true),
+        ("Order", "Type", false),
+    ] {
+        let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory engine");
+        engine
+            .ingest_schema(&schema_titled(title))
+            .await
+            .expect("schema");
+        let titles = codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, type_suffix)
+            .await
+            .unwrap();
+        codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model, &titles)
+            .await
+            .expect("ingest");
+        let bindings: Vec<String> = engine
+            .get_data_bindings()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|binding| binding.entity_title)
+            .collect();
+        let expected: Vec<String> = linked.then(|| title.to_string()).into_iter().collect();
+        assert_eq!(bindings, expected, "{title} with suffix {type_suffix}");
+    }
 }
 
 /// Issue #591: actions are declaration-backed. An `action("X")` invocation
@@ -191,9 +272,15 @@ action "Declared" {
 "#;
 
     let model = phero_ifml::parse_ifml(ifml).unwrap();
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let actions = engine.get_ifml_actions().await.unwrap();
     assert!(
@@ -223,9 +310,15 @@ action "Declared" {
 async fn test_ifml_grafeo_round_trip_edges() {
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(FULL_IFML).expect("Should parse valid IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     assert_eq!(containers.len(), 3);
@@ -304,9 +397,15 @@ view "Orders" {
 "#;
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("deep navigation parses");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("ingests");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("ingests");
 
     let components = engine.get_ifml_view_components("Orders").await.unwrap();
     let filter = components[0].filter.as_deref().expect("filter persists");
@@ -351,17 +450,29 @@ view "Items" {
 "#;
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("Should parse composed IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let pager = phero_ifml::parse_ifml(
         "module \"Pagination\" {\n    input { pageSize: Int = 20 }\n    output { selected: Uuid }\n}\n",
     )
     .expect("pager parses");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &pager)
-        .await
-        .expect("pager ingests");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &pager,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("pager ingests");
 
     let modules = engine.get_ifml_modules().await.expect("modules queryable");
     assert!(modules.iter().any(|m| m.name == "MasterDetail"));
@@ -425,9 +536,15 @@ view "Reports" {
 async fn typed_component_specs_round_trip_through_graph() {
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(TYPED_IFML).expect("Should parse typed IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let components = engine.get_ifml_view_components("Reports").await.unwrap();
     assert_eq!(components.len(), 3);
@@ -574,9 +691,15 @@ view "Plain" {
 "#;
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("Should parse conditional IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     let admin = containers
@@ -685,9 +808,15 @@ view "RewardEditor" {
         (COMPENSATION_IFML, "compensation model"),
     ] {
         let model = phero_ifml::parse_ifml(source).expect(description);
-        codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-            .await
-            .expect(description);
+        codegraph::ingest::ifml_ingest::ingest_ifml_model(
+            &engine,
+            &model,
+            &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+                .await
+                .unwrap(),
+        )
+        .await
+        .expect(description);
     }
 
     // Each view surfaces exactly its own component — membership no longer
@@ -741,17 +870,25 @@ view "RewardEditor" {
     );
 
     // Data bindings resolve per view-scoped component. (Binding rows need
-    // entity resolution, so assert on the mock engine whose binding plane
-    // doesn't require ingested Schema nodes.)
-    let mock = codegraph_core::mock::MockEngine::new();
+    // entity resolution, so the engine holds the two bound schemas.)
+    let mock = codegraph_core::mock::MockEngine::builder()
+        .with_schema(schema_titled("WellnessActivityType"))
+        .with_schema(schema_titled("RewardType"))
+        .build();
     for (source, description) in [
         (WELLNESS_IFML, "wellness model"),
         (COMPENSATION_IFML, "compensation model"),
     ] {
         let model = phero_ifml::parse_ifml(source).expect(description);
-        codegraph::ingest::ifml_ingest::ingest_ifml_model(&mock, &model)
-            .await
-            .expect(description);
+        codegraph::ingest::ifml_ingest::ingest_ifml_model(
+            &mock,
+            &model,
+            &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&mock, "Type")
+                .await
+                .unwrap(),
+        )
+        .await
+        .expect(description);
     }
     let bindings = mock.get_data_bindings().await.unwrap();
     let wellness_binding = bindings

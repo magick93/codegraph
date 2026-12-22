@@ -69,9 +69,15 @@ fn write_file(dir: &Path, rel: &str, contents: &str) {
 
 async fn ingest_ifml_file(engine: &GrafeoEngine, ifml_path: &Path) -> usize {
     let model = phero_ifml::parse_ifml_file(ifml_path).expect("parse .ifml");
-    let mut stats = codegraph::ingest::ifml_ingest::ingest_ifml_model(engine, &model)
-        .await
-        .expect("ingest model");
+    let mut stats = codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("ingest model");
     stats.imported_policies =
         codegraph::ifml_actor_import::ingest_actor_imports(engine, engine, &model, ifml_path)
             .await

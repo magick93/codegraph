@@ -1,4 +1,4 @@
-use codegraph_core::traits::GraphIngestor;
+use codegraph_core::traits::{GraphIngestor, GraphQuerier};
 use codegraph_core::types::{
     ActionNode, DataBindingNode, EdgeProperties, EdgeType, EventNode, IfmlManifestNode,
     ModuleDefinitionNode, ModuleUseRecord, ParameterDefinitionNode, ViewComponentNode,
@@ -81,6 +81,39 @@ fn expr_json(condition: Option<&Expression>) -> Option<String> {
     condition.and_then(|expr| serde_json::to_string(expr).ok())
 }
 
+/// The schema titles a `data: <Entity>` binding resolves against.
+#[derive(Debug, Clone)]
+pub struct EntityTitles {
+    known: std::collections::HashSet<String>,
+    type_suffix: String,
+}
+
+impl EntityTitles {
+    /// The titles in the graph, matched with the project's
+    /// `defaults.type_suffix`.
+    pub async fn from_graph(db: &dyn GraphQuerier, type_suffix: &str) -> Result<Self> {
+        let schemas = db.list_schemas(None).await.map_err(Error::Graph)?;
+        Ok(Self {
+            known: schemas.into_iter().map(|schema| schema.title).collect(),
+            type_suffix: type_suffix.to_string(),
+        })
+    }
+
+    /// The title `entity` denotes, or `None` when the graph holds none (a
+    /// run without a data model).
+    fn resolve(&self, entity: &str) -> Option<String> {
+        codegraph_core::class_title::resolve_title(entity, &self.type_suffix, |title| {
+            self.known.contains(title)
+        })
+    }
+}
+
+/// What the view walkers share.
+struct IngestScope<'a> {
+    declared_actions: &'a std::collections::HashSet<&'a str>,
+    titles: &'a EntityTitles,
+}
+
 /// Ingest a parsed IFML model into the graph database.
 ///
 /// Actions are declaration-backed (issue #591): `TriggersAction` edges
@@ -93,6 +126,7 @@ fn expr_json(condition: Option<&Expression>) -> Option<String> {
 pub async fn ingest_ifml_model(
     db: &dyn GraphIngestor,
     model: &IfmlModel,
+    titles: &EntityTitles,
 ) -> Result<IfmlIngestStats> {
     let mut stats = IfmlIngestStats::default();
     let declared_actions: std::collections::HashSet<&str> = model
@@ -100,6 +134,10 @@ pub async fn ingest_ifml_model(
         .iter()
         .map(|action| action.name.as_str())
         .collect();
+    let scope = IngestScope {
+        declared_actions: &declared_actions,
+        titles,
+    };
 
     // Pass 0: ingest module declarations before any view content — the
     // `HasModuleDefinition` edges from view/module `use` statements resolve
@@ -205,7 +243,7 @@ pub async fn ingest_ifml_model(
 
         // Ingest nested container contents
         for (i, container) in view.containers.iter().enumerate() {
-            ingest_container_contents(db, container, i, &vc_id, &declared_actions).await?;
+            ingest_container_contents(db, container, i, &vc_id, &scope).await?;
         }
 
         // Ingest view components. View-level components persist under a
@@ -219,8 +257,7 @@ pub async fn ingest_ifml_model(
         // (one deduped container node).
         for comp in &view.components {
             let _comp_id =
-                ingest_view_component(db, comp, &vc_id, Some(&view.name), &declared_actions)
-                    .await?;
+                ingest_view_component(db, comp, &vc_id, Some(&view.name), &scope).await?;
             stats.components += 1;
         }
 
@@ -311,7 +348,7 @@ async fn ingest_container_contents(
     container: &ContainerDeclaration,
     sort_order: usize,
     parent_id: &str,
-    declared_actions: &std::collections::HashSet<&str>,
+    scope: &IngestScope<'_>,
 ) -> Result<()> {
     let container_id = format!("vc:{}", container.name);
 
@@ -332,14 +369,13 @@ async fn ingest_container_contents(
     // Ingest container's components (bare names — nested-container
     // components pool under the deduped container node by design).
     for comp in &container.components {
-        let comp_id =
-            ingest_view_component(db, comp, &container_id, None, declared_actions).await?;
+        let comp_id = ingest_view_component(db, comp, &container_id, None, scope).await?;
         let _ = comp_id;
     }
 
     // Ingest container's events
     for event in &container.events {
-        handle_event(db, event, &container_id, declared_actions).await?;
+        handle_event(db, event, &container_id, scope.declared_actions).await?;
     }
 
     // Recurse into nested containers
@@ -349,7 +385,7 @@ async fn ingest_container_contents(
             nested,
             i,
             &container_id,
-            declared_actions,
+            scope,
         ))
         .await?;
     }
@@ -362,7 +398,7 @@ async fn ingest_view_component(
     comp: &ComponentDeclaration,
     parent_id: &str,
     namespace: Option<&str>,
-    declared_actions: &std::collections::HashSet<&str>,
+    scope: &IngestScope<'_>,
 ) -> Result<String> {
     let component_type = comp
         .component_type
@@ -495,28 +531,26 @@ async fn ingest_view_component(
             .await
             .map_err(Error::Graph)?;
 
-        let schema_title = if entity.ends_with("Type") {
-            entity.clone()
-        } else {
-            format!("{}Type", entity)
-        };
-        db.ingest_edge(&binding_id, &schema_title, EdgeType::BindsToEntity, None)
-            .await
-            .map_err(Error::Graph)?;
-
-        if let Some(ref fields) = node.fields {
-            for field in fields {
-                db.ingest_edge(
-                    &id,
-                    &format!("{}::{}", field, schema_title),
-                    EdgeType::BindsToProperty,
-                    Some(&EdgeProperties {
-                        role: Some("field".to_string()),
-                        ..Default::default()
-                    }),
-                )
+        // An entity the graph does not hold gets no edge.
+        if let Some(schema_title) = scope.titles.resolve(entity) {
+            db.ingest_edge(&binding_id, &schema_title, EdgeType::BindsToEntity, None)
                 .await
                 .map_err(Error::Graph)?;
+
+            if let Some(ref fields) = node.fields {
+                for field in fields {
+                    db.ingest_edge(
+                        &id,
+                        &format!("{}::{}", field, schema_title),
+                        EdgeType::BindsToProperty,
+                        Some(&EdgeProperties {
+                            role: Some("field".to_string()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                    .map_err(Error::Graph)?;
+                }
             }
         }
     }
@@ -531,7 +565,7 @@ async fn ingest_view_component(
 
     // Ingest events
     for event in &comp.events {
-        handle_event(db, event, &id, declared_actions).await?;
+        handle_event(db, event, &id, scope.declared_actions).await?;
     }
 
     Ok(id)

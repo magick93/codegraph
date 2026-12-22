@@ -54,9 +54,15 @@ view "Plain" {
     assert_eq!(model.views[0].module_uses.len(), 1);
     assert_eq!(model.views[0].containers[0].module_uses.len(), 1);
 
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     assert_eq!(containers.len(), 3);
@@ -119,9 +125,15 @@ view "Storefront" {
         "roles must not remain in the property bag"
     );
 
-    let stats = codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    let stats = codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
     assert_eq!(stats.actors, 2, "actor declarations should be counted");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
@@ -161,9 +173,15 @@ view "Dashboard" {
 "#;
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("Should parse IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let querier = IfmlGraphQuerier::new(&engine);
     let containers = querier.get_view_containers().await.unwrap();
@@ -236,9 +254,15 @@ view "EditCustomer" {
     assert_eq!(fields[0].messages, vec!["Name too short".to_string()]);
     assert!(fields[1].messages.is_empty());
 
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let containers = engine.get_ifml_view_containers().await.unwrap();
     let view = container(&containers, "EditCustomer");
@@ -268,9 +292,15 @@ view "Refunds" {
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("Should parse IFML with event requires");
 
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     // The event-level capabilities must persist on the Event node as a JSON
     // prop (ModuleUseRecord pattern — no DDL change) and surface on the
@@ -342,9 +372,15 @@ view "FilingDetail" {
 "#;
     let engine = codegraph_grafeo::GrafeoEngine::in_memory().expect("in-memory Grafeo engine");
     let model = phero_ifml::parse_ifml(ifml).expect("Should parse IFML");
-    codegraph::ingest::ifml_ingest::ingest_ifml_model(&engine, &model)
-        .await
-        .expect("Should ingest");
+    codegraph::ingest::ifml_ingest::ingest_ifml_model(
+        &engine,
+        &model,
+        &codegraph::ingest::ifml_ingest::EntityTitles::from_graph(&engine, "Type")
+            .await
+            .unwrap(),
+    )
+    .await
+    .expect("Should ingest");
 
     let detail = engine
         .get_ifml_view_components("TaxEventDetail")
