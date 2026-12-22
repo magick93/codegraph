@@ -2504,6 +2504,11 @@ webhooks = true
 [domains.compensation.entity_config.PayRunType]
 role = "root"
 
+# Issue #968: the separation-of-duties gate on the ApprovePayRun operations,
+# and the gateway's settings routes.
+[rbac.separation_of_duties]
+approval = { pair = ["PreparePayRun", "ApprovePayRun"], tenant_configurable = true }
+
 # Issue #1115: a hand-written body, copied from the committed fixture dir.
 [service_ops."PayRunService.calculate"]
 implemented = "manual"

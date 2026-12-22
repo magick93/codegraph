@@ -150,6 +150,9 @@ pub struct CaseCedarPlan {
     pub performers: Vec<RolePerformers>,
     /// The `never_both` groups.
     pub never_both: Vec<Vec<String>>,
+    /// The `[rbac.separation_of_duties]` pairs (issue #968): one session may
+    /// hold both sides, so only the PER-INSTANCE forbids read them.
+    pub per_record_pairs: Vec<Vec<String>>,
     /// `(case, item, capabilities)` completing the item EXERCISES: the
     /// item's `requires` plus a bound operation's declared capabilities
     /// (the per-instance separation-of-duties input).
@@ -214,14 +217,27 @@ impl CaseCedarPlan {
         out
     }
 
-    /// The never_both partners of `capability`.
+    /// The capabilities a session may not HOLD beside `capability`
+    /// (`never_both`).
     pub fn partners(&self, capability: &str) -> Vec<String> {
+        Self::partners_in(self.never_both.iter(), capability)
+    }
+
+    /// The capabilities a session may not have EXERCISED in the same case
+    /// instance: `never_both` and the per-record pairs (issue #968).
+    pub fn instance_partners(&self, capability: &str) -> Vec<String> {
+        Self::partners_in(
+            self.never_both.iter().chain(&self.per_record_pairs),
+            capability,
+        )
+    }
+
+    fn partners_in<'g>(
+        groups: impl Iterator<Item = &'g Vec<String>>,
+        capability: &str,
+    ) -> Vec<String> {
         let mut partners: Vec<String> = Vec::new();
-        for group in self
-            .never_both
-            .iter()
-            .filter(|g| g.iter().any(|c| c == capability))
-        {
+        for group in groups.filter(|g| g.iter().any(|c| c == capability)) {
             for member in group.iter().filter(|m| *m != capability) {
                 if !partners.contains(member) {
                     partners.push(member.clone());
@@ -337,6 +353,7 @@ pub async fn case_cedar_plan_for(
                 .push((role.clone(), permits.keys().cloned().collect()));
         }
         plan.never_both = surface.never_both.clone();
+        plan.per_record_pairs = surface.per_record_pairs.clone();
     }
     let capabilities = db.get_capabilities().await?;
     for capability in &capabilities {
@@ -683,7 +700,7 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             }
             if let Some(capability) = &item.requires {
                 push_static_sod(&mut out, plan, capability, &ITEM_VERBS, &item_uid);
-                let partners = plan.partners(capability);
+                let partners = plan.instance_partners(capability);
                 if !partners.is_empty() {
                     out.push(format!(
                         "@reason({})\nforbid(principal, {}, resource == {item_uid}) when {{ \
@@ -713,7 +730,7 @@ pub fn case_action_policies(plan: &CaseCedarPlan, specs: &[CaseSpec]) -> String 
             uid("Cases::Action", "exercise")
         ));
         for capability in capabilities {
-            let partners = plan.partners(capability);
+            let partners = plan.instance_partners(capability);
             if partners.is_empty() {
                 continue;
             }
@@ -848,6 +865,7 @@ mod tests {
                 self_service: false,
             }],
             never_both: vec![vec!["Raise".into(), "Approve".into()]],
+            per_record_pairs: Vec::new(),
             system_tasks: vec![
                 SystemTask {
                     case: "Desk".into(),
@@ -1100,6 +1118,20 @@ mod tests {
              context.completed.containsAny([\"Raise\"]) };"
         ));
         assert!(text.contains("@reason(\"separation of duties: this session completed"));
+    }
+
+    /// Issue #968: a pair checked per person may be HELD by one session, but
+    /// not exercised by it in one case instance.
+    #[test]
+    fn a_per_record_pair_keeps_only_the_per_instance_forbid() {
+        let mut plan = plan();
+        plan.per_record_pairs = std::mem::take(&mut plan.never_both);
+        let text = case_action_policies(&plan, &specs());
+        assert!(!text.contains("&& context.granted.contains("), "{text}");
+        assert!(
+            text.contains("context.completed.containsAny([\"Raise\"])"),
+            "{text}"
+        );
     }
 
     #[test]

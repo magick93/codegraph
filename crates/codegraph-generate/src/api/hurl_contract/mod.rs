@@ -45,6 +45,7 @@ mod include_deleted;
 mod invariants;
 mod lifecycle;
 mod machine;
+mod separation;
 mod version;
 
 use invariants::{InvariantContractFacts, invariant_contract_facts};
@@ -74,6 +75,9 @@ pub const ORG_ID_B: &str = "00000000-0000-0000-0000-000000000002";
 /// #899): a contract's file name must not change when a sibling entity is
 /// added anywhere in the model.
 const ENTITY_NN: &str = "20";
+
+/// The separation-of-duties settings contract (issue #968).
+pub const SEPARATION_FILE: &str = "07_separation_of_duties.hurl";
 
 /// The identity + API-key administration contract (issue #993).
 pub const API_KEYS_FILE: &str = "05_api_keys.hurl";
@@ -461,6 +465,19 @@ impl DomainGenerator for HurlContractGenerator {
                     &contract.item_url_base,
                     &contract.capture_ref,
                 );
+                let served = project.auth_api_routes_served();
+                let legs = separation::apply(
+                    &ops,
+                    legs,
+                    &separation::SeparationLegs {
+                        api_version,
+                        second_keys: served && project.api_key_authz().mode.has_agent_keys(),
+                        settings_route: served,
+                        create_url: &contract.create_url,
+                        create_body: &contract.create_body,
+                        capture_ref: &contract.capture_ref,
+                    },
+                );
                 let ctx = ActionsContractCtx {
                     domain: domain.to_string(),
                     module: schema.pg_table_name().clone(),
@@ -527,6 +544,17 @@ impl DomainGenerator for HurlContractGenerator {
                             tera,
                             "hurl/api_keys.tera",
                             &serde_json::json!({ "api_version": api_version }),
+                        )?,
+                    });
+                }
+                let rules = crate::separation_of_duties::rules(config.rbac.as_ref());
+                if project.auth_api_routes_served() && !rules.is_empty() {
+                    files.push(GeneratedFile {
+                        path: self.output_dir.join("hurl").join(SEPARATION_FILE),
+                        content: render_template(
+                            tera,
+                            "hurl/separation_of_duties.tera",
+                            &serde_json::json!({ "api_version": api_version, "rules": rules }),
                         )?,
                     });
                 }

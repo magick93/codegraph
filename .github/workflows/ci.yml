@@ -180,13 +180,15 @@ jobs:
               cargo test -p codegraph --test events_producer_live_gate -- --ignored --nocapture
               cargo test -p codegraph --test boot_migration_tests -- --ignored --nocapture
           # The service-ops hurl gate (lifecycle hardening WS1) and the
-          # design-invariant live gate (#666 slices 4d+4e).
+          # design-invariant live gate (#666 slices 4d+4e), and separation of
+          # duties over HTTP (#968).
           - shard: live-b
             hurl: true
             edge: true
             gates: |
               cargo test -p codegraph --test service_ops_hurl_gate -- --ignored --nocapture
               cargo test -p codegraph --test ddd_invariants_live_gate -- --ignored --nocapture
+              cargo test -p codegraph --test separation_of_duties_tests -- --ignored --nocapture
               cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture case_workflows_live_gate
               cargo test -p codegraph --test case_workflows_tests -- --ignored --nocapture compiled_scenario_specs_conform_to_the_cmmn_oracle
     # Issue #708: the job exists to exercise the full generated platform

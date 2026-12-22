@@ -1,0 +1,42 @@
+import "payroll.mox";
+
+application Payroll {
+    module payroll {
+        entity PayRunType scaffold repository PayRunRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        machine payRunStatus: PayRunStatus {
+            initial Draft;
+            Draft -> Prepared via Prepare;
+            Prepared -> Approved via Approve;
+            terminal Approved;
+        }
+        entity PayRunLineType scaffold repository PayRunLineRepository {
+            findById;
+            findAll;
+            save;
+            delete;
+        }
+        dto PayRunDraft from PayRunType {
+            payRunNumber;
+            total;
+        }
+        dto PayRunLineDraft from PayRunLineType {
+            lineNumber;
+            amount;
+        }
+        children PayRunType {
+            boolean addLine(PayRunLineDraft line) => lines.add capability PreparePayRun;
+        }
+        service PayRunService {
+            inject PayRunRepository;
+            PayRunType open(PayRunDraft draft) capability PreparePayRun;
+            prepare => PayRunRepository.save capability PreparePayRun transition PayRunStatus.Prepare;
+            approve => PayRunRepository.save capability ApprovePayRun transition PayRunStatus.Approve;
+            review => PayRunRepository.findById capability ApprovePayRun;
+        }
+    }
+}

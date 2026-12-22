@@ -23,6 +23,7 @@ pub mod quality_gates;
 pub mod report;
 pub mod rosetta_expr;
 pub mod rust_usage;
+pub mod separation_of_duties;
 pub mod server_api;
 pub mod template_engine;
 pub mod traits;

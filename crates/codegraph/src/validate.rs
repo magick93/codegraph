@@ -121,6 +121,7 @@ impl ValidationPass {
             r25,
             r26,
             r27,
+            r28,
         ) = tokio::join!(
             Self::check_codelists(db),
             Self::check_ref_targets(db, config),
@@ -162,6 +163,7 @@ impl ValidationPass {
             Self::check_sole_identity_fk_collisions(db),
             Self::check_api_key_authz(db, config, options.api_key_authz),
             Self::check_optimistic_lock(db, config),
+            Self::check_separation_of_duties(db, config, workers_topology),
         );
         let mut issues = Vec::new();
         issues.extend(r1);
@@ -191,6 +193,7 @@ impl ValidationPass {
         issues.extend(r25);
         issues.extend(r26);
         issues.extend(r27);
+        issues.extend(r28);
         issues.extend(Self::check_search_filters(db).await);
         issues.extend(Self::check_mox_ops(db, config).await);
         issues.extend(Self::check_case_executors(db, config, &options).await);
@@ -849,6 +852,27 @@ impl ValidationPass {
                 severity: Severity::Error,
                 entity: "(service op guard)".to_string(),
                 check: "service_op_guard",
+                message,
+            })
+            .collect()
+    }
+
+    /// `[rbac.separation_of_duties]` (issue #968): a rule whose two sides
+    /// never meet on one record would silently guard nothing, so it fails
+    /// before any tree is written.
+    async fn check_separation_of_duties(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        workers_topology: bool,
+    ) -> Vec<ValidationIssue> {
+        codegraph_generate::ddd::service_ops::separation_refusals(db, config, workers_topology)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|message| ValidationIssue {
+                severity: Severity::Error,
+                entity: "(separation of duties)".to_string(),
+                check: "separation_of_duties",
                 message,
             })
             .collect()

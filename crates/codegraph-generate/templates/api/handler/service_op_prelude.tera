@@ -27,4 +27,4 @@
 {% endif %}
         return Err(AppError::forbidden(reason).with_correlation_id(correlation_id));
     }
-{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}
+{% endif %}{% if op.self_guard_block | default(value="") | length > 0 %}{{ op.self_guard_block }}{% endif %}{% if op.separation %}{{ op.separation.prelude }}{% endif %}

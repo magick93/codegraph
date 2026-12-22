@@ -65,6 +65,9 @@ fn create_body(op: &ServiceOpRoute, plan: &BoundaryPayloadPlan) -> String {
     // newline, so they glue onto the reload's `?;` and onto each other.
     block.push_str(&op.create_guard_block);
     block.push_str(&op.create_invariant_block);
+    if let Some(gate) = &op.separation {
+        block.push_str(&gate.after_create);
+    }
     block.push('\n');
     block
 }

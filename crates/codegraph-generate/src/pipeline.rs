@@ -135,6 +135,13 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
     let default_project = ProjectConfig::default();
     let project = opts.project_config.unwrap_or(&default_project);
 
+    // Issue #968: a separation-of-duties rule the run cannot carry is a
+    // config error before any tree is written.
+    let separation = crate::separation_of_duties::project_refusals(opts.config, project);
+    if !separation.is_empty() {
+        return Err(Error::Config(separation.join("\n")));
+    }
+
     let ctx = build_generator_context(opts, project).await?;
     let manifest_root_paths = build_manifest_roots(&ctx);
     let manifest_roots: Vec<&Path> = manifest_root_paths.iter().map(|p| p.as_path()).collect();

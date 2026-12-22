@@ -465,6 +465,8 @@ async fn finish_route(route: &mut ServiceOpRoute, facts: FinishRoute<'_>) -> Res
             )
         });
     }
+    // Issue #968: the separation-of-duties gate over the bound record.
+    super::separation::attach_to_record(route, &facts.self_guard)?;
     // Issue #1113: the configured caller guard, rendered over the loaded
     // record.
     if let Some(plan) = super::self_guard::plan_self_guard(facts.self_guard).await? {
@@ -875,6 +877,7 @@ pub(super) async fn routes_for_entity_inner(
                     authorize_async: !injected.is_empty(),
                     authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
                     self_guard_block: String::new(),
+                    separation: None,
                     client_guard: None,
                     client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
@@ -1940,12 +1943,7 @@ async fn child_op_routes(
                     None
                 };
                 let snake = to_snake_case(&op.name);
-                let throws: Vec<String> = op
-                    .throws
-                    .iter()
-                    .filter_map(|json| json.get("name").and_then(serde_json::Value::as_str))
-                    .map(str::to_string)
-                    .collect();
+                let throws = declared_throws(op);
                 let covered = covered_statuses(&execution);
                 let raise_responses =
                     throws_responses(raises, &op.name, &design.class, &throws, &covered)?;
@@ -1965,6 +1963,7 @@ async fn child_op_routes(
                     authorize_async: false,
                     authorize_unit: false,
                     self_guard_block: String::new(),
+                    separation: None,
                     client_guard: None,
                     client_caller_guard: None,
                     api_key: super::policy::api_key_gate(surface, &op.capabilities),
@@ -1987,6 +1986,7 @@ async fn child_op_routes(
                     in_block: String::new(),
                     job_fns: String::new(),
                 };
+                super::separation::attach_to_root(&mut route, &ctx, parent_title).await?;
                 // Issue #778: the pre-rendered execution body (a child op
                 // whose lowering is a seam/read/delete renders here too).
                 route.execution_block = render_execution_block(&route);

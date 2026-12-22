@@ -33,10 +33,12 @@ HTTP 201
 {{ capture_name }}: jsonpath "$.data.id"
 [Asserts]
 {{ create_asserts }}
-{% for op in ops %}
+{% for op in ops %}{% if op.raw | default(value="") %}
+{{ op.raw }}
+{% else %}
 # service op `{{ op.op_name }}` (service `{{ op.service }}`){% if op.seam %} — 501 seam: {{ op.seam_reason }}{% elif op.wrong_state %} — wrong-state guard (409): {{ op.seam_reason }}{% elif op.note %} — {{ op.note }}{% endif %}
-{% if op.method == "GET" %}GET {{ item_url_base }}{{ op.url }}{% elif op.method == "QUERY" %}QUERY {{ item_url_base }}{% if op.url %}{{ op.url }}{% else %}/actions/{{ op.snake }}{% endif %}{% elif op.collection %}POST {{ item_url_base }}/actions/{{ op.snake }}{% elif op.full_url %}POST {{ op.full_url }}{% elif op.url %}POST {{ item_url_base }}{{ op.url }}{% else %}POST {{ item_url_base }}/{{ capture_ref }}/actions/{{ op.snake }}{% endif %}
-{{ auth_header }}{% if op.body %}
+{% if op.method == "GET" %}GET {{ item_url_base }}{{ op.url }}{% elif op.method == "QUERY" %}QUERY {{ item_url_base }}{% if op.url %}{{ op.url }}{% else %}/actions/{{ op.snake }}{% endif %}{% elif op.collection %}POST {{ item_url_base }}/actions/{{ op.snake }}{% elif op.full_url %}POST {{ op.full_url }}{% elif op.url %}POST {{ item_url_base }}{{ op.url }}{% else %}POST {{ item_url_base }}/{{ op.record | default(value=capture_ref) }}/actions/{{ op.snake }}{% endif %}
+{{ op.auth_header | default(value=auth_header) }}{% if op.body %}
 {{ op.body }}{% endif %}
 
 HTTP {{ op.expect }}
@@ -44,4 +46,4 @@ HTTP {{ op.expect }}
 {{ op.capture }}: jsonpath "$.data.id"
 {% endif %}{% if op.asserts | length > 0 %}[Asserts]
 {% for a in op.asserts %}{{ a }}
-{% endfor %}{% endif %}{% endfor %}
+{% endfor %}{% endif %}{% endif %}{% endfor %}

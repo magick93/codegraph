@@ -848,7 +848,7 @@ pub async fn api_key_authz_warnings(
                                 .is_some_and(|whens| !whens.iter().any(Option::is_none))
                         })
                     });
-                    if sod || when_gated {
+                    if sod || when_gated || route.separation.is_some() {
                         skipped.push(format!("{}::{}", route.service, route.op_name));
                     }
                 }
@@ -871,7 +871,7 @@ pub async fn api_key_authz_warnings(
     if !skipped.is_empty() {
         warnings.push(format!(
             "api_key_mode = \"bypass\": API-key sessions skip the grant `when` / \
-             `never_both` gates of {} service op(s) ({}) — the documented v1 \
+             `never_both` / separation-of-duties gates of {} service op(s) ({}) — the documented v1 \
              semantics; set api_key_mode = \"agent\" in profiles.toml [features] to \
              enforce them on keys (issue #635)",
             skipped.len(),

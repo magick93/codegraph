@@ -1,0 +1,22 @@
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[rbac]
+roles_hierarchy = ["owner", "manager", "member", "employee"]
+
+[rbac.role_actors]
+owner = ["PayrollAdmin"]
+member = ["PayrollAdmin"]
+
+[rbac.separation_of_duties]
+pay_run_approval = { pair = ["PreparePayRun", "ApprovePayRun"], default = "enforced", tenant_configurable = true }
+
+[domains.payroll]
+label = "Payroll"
+schema_dir = "model-schemas"
+postgres_schema = "payroll"
+
+[domains.payroll.entity_config.PayRunLineType]
+role = "child"
+parent = "PayRunType"
+parent_ref = "pay_run_id"

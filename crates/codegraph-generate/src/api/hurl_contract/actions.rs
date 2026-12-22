@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::{DECLARED_NOT_FOUND_NOTE, MANUAL_NOTE, derive_fold};
 /// One service-op action leg in the actions contract (issue #590).
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, Clone)]
 pub(super) struct OpLeg {
     pub(super) op_name: String,
     pub(super) service: String,
@@ -46,6 +46,72 @@ pub(super) struct OpLeg {
     asserts: Vec<String>,
     /// A human note rendered after the leg's header (`— <note>`).
     note: String,
+    /// Non-empty ⇒ this leg's own `Authorization` header instead of the
+    /// contract's (another caller, issue #968).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    auth_header: String,
+    /// Non-empty ⇒ the id segment of an item action, instead of the
+    /// contract's captured record.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    record: String,
+    /// Non-empty ⇒ the whole entry, verbatim; every other field is ignored.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    raw: String,
+}
+
+impl OpLeg {
+    /// A hand-written entry between the action legs.
+    pub(super) fn raw(entry: String) -> Self {
+        Self {
+            raw: entry,
+            ..Default::default()
+        }
+    }
+
+    /// Whether the request passes the route's record load and policy gate, so
+    /// the separation-of-duties gate decides it (issue #968). A wrong-state
+    /// 409 is answered after that gate.
+    pub(super) fn reaches_the_gate(&self) -> bool {
+        matches!(self.expect, 200 | 201 | 409)
+            && self.method.is_empty()
+            && self.url.is_empty()
+            && self.full_url.is_empty()
+            && self.raw.is_empty()
+    }
+
+    /// An item action on the record the contract itself created.
+    pub(super) fn on_own_record(&self) -> bool {
+        !self.collection && self.capture.is_empty()
+    }
+
+    /// The same request, refused 403 by the gate.
+    pub(super) fn refused(&self, note: &str) -> Self {
+        Self {
+            expect: 403,
+            wrong_state: false,
+            seam_reason: String::new(),
+            capture: String::new(),
+            asserts: vec![
+                "jsonpath \"$.error.message\" contains \"separation of duties\"".to_string(),
+            ],
+            note: note.to_string(),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn sent_with(mut self, auth_header: String) -> Self {
+        self.auth_header = auth_header;
+        self
+    }
+
+    /// The same step on another record.
+    pub(super) fn on_record(mut self, record: &str, own: &str) -> Self {
+        for assert in &mut self.asserts {
+            *assert = assert.replace(own, record);
+        }
+        self.record = record.to_string();
+        self
+    }
 }
 
 /// The action-body JSON one leg sends: one minimal value per declared

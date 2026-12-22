@@ -791,6 +791,12 @@ impl GlobalGenerator for ScaffoldGenerator {
                 project,
             )?,
         });
+        // Issue #968: the duties ledger and its functions.
+        files.extend(crate::separation_of_duties::migration(
+            tera,
+            config,
+            &self.output_dir,
+        )?);
         // Issue #993: the identity + API-key admin routes, and their SQL
         // (list / revoke / mint with the scope-subset check) as their own
         // migration — 0002 is an applied file.
@@ -799,7 +805,10 @@ impl GlobalGenerator for ScaffoldGenerator {
             let routes = render_template_with_project(
                 tera,
                 "api/auth_routes.tera",
-                &serde_json::json!({ "admin_roles": admin_roles }),
+                &serde_json::json!({
+                    "admin_roles": admin_roles,
+                    "separation_rules": crate::separation_of_duties::rules(config.rbac.as_ref()),
+                }),
                 project,
             )?;
             files.push(GeneratedFile {

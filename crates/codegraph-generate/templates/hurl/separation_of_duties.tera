@@ -1,0 +1,81 @@
+# hurl_contract: separation of duties (issue #968). The organization's rules
+# are listed, a tenant-configurable one is switched off and back, and the
+# refusals answer 401 / 403 / 404. Who may act on which record is pinned by
+# the entities' `_actions.hurl` contracts. Generated once per run.
+{% set auth %}Authorization: Bearer {% raw %}{{api_key}}{% endraw %}{% endset %}{% set url %}{% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/separation-of-duties{% endset %}
+GET {{ url }}
+
+HTTP 401
+
+GET {{ url }}
+{{ auth }}
+
+HTTP 200
+[Asserts]
+{% for rule in rules %}jsonpath "$.data[?(@.rule == '{{ rule.name }}')].default_enforced" == {{ rule.default_enforced }}
+jsonpath "$.data[?(@.rule == '{{ rule.name }}')].tenant_configurable" == {{ rule.tenant_configurable }}
+{% endfor %}
+PUT {{ url }}/no_such_rule
+{{ auth }}
+{"enforced": false}
+
+HTTP 404
+
+# A key without the scope may neither read nor switch a rule.
+POST {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys
+{{ auth }}
+{"name": "hurl-separation-narrow", "scopes": ["platform.api_keys.read"]}
+
+HTTP 201
+[Captures]
+narrow_key: jsonpath "$.data.key"
+narrow_key_id: jsonpath "$.data.id"
+
+GET {{ url }}
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+
+HTTP 403
+
+PUT {{ url }}/{{ rules[0].name }}
+Authorization: Bearer {% raw %}{{narrow_key}}{% endraw %}
+{"enforced": false}
+
+HTTP 403
+
+DELETE {% raw %}{{base_url}}{% endraw %}/api/{{ api_version }}/api-keys/{% raw %}{{narrow_key_id}}{% endraw %}
+{{ auth }}
+
+HTTP 204
+{% for rule in rules %}{% if rule.tenant_configurable %}
+# `{{ rule.name }}`: the organization may switch it.
+PUT {{ url }}/{{ rule.name }}
+{{ auth }}
+{"enforced": {{ not rule.default_enforced }}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.enforced" == {{ not rule.default_enforced }}
+jsonpath "$.data.updated_by" exists
+
+GET {{ url }}
+{{ auth }}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data[?(@.rule == '{{ rule.name }}')].enforced" == {{ not rule.default_enforced }}
+
+PUT {{ url }}/{{ rule.name }}
+{{ auth }}
+{"enforced": {{ rule.default_enforced }}}
+
+HTTP 200
+[Asserts]
+jsonpath "$.data.enforced" == {{ rule.default_enforced }}
+{% else %}
+# `{{ rule.name }}`: the application fixes it.
+PUT {{ url }}/{{ rule.name }}
+{{ auth }}
+{"enforced": {{ not rule.default_enforced }}}
+
+HTTP 403
+{% endif %}{% endfor %}

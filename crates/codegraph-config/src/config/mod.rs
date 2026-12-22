@@ -25,8 +25,8 @@ pub use charts::{
 pub use domain::{DomainDependency, DomainEntry};
 pub use entity::{
     ApprovalChainDef, ApprovalStepDef, DataGuard, DtoConfig, EntityConfig, ErrorDefConfig,
-    PermissionConfig, RbacConfig, SearchConfig, TimerDef, TreeIncludeConfig, WorkflowConfig,
-    default_min_roles, default_roles_hierarchy,
+    PermissionConfig, RbacConfig, SearchConfig, SeparationDefault, SeparationRule, TimerDef,
+    TreeIncludeConfig, WorkflowConfig, default_min_roles, default_roles_hierarchy,
 };
 pub use functions::{FunctionBinding, FunctionBindings, FunctionExposure, FunctionImplementation};
 pub use media::{
@@ -377,6 +377,10 @@ fn validate_rbac_config(config: &DomainConfig) -> Result<(), DomainConfigError> 
         }
     }
 
+    if let Some(rbac) = &config.rbac {
+        validate_separation_rules(rbac)?;
+    }
+
     for (domain, entry) in &config.domains {
         for (entity, ec) in &entry.entity_config {
             let Some(min_roles) = &ec.permissions.min_roles else {
@@ -396,6 +400,52 @@ fn validate_rbac_config(config: &DomainConfig) -> Result<(), DomainConfigError> 
                     )));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Validate `[rbac.separation_of_duties]` (issue #968). The rule name is a
+/// URL segment and a stored key; a pair is two different capabilities, named
+/// by one rule only; a rule that is off and that nobody can switch on would
+/// guard nothing.
+fn validate_separation_rules(rbac: &RbacConfig) -> Result<(), DomainConfigError> {
+    let mut pairs = std::collections::BTreeMap::new();
+    for (name, rule) in &rbac.separation_of_duties {
+        let fail = |reason: String| {
+            Err(DomainConfigError::Invalid(format!(
+                "[rbac.separation_of_duties] {name}: {reason}"
+            )))
+        };
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            return fail("a rule name uses only a-z, 0-9, `_` and `-`".to_string());
+        }
+        let [a, b] = &rule.pair;
+        for capability in [a, b] {
+            if capability.is_empty()
+                || !capability
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return fail(format!("{capability:?} is not a capability name"));
+            }
+        }
+        if a == b {
+            return fail(format!("the pair names {a:?} twice"));
+        }
+        if rule.default == SeparationDefault::Off && !rule.tenant_configurable {
+            return fail(
+                "default = \"off\" without tenant_configurable = true would never apply"
+                    .to_string(),
+            );
+        }
+        let key = if a < b { (a, b) } else { (b, a) };
+        if let Some(other) = pairs.insert(key, name) {
+            return fail(format!("rule {other:?} already names this pair"));
         }
     }
     Ok(())

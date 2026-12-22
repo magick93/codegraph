@@ -169,6 +169,7 @@ mod tests {
                 "owner", "manager", "member", "employee", "hr_admin",
             ])),
             role_actors: Some(role_actors),
+            separation_of_duties: BTreeMap::new(),
         }
     }
 
@@ -250,6 +251,7 @@ mod tests {
                 "owner", "manager", "member", "advisor", "employee",
             ])),
             role_actors: None,
+            separation_of_duties: BTreeMap::new(),
         };
         assert!(
             unreachable_actors(Some(&mapped), &actors).is_empty(),

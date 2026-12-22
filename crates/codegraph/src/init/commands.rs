@@ -2360,7 +2360,12 @@ pub fn cmd_doctor(args: &DoctorArgs) -> Result<DoctorSummary> {
     // the reachability passthrough. Findings are advisory warnings by
     // default and hard failures under --fail-on-findings.
     {
-        let (hard, soft) = crate::doctor_graph::check_graph_plane(args, &mox_sources, &cross);
+        let (hard, soft) = crate::doctor_graph::check_graph_plane(
+            args,
+            &mox_sources,
+            &cross,
+            config_ref.and_then(|config| config.rbac.as_ref()),
+        );
         hard_failures += hard;
         soft_warnings += soft;
     }

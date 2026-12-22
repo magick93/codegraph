@@ -765,6 +765,8 @@ fn gateway_platform_files(
         // use `AppError`.
         "is_gateway": true,
         "gateway_auth_routes": ctx.gateway_auth_routes,
+        "separation_of_duties":
+            !crate::separation_of_duties::rules(config.rbac.as_ref()).is_empty(),
     });
     let mut gateway_project = project.clone();
     gateway_project.identity.hooks_api_crate = String::new();
@@ -820,7 +822,11 @@ fn gateway_platform_files(
         let routes = render_template_with_project(
             tera,
             "scaffold/gateway_auth_routes.tera",
-            &serde_json::json!({ "admin_roles": admin_roles }),
+            &serde_json::json!({
+                "admin_roles": admin_roles,
+                "separation_rules": crate::separation_of_duties::rules(config.rbac.as_ref()),
+                "gateway": true,
+            }),
             &gateway_project,
         )?;
         files.push(GeneratedFile {
@@ -1047,6 +1053,12 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         if !operation_jobs.is_empty() {
             files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
         }
+        // Issue #968: the duties ledger and its functions.
+        files.extend(crate::separation_of_duties::migration(
+            tera,
+            config,
+            &self.output_dir,
+        )?);
 
         // ── Workspace manifest ───────────────────────────────────────────
         let workspace_cargo = render_template_with_project(

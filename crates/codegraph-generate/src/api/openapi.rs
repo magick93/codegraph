@@ -31,6 +31,8 @@ pub struct OpenApiContext {
     pub cases: Vec<OpenApiCase>,
     /// The identity + API-key admin routes are mounted (issue #993).
     pub auth_routes: bool,
+    /// The separation-of-duties routes (issue #968) are served with them.
+    pub separation_of_duties: bool,
 }
 
 /// One embedded case documented by the case API (issue #874).
@@ -525,6 +527,8 @@ impl GlobalGenerator for OpenApiGenerator {
             dto_boundaries: dto_boundaries.clone(),
             cases: cases.clone(),
             auth_routes: project.auth_api_routes_enabled(),
+            separation_of_duties: project.auth_api_routes_enabled()
+                && !crate::separation_of_duties::rules(config.rbac.as_ref()).is_empty(),
         };
         let all_content =
             render_template_with_project(tera, "api/openapi_all.tera", &all_ctx, project)?;

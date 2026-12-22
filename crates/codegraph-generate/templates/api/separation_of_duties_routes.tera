@@ -1,0 +1,223 @@
+
+// ── Separation of duties (issue #968) ────────────────────────────────────
+//
+// - `GET /separation-of-duties`        — the rules, as they bind the organization.
+// - `PUT /separation-of-duties/{rule}` — switch a tenant-configurable rule.
+//
+// Both admit the roles in `ADMIN_ROLES`, or an API key holding `*`,
+// `platform.separation_of_duties.*` or `….read` / `….update`. Every change is
+// logged in `platform.separation_of_duties_setting_change`.
+
+/// One rule of `[rbac.separation_of_duties]`, fixed at generation time.
+struct DutyRule {
+    name: &'static str,
+    pair: [&'static str; 2],
+    default_enforced: bool,
+    tenant_configurable: bool,
+}
+
+const DUTY_RULES: &[DutyRule] = &[
+{% for rule in separation_rules %}    DutyRule {
+        name: "{{ rule.name }}",
+        pair: ["{{ rule.pair[0] }}", "{{ rule.pair[1] }}"],
+        default_enforced: {{ rule.default_enforced }},
+        tenant_configurable: {{ rule.tenant_configurable }},
+    },
+{% endfor %}];
+
+/// A rule as it binds the caller's organization.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SeparationRuleView {
+    pub rule: String,
+    /// The two capabilities one person may not both exercise on a record.
+    pub capabilities: Vec<String>,
+    /// Whether the rule binds the organization now.
+    pub enforced: bool,
+    pub default_enforced: bool,
+    /// Whether the organization may switch the rule.
+    pub tenant_configurable: bool,
+    /// When the organization last switched it, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Who switched it: `user:<id>` or `api_key:<id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SeparationRuleListResponse {
+    pub data: Vec<SeparationRuleView>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SeparationRuleResponse {
+    pub data: SeparationRuleView,
+}
+
+/// The body of `PUT /separation-of-duties/{rule}`.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSeparationRuleRequest {
+    pub enforced: bool,
+}
+
+/// The rule under the organization's stored settings (a JSON object keyed by
+/// rule name). A rule the application fixes ignores a stored setting.
+fn duty_rule_view(rule: &DutyRule, settings: &serde_json::Value) -> SeparationRuleView {
+    let stored = if rule.tenant_configurable {
+        settings.get(rule.name)
+    } else {
+        None
+    };
+    let text = |key: &str| {
+        stored
+            .and_then(|s| s.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    SeparationRuleView {
+        rule: rule.name.to_string(),
+        capabilities: rule.pair.iter().map(|c| c.to_string()).collect(),
+        enforced: stored
+            .and_then(|s| s.get("enforced"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(rule.default_enforced),
+        default_enforced: rule.default_enforced,
+        tenant_configurable: rule.tenant_configurable,
+        updated_at: text("updated_at"),
+        updated_by: text("updated_by"),
+    }
+}
+
+/// The separation-of-duties rules, as they bind the organization.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/separation-of-duties",
+    tag = "auth",
+    responses(
+        (status = 200, description = "The rules", body = SeparationRuleListResponse),
+        (status = 401, description = "Not authenticated", body = crate::error::ErrorResponse),
+        (status = 403, description = "The session may not read the rules", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn list_separation_rules(
+    State(state): State<AppState>,
+    Extension(info): Extension<AuthInfo>,
+) -> Result<Json<SeparationRuleListResponse>, AppError> {
+    authorize_duty_rules(&info, "read")?;
+{% if gateway %}    let mut client = db_client(&state).await?;
+    let tx = scoped(&mut client, &info).await?;
+    let settings = query_json(
+        &tx,
+        "SELECT platform.separation_of_duties_settings() AS row",
+        &[],
+    )
+    .await?
+{% else %}    let tx = scoped(&state, &info).await?;
+    let settings = query_json(
+        &tx,
+        "SELECT platform.separation_of_duties_settings() AS row",
+        Vec::new(),
+    )
+    .await?
+{% endif %}    .unwrap_or_default();
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(SeparationRuleListResponse {
+        data: DUTY_RULES
+            .iter()
+            .map(|rule| duty_rule_view(rule, &settings))
+            .collect(),
+    }))
+}
+
+/// Switch a rule for the organization. The change is logged.
+#[utoipa::path(
+    put,
+    path = "/api/{{ project.api_version }}/separation-of-duties/{rule}",
+    tag = "auth",
+    params(("rule" = String, Path, description = "The rule name")),
+    request_body = SetSeparationRuleRequest,
+    responses(
+        (status = 200, description = "The rule as it binds the organization now", body = SeparationRuleResponse),
+        (status = 401, description = "Not authenticated", body = crate::error::ErrorResponse),
+        (status = 403, description = "The session may not change the rule, or the application fixes it", body = crate::error::ErrorResponse),
+        (status = 404, description = "No such rule", body = crate::error::ErrorResponse),
+    ),
+    security(("ApiKeyAuth" = []))
+)]
+pub async fn set_separation_rule(
+    State(state): State<AppState>,
+    Extension(info): Extension<AuthInfo>,
+    Path(name): Path<String>,
+    Json(body): Json<SetSeparationRuleRequest>,
+) -> Result<Json<SeparationRuleResponse>, AppError> {
+    authorize_duty_rules(&info, "update")?;
+    let rule = DUTY_RULES
+        .iter()
+        .find(|rule| rule.name == name)
+        .ok_or_else(|| AppError::not_found(format!("No separation-of-duties rule `{name}`")))?;
+    if !rule.tenant_configurable {
+        return Err(AppError::forbidden(format!(
+            "the separation-of-duties rule `{name}` is fixed by the application"
+        )));
+    }
+{% if gateway %}    let mut client = db_client(&state).await?;
+    let tx = scoped(&mut client, &info).await?;
+    let settings = query_json(
+        &tx,
+        "SELECT platform.set_separation_of_duties($1, $2, $3) AS row",
+        &[
+            (&name, Type::TEXT),
+            (&body.enforced, Type::BOOL),
+            (&rule.default_enforced, Type::BOOL),
+        ],
+    )
+    .await?
+{% else %}    let tx = scoped(&state, &info).await?;
+    let settings = query_json(
+        &tx,
+        "SELECT platform.set_separation_of_duties($1, $2, $3) AS row",
+        vec![
+            name.into(),
+            body.enforced.into(),
+            rule.default_enforced.into(),
+        ],
+    )
+    .await?
+{% endif %}    .unwrap_or_default();
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(SeparationRuleResponse {
+        data: duty_rule_view(rule, &settings),
+    }))
+}
+
+/// Whether the session may perform `action` (`read`, `update`) on the rules.
+fn authorize_duty_rules(info: &AuthInfo, action: &str) -> Result<(), AppError> {
+    match info.auth_mode {
+        AuthMode::ApiKey { .. } => {
+            let specific = format!("platform.separation_of_duties.{action}");
+            let held = info.scopes.iter().any(|scope| {
+                scope == "*" || scope == "platform.separation_of_duties.*" || *scope == specific
+            });
+            if held {
+                Ok(())
+            } else {
+                Err(AppError::forbidden(format!(
+                    "the API key lacks the scope `{specific}` (or `platform.separation_of_duties.*`)"
+                )))
+            }
+        }
+        AuthMode::Jwt { .. } => {
+            if ADMIN_ROLES.contains(&info.role.as_str()) {
+                Ok(())
+            } else {
+                Err(AppError::forbidden(format!(
+                    "the role `{}` may not administer separation of duties (requires one of: {})",
+                    info.role,
+                    ADMIN_ROLES.join(", ")
+                )))
+            }
+        }
+    }
+}

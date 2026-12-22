@@ -188,6 +188,7 @@ fn policy_fixture() -> PolicySurface {
     roles.insert("member".to_string(), BTreeMap::new());
     PolicySurface {
         roles,
+        per_record_pairs: Vec::new(),
         never_both: vec![vec![
             "PreparePayRun".to_string(),
             "ApprovePayRun".to_string(),
