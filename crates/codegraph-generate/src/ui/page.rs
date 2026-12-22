@@ -410,17 +410,7 @@ impl EntityGenerator for UiPageGenerator {
             .and_then(|wf| wf.approval_status_field.as_ref())
             .is_some();
 
-        let has_fts = entity_cfg
-            .map(|ec| {
-                !ec.search.fts_weights.is_empty()
-                    || ec
-                        .search
-                        .fts_columns
-                        .as_ref()
-                        .map(|c| !c.is_empty())
-                        .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
 
         let fields =
             collect_ui_fields(db, schema_title, &immutable_fields, Some(&domain), config).await?;

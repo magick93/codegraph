@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -6,7 +7,6 @@ use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use crate::GenerationEntry;
-use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
@@ -102,8 +102,8 @@ pub struct ScaffoldEntity {
     /// this entity — hook-only entities get no command handler usage, so the
     /// AppState field would otherwise be dead code.
     pub has_commands: bool,
-    /// True when the entity's operations exclude update AND delete (append-only
-    /// event streams): app_user must not be granted UPDATE/DELETE on the table.
+    /// The entity's lifecycle is append-only (event streams): app_user must not
+    /// be granted UPDATE/DELETE on the table.
     pub append_only: bool,
     /// Whether the generated query handler takes a hooks argument — exactly
     /// when it emits `find_by_id` (`ddd::loaders::QueryLoaders`, issue #869).
@@ -309,14 +309,9 @@ pub async fn build_scaffold_domains(
         // PascalCase so generated Rust identifiers compile. Prefer the graph's
         // canonical rust_type_name so emitted identifiers match hr-domain-types
         // exactly (acronym titles like "...LER-RSType" -> "...LERRS...").
-        let type_name = db
-            .get_schema_in_domain(&entry.schema_title, &entry.domain)
-            .await
-            .ok()
-            .flatten()
-            .map(|s| s.rust_type_name())
-            .unwrap_or_else(|| codegraph_naming::to_pascal_case(&stripped));
-        let entity_name = codegraph_naming::to_pascal_case(&stripped);
+        let entity =
+            ResolvedEntity::resolve(db, config, &entry.domain, &entry.schema_title).await?;
+        let type_name = entity.schema.rust_type_name();
         let module_name = codegraph_naming::to_snake_case(&stripped);
         // Dedup by (domain, module_name) to prevent cross-domain name collisions
         if !seen_scaffold_entities.insert((entry.domain.clone(), module_name.clone())) {
@@ -328,21 +323,11 @@ pub async fn build_scaffold_domains(
                 .or_default()
                 .push(lexicon.nsid.clone());
         }
-        let operations = resolve_entity_operations(db, config, &entry.domain, &entity_name).await;
-        let has_commands = operations
-            .iter()
-            .any(|op| op == "create" || op == "update" || op == "delete");
-        let has_create = operations.iter().any(|op| op == "create");
-        let has_read = operations.iter().any(|op| op == "read");
-        let has_update = operations.iter().any(|op| op == "update");
-        let has_delete = operations.iter().any(|op| op == "delete");
-        let table_name = db
-            .get_schema_in_domain(&stripped, &entry.domain)
-            .await
-            .ok()
-            .flatten()
-            .map(|s| s.pg_table_name())
-            .unwrap_or_else(|| module_name.clone());
+        let has_create = entity.has("create");
+        let has_read = entity.has("read");
+        let has_update = entity.has("update");
+        let has_delete = entity.has("delete");
+        let has_commands = has_create || has_update || has_delete;
         // The query handler's `new()` takes the hooks argument exactly when
         // it emits `find_by_id` (issue #869): the SAME derivation and the
         // SAME graph-resolved parent reference the query generator reads, so
@@ -350,10 +335,7 @@ pub async fn build_scaffold_domains(
         let has_parent_ref = crate::resolve_parent_fk_column_same_domain(
             &entry.schema_title,
             &parent_candidates,
-            config
-                .domains
-                .get(&entry.domain)
-                .and_then(|d| d.get_entity_config(&entry.schema_title)),
+            entity.config,
             &entry.domain,
             config,
             db,
@@ -375,9 +357,9 @@ pub async fn build_scaffold_domains(
                 module_name: module_name.clone(),
                 name: type_name,
                 domain: entry.domain.clone(),
-                table_name,
+                table_name: entity.schema.pg_table_name(),
                 has_commands,
-                append_only: !has_update && !has_delete,
+                append_only: entity.lifecycle.append_only,
                 has_query_hooks,
             });
     }

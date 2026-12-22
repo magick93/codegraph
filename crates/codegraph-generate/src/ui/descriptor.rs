@@ -165,18 +165,7 @@ impl EntityGenerator for UiDescriptorGenerator {
         // Operations
         let operations = entity.operations.clone();
 
-        // FTS detection
-        let has_fts = entity_cfg
-            .map(|ec| {
-                !ec.search.fts_weights.is_empty()
-                    || ec
-                        .search
-                        .fts_columns
-                        .as_ref()
-                        .map(|c| !c.is_empty())
-                        .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
 
         // DTO config
         let dto_config = entity_cfg.map(|ec| &ec.dto);

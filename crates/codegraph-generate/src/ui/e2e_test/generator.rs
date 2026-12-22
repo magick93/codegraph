@@ -628,40 +628,30 @@ async fn resolve_fields_and_convention_refs(
     })
 }
 
-/// FTS availability + the highest-weighted search field (extracted
-/// verbatim from `generate`, issue #751).
-fn resolve_fts_config(entity_cfg: Option<&codegraph_config::EntityConfig>) -> (bool, String) {
-    // Determine FTS availability and search field
-    let has_fts = entity_cfg
-        .map(|ec| {
-            !ec.search.fts_weights.is_empty()
-                || ec
-                    .search
-                    .fts_columns
-                    .as_ref()
-                    .map(|c| !c.is_empty())
-                    .unwrap_or(false)
+/// Whether the entity serves full-text search, and the field its search test
+/// types into: the highest configured weight, else the first `text` field of
+/// its `.ddd` search. Empty when neither names one.
+fn resolve_fts_config(entity: &ResolvedEntity<'_>) -> (bool, String) {
+    if !entity.has_fts() {
+        return (false, String::new());
+    }
+    if let Some(search) = entity.designs.search_for(&entity.schema.title) {
+        let field = search
+            .text
+            .first()
+            .map(|field| codegraph_naming::to_snake_case(&field.property))
+            .unwrap_or_default();
+        return (true, field);
+    }
+    let field = entity.config.and_then(|config| {
+        ["A", "B", "C", "D"].iter().find_map(|weight| {
+            let mut weights = config.search.fts_weights.iter();
+            weights
+                .find(|(_, w)| w.as_str() == *weight)
+                .map(|(field, _)| field.clone())
         })
-        .unwrap_or(false);
-
-    let fts_search_field = if has_fts {
-        // Pick the field with the highest FTS weight (A > B > C > D)
-        let weights = &entity_cfg.unwrap().search.fts_weights;
-        let weight_order = ["A", "B", "C", "D"];
-        weight_order
-            .iter()
-            .find_map(|w| {
-                weights
-                    .iter()
-                    .find(|(_, v)| v.as_str() == *w)
-                    .map(|(k, _)| k.clone())
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    (has_fts, fts_search_field)
+    });
+    (true, field.unwrap_or_default())
 }
 
 /// Inputs shared by the `.ux.test.ts` spec and the POM's ux mirror
@@ -826,7 +816,7 @@ impl EntityGenerator for UiE2eTestGenerator {
 
         let first_list_column = fields.first().map(|f| f.name.clone());
 
-        let (has_fts, fts_search_field) = resolve_fts_config(entity_cfg);
+        let (has_fts, fts_search_field) = resolve_fts_config(&entity);
 
         let has_create = operations.contains(&"create".to_string());
         let has_read = operations.contains(&"read".to_string());

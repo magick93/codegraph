@@ -345,6 +345,17 @@ async fn design_search_mounts_the_dedicated_search_route() {
         contract.contains("/search\""),
         "the API contract lists the mounted search route: {contract}"
     );
+
+    // The list page of the UI offers the search the backend serves.
+    let page = files
+        .iter()
+        .find(|(path, _)| path.ends_with("library/movie/+page.svelte"))
+        .map(|(_, page)| page.as_str())
+        .expect("the movie list page");
+    assert!(
+        page.contains("function handleSearch("),
+        "the list page has a search box: {page}"
+    );
 }
 
 /// A `.mox` class title is usually bare (`Vendor`), a JSON Schema title

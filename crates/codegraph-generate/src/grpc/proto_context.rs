@@ -94,14 +94,8 @@ impl ProtoContext {
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
 
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts = search
-            .and_then(|s| s.fts_columns.as_ref())
-            .map(|cols| !cols.is_empty())
-            .unwrap_or(false);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
 
         let hierarchy_field = entity_cfg.and_then(|ec| ec.hierarchy_field.clone());
         // Entity message fields + collected imports/enums live in their own
