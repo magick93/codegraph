@@ -292,17 +292,16 @@ parent = "CoverageType"
             .with_schema(schema("CoverageDto", "benefits", true))
             .build();
         let mut config = config();
-        assert!(
-            resolve_entity_api(&engine, &config, "Coverage", "v1")
-                .await
-                .is_none()
-        );
+        // An unresolved entity gets the domain-less legacy guess.
+        let api = resolve_entity_api(&engine, &config, "Coverage", "v1")
+            .await
+            .expect("api");
+        assert_eq!(api.base_path, "/api/v1/coverage");
         config.defaults.type_suffix = "Dto".to_string();
-        assert!(
-            resolve_entity_api(&engine, &config, "Coverage", "v1")
-                .await
-                .is_some()
-        );
+        let api = resolve_entity_api(&engine, &config, "Coverage", "v1")
+            .await
+            .expect("api");
+        assert!(api.base_path.starts_with("/api/v1/benefits/"), "{api:?}");
     }
 
     #[tokio::test]

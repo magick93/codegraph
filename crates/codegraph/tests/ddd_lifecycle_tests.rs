@@ -181,12 +181,14 @@ async fn the_cornucopia_queries_filter_and_mark_by_the_marker() {
         "{invoice}"
     );
     // No synthetic marker on the invoice's own queries; the reverse-FK
-    // `reminder` include filters the REMINDER's `deleted_at` (issue #784),
+    // `reminder` include filters the REMINDER's `deleted_at` (issue #784), the
+    // `latestPayment` include the PAYMENT's,
     // and the contained `payments` read and Restrict probe test the
     // PAYMENT's (issues #1059, #1062).
     for query in invoice.split("--! ").skip(1) {
         assert!(
             query.starts_with("include_reminder")
+                || query.starts_with("include_payment")
                 || query.starts_with("list_invoice_payment")
                 || query.starts_with("propagate_invoice")
                 || !query.contains("deleted_at"),
