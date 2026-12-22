@@ -19,36 +19,61 @@ pub(super) fn compute_inputs_hash(
     domain_config: &codegraph_config::config::DomainConfig,
     config_dir: Option<&Path>,
 ) -> Result<Option<String>> {
-    let inputs_hash: Option<String> = match graph_cache {
-        Some(_cache_dir) => {
-            let mut inputs = crate::artifact::collect_run_inputs(
-                sources.schemas,
-                sources.classifier,
-                config_path,
-                sources.mox_files,
-                sources.rosetta_files,
-                sources.ddd_files,
-                sources.evt_files,
-                sources.deploy_files,
-                sources.ifml_files,
-                sources.openapi_files,
-            )
-            .map_err(|e| crate::error::Error::Config(e.to_string()))?;
-            inputs.extend(
-                crate::artifact::collect_policy_inputs(sources.actor_files, sources.ifml_files)
-                    .map_err(|e| crate::error::Error::Config(e.to_string()))?,
-            );
-            // Pinned dependency faces shape the graph too (issue #276):
-            // editing one must invalidate the persisted graph cache.
-            inputs.extend(
-                crate::ingest::dependencies::collect_dependency_inputs(domain_config, config_dir)
-                    .map_err(|e| crate::error::Error::Config(e.to_string()))?,
-            );
-            Some(crate::artifact::inputs_hash(&inputs))
-        }
-        None => None,
-    };
-    Ok(inputs_hash)
+    if graph_cache.is_none() {
+        return Ok(None);
+    }
+    let inputs = collect_cache_inputs(sources, config_path, domain_config, config_dir)?;
+    Ok(Some(crate::artifact::inputs_hash(&inputs)))
+}
+
+/// Every file whose contents shape the graph: the model/config inputs, the
+/// actor policies and the pinned dependency faces (#276). The run hashes
+/// these and `codegraph doctor` compares against them, so both call this —
+/// doctor once left the faces out and reported every such cache cold.
+///
+/// `SourceArgs` is destructured in full: a new source kind does not compile
+/// until it is hashed here.
+pub(crate) fn collect_cache_inputs(
+    sources: &SourceArgs<'_>,
+    config_path: &Path,
+    domain_config: &codegraph_config::config::DomainConfig,
+    config_dir: Option<&Path>,
+) -> Result<Vec<crate::artifact::InputFile>> {
+    let SourceArgs {
+        schemas,
+        classifier,
+        mox_files,
+        rosetta_files,
+        ddd_files,
+        evt_files,
+        deploy_files,
+        actor_files,
+        ifml_files,
+        openapi_files,
+    } = *sources;
+    let config_error =
+        |e: crate::artifact::ArtifactError| crate::error::Error::Config(e.to_string());
+    let mut inputs = crate::artifact::collect_run_inputs(
+        schemas,
+        classifier,
+        config_path,
+        mox_files,
+        rosetta_files,
+        ddd_files,
+        evt_files,
+        deploy_files,
+        ifml_files,
+        openapi_files,
+    )
+    .map_err(config_error)?;
+    inputs.extend(
+        crate::artifact::collect_policy_inputs(actor_files, ifml_files).map_err(config_error)?,
+    );
+    inputs.extend(
+        crate::ingest::dependencies::collect_dependency_inputs(domain_config, config_dir)
+            .map_err(|e| crate::error::Error::Config(e.to_string()))?,
+    );
+    Ok(inputs)
 }
 
 /// Graph cache (issue #275): reopen the persisted graph when the stored

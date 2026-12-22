@@ -58,107 +58,20 @@ pub(super) fn resolve_run_profile(
         }
         let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
 
-        // Build project config from profile meta (optional fields override defaults).
-        let meta = &resolved.meta;
-        check_ui_package_scope(meta)?;
-        let domain_types_base_path = meta.domain_types_base.as_ref().map(|p| output.join(p));
-        let project_config = ProjectConfig {
-            identity: IdentityConfig {
-                app_name: meta.app_name.clone().unwrap_or_else(|| "app".into()),
-                lib_name: "cosmos".into(),
-                domain_types_crate: meta
-                    .domain_types_crate
-                    .clone()
-                    .unwrap_or_else(|| "domain_types".into()),
-                hooks_api_crate: meta.hooks_api_crate.clone().unwrap_or_default(),
-                api_title: meta
-                    .api_title
-                    .clone()
-                    .unwrap_or_else(|| "HR Open API".into()),
-                generator_name: meta
-                    .generator_name
-                    .clone()
-                    .unwrap_or_else(|| "codegraph".into()),
-                api_version: domain_config.defaults.api_version.clone(),
-                ui_package_scope: meta.ui_package_scope.clone(),
-            },
-            paths: PathsConfig {
-                domain_types_base: meta.domain_types_base.clone().unwrap_or_default(),
-                hooks_api_base: meta.hooks_api_base.clone().unwrap_or_default(),
-                extensions_base: meta.extensions_base.clone().unwrap_or_default(),
-                app_config_base: meta.app_config_base.clone().unwrap_or_default(),
-                decision_engine_base: meta.decision_engine_base.clone().unwrap_or_default(),
-                codegraph_workflow_base: meta.codegraph_workflow_base.clone().unwrap_or_default(),
-                type_contracts_base: meta.type_contracts_base.clone().unwrap_or_default(),
-            },
-            database: DatabaseConfig {
-                database_target: plan.database_target(),
-                persistence_provider: plan.persistence_provider(),
-            },
-            codegen: CodegenConfig {
-                dto_key_casing: DtoKeyCasing::from_config(&plan.dto_key_casing),
-                namespace_layout: plan.namespace_layout,
-                expr_ir: plan.expr_ir,
-                ifml_e2e_auth: plan.ifml_e2e_auth,
-                ifml_remote_functions: plan.ifml_remote_functions,
-                entity_remote_functions: plan.entity_remote_functions,
-                entity_form: plan.entity_form,
-                ui_live_queries: plan.ui_live_queries,
-                ifml_tanstack_forms: plan.ifml_tanstack_forms,
-                testid_module: plan.testid_module,
-                structural_gates: plan.structural_gates,
-                api_key_mode: plan.api_key_authz.mode,
-                unmodified_grants: plan.api_key_authz.unmodified_grants,
-                session_kind_rls: plan.api_key_authz.rls_plane,
-                event_envelope: plan.event_envelope.as_str().to_string(),
-                events_transport: plan.events_transport.as_str().to_string(),
-                event_idempotency: plan.event_idempotency,
-                auth_api_routes: plan.auth_api_routes,
-                db_pipelining: plan.db_pipelining,
-                db_statement_functions: plan.db_statement_functions,
-                case_workflows_preview: plan.case_workflows_preview,
-                case_workflows_runtime: plan.case_workflows_runtime.as_str().to_string(),
-                event_archive: plan.event_archive,
-                events_producer: plan.events_producer,
-                types_import_prefix: domain_config.defaults.types_import_prefix.clone(),
-            },
-            deployment: DeploymentConfig {
-                deployment_topology: plan.deployment_topology(),
-            },
-            cargo: CargoConfig {
-                codegraph_rev: resolve_codegraph_rev(codegraph_rev),
-                dependency_strategy: plan.dependency_strategy,
-                codegraph_path_root: codegraph_checkout_root(),
-                extra_dependencies: meta.extra_dependencies.clone().unwrap_or_default(),
-                ..CargoConfig::default()
-            },
-            integration: IntegrationFlags {
-                has_atproto: plan.has_atproto,
-                has_fern: plan.has_fern,
-                fern_sdk_languages: plan.fern_sdk_languages.clone(),
-                has_emdash: plan.has_emdash,
-                has_extension_points: false,
-                public_operations_rls: plan.public_operations_rls,
-                has_function_postconditions: resolved
-                    .features
-                    .get("function_postconditions")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                emdash_site_pages_base: String::new(),
-                emdash_site_e2e_base: String::new(),
-            },
-            atproto: AtprotoConfig {
-                atproto_authority: String::new(),
-                atproto_tenancy: plan.atproto_tenancy.clone(),
-                atproto_float_policy: resolved
-                    .features
-                    .get("atproto_float_policy")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("integer_scaled")
-                    .to_string(),
-            },
-            ux: UxConfig { ux: None },
+        check_ui_package_scope(&resolved.meta)?;
+        let domain_types_base_path = resolved
+            .meta
+            .domain_types_base
+            .as_ref()
+            .map(|p| output.join(p));
+        let cargo = CargoConfig {
+            codegraph_rev: resolve_codegraph_rev(codegraph_rev),
+            dependency_strategy: plan.dependency_strategy,
+            codegraph_path_root: codegraph_checkout_root(),
+            extra_dependencies: resolved.meta.extra_dependencies.clone().unwrap_or_default(),
+            ..CargoConfig::default()
         };
+        let project_config = project_config_from_profile(&resolved, &plan, domain_config, cargo);
 
         println!(
             "Using profile \"{}\" (variant: {:?}) — {} entity, {} domain, {} global generators",
@@ -213,6 +126,112 @@ pub(super) fn resolve_run_profile(
     }
 }
 
+/// The `ProjectConfig` a resolved profile yields: the ONE mapping from the
+/// profile's meta and [`BuildPlan`](crate::profile::BuildPlan) to what the
+/// templates read, shared by the full pipeline and the IFML-only path. Every
+/// sub-config is a full struct literal, so a new `CodegenConfig` field does
+/// not compile until it is mapped here (issue #780 follow-up: two copies of
+/// this mapping had drifted, and `ifml-generate` ignored `dto_key_casing`).
+fn project_config_from_profile(
+    resolved: &crate::profile::ResolvedProfile,
+    plan: &crate::profile::BuildPlan,
+    domain_config: &codegraph_config::config::DomainConfig,
+    cargo: CargoConfig,
+) -> ProjectConfig {
+    let meta = &resolved.meta;
+    ProjectConfig {
+        identity: IdentityConfig {
+            app_name: meta.app_name.clone().unwrap_or_else(|| "app".into()),
+            lib_name: "cosmos".into(),
+            domain_types_crate: meta
+                .domain_types_crate
+                .clone()
+                .unwrap_or_else(|| "domain_types".into()),
+            hooks_api_crate: meta.hooks_api_crate.clone().unwrap_or_default(),
+            api_title: meta
+                .api_title
+                .clone()
+                .unwrap_or_else(|| "HR Open API".into()),
+            generator_name: meta
+                .generator_name
+                .clone()
+                .unwrap_or_else(|| "codegraph".into()),
+            api_version: domain_config.defaults.api_version.clone(),
+            ui_package_scope: meta.ui_package_scope.clone(),
+        },
+        paths: PathsConfig {
+            domain_types_base: meta.domain_types_base.clone().unwrap_or_default(),
+            hooks_api_base: meta.hooks_api_base.clone().unwrap_or_default(),
+            extensions_base: meta.extensions_base.clone().unwrap_or_default(),
+            app_config_base: meta.app_config_base.clone().unwrap_or_default(),
+            decision_engine_base: meta.decision_engine_base.clone().unwrap_or_default(),
+            codegraph_workflow_base: meta.codegraph_workflow_base.clone().unwrap_or_default(),
+            type_contracts_base: meta.type_contracts_base.clone().unwrap_or_default(),
+        },
+        database: DatabaseConfig {
+            database_target: plan.database_target(),
+            persistence_provider: plan.persistence_provider(),
+        },
+        codegen: CodegenConfig {
+            dto_key_casing: DtoKeyCasing::from_config(&plan.dto_key_casing),
+            namespace_layout: plan.namespace_layout,
+            expr_ir: plan.expr_ir,
+            ifml_e2e_auth: plan.ifml_e2e_auth,
+            ifml_remote_functions: plan.ifml_remote_functions,
+            entity_remote_functions: plan.entity_remote_functions,
+            entity_form: plan.entity_form,
+            ui_live_queries: plan.ui_live_queries,
+            ifml_tanstack_forms: plan.ifml_tanstack_forms,
+            testid_module: plan.testid_module,
+            structural_gates: plan.structural_gates,
+            api_key_mode: plan.api_key_authz.mode,
+            unmodified_grants: plan.api_key_authz.unmodified_grants,
+            session_kind_rls: plan.api_key_authz.rls_plane,
+            event_envelope: plan.event_envelope.as_str().to_string(),
+            events_transport: plan.events_transport.as_str().to_string(),
+            event_idempotency: plan.event_idempotency,
+            auth_api_routes: plan.auth_api_routes,
+            db_pipelining: plan.db_pipelining,
+            db_statement_functions: plan.db_statement_functions,
+            case_workflows_preview: plan.case_workflows_preview,
+            case_workflows_runtime: plan.case_workflows_runtime.as_str().to_string(),
+            event_archive: plan.event_archive,
+            events_producer: plan.events_producer,
+            types_import_prefix: domain_config.defaults.types_import_prefix.clone(),
+        },
+        deployment: DeploymentConfig {
+            deployment_topology: plan.deployment_topology(),
+        },
+        cargo,
+        integration: IntegrationFlags {
+            has_atproto: plan.has_atproto,
+            has_fern: plan.has_fern,
+            fern_sdk_languages: plan.fern_sdk_languages.clone(),
+            has_emdash: plan.has_emdash,
+            has_extension_points: false,
+            public_operations_rls: plan.public_operations_rls,
+            has_function_postconditions: resolved
+                .features
+                .get("function_postconditions")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            emdash_site_pages_base: String::new(),
+            emdash_site_e2e_base: String::new(),
+        },
+        atproto: AtprotoConfig {
+            atproto_authority: String::new(),
+            atproto_tenancy: plan.atproto_tenancy.clone(),
+            atproto_float_policy: resolved
+                .features
+                .get("atproto_float_policy")
+                .and_then(|v| v.as_str())
+                .unwrap_or("integer_scaled")
+                .to_string(),
+        },
+        ux: UxConfig { ux: None },
+    }
+}
+
 /// Resolve the IFML-only path's build plan and project config: either from
 /// a provided profiles.toml, or a synthesized minimal IFML-only plan. When a
 /// profile resolves but does not declare the per-framework generator names
@@ -245,62 +264,9 @@ pub(super) fn resolve_ifml_profile(
         let resolved = crate::profile::load_and_resolve_profile(profiles_path, "default", None)?;
         let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
 
-        let meta = &resolved.meta;
-        check_ui_package_scope(meta)?;
-        project_config.identity.app_name = meta
-            .app_name
-            .clone()
-            .unwrap_or(project_config.identity.app_name);
-        project_config.identity.domain_types_crate = meta
-            .domain_types_crate
-            .clone()
-            .unwrap_or(project_config.identity.domain_types_crate);
-        project_config.identity.hooks_api_crate = meta.hooks_api_crate.clone().unwrap_or_default();
-        project_config.identity.api_title = meta
-            .api_title
-            .clone()
-            .unwrap_or(project_config.identity.api_title);
-        project_config.identity.generator_name = meta
-            .generator_name
-            .clone()
-            .unwrap_or(project_config.identity.generator_name);
-        project_config.identity.ui_package_scope = meta.ui_package_scope.clone();
-        project_config.paths.domain_types_base = meta.domain_types_base.clone().unwrap_or_default();
-        project_config.paths.hooks_api_base = meta.hooks_api_base.clone().unwrap_or_default();
-        project_config.paths.extensions_base = meta.extensions_base.clone().unwrap_or_default();
-        project_config.paths.app_config_base = meta.app_config_base.clone().unwrap_or_default();
-        project_config.paths.decision_engine_base =
-            meta.decision_engine_base.clone().unwrap_or_default();
-        project_config.paths.codegraph_workflow_base =
-            meta.codegraph_workflow_base.clone().unwrap_or_default();
-        project_config.paths.type_contracts_base =
-            meta.type_contracts_base.clone().unwrap_or_default();
-        project_config.database.database_target = plan.database_target();
-        project_config.database.persistence_provider = plan.persistence_provider();
-        project_config.deployment.deployment_topology = plan.deployment_topology();
-        project_config.codegen.expr_ir = plan.expr_ir;
-        project_config.codegen.ifml_e2e_auth = plan.ifml_e2e_auth;
-        project_config.codegen.ifml_remote_functions = plan.ifml_remote_functions;
-        project_config.codegen.entity_remote_functions = plan.entity_remote_functions;
-        project_config.codegen.entity_form = plan.entity_form;
-        project_config.codegen.ui_live_queries = plan.ui_live_queries;
-        project_config.codegen.ifml_tanstack_forms = plan.ifml_tanstack_forms;
-        project_config.codegen.testid_module = plan.testid_module;
-        project_config.codegen.structural_gates = plan.structural_gates;
-        project_config.codegen.api_key_mode = plan.api_key_authz.mode;
-        project_config.codegen.unmodified_grants = plan.api_key_authz.unmodified_grants;
-        project_config.codegen.session_kind_rls = plan.api_key_authz.rls_plane;
-        project_config.codegen.event_envelope = plan.event_envelope.as_str().to_string();
-        project_config.codegen.events_transport = plan.events_transport.as_str().to_string();
-        project_config.codegen.event_idempotency = plan.event_idempotency;
-        project_config.codegen.auth_api_routes = plan.auth_api_routes;
-        project_config.codegen.db_pipelining = plan.db_pipelining;
-        project_config.codegen.case_workflows_preview = plan.case_workflows_preview;
-        project_config.codegen.case_workflows_runtime =
-            plan.case_workflows_runtime.as_str().to_string();
-        project_config.codegen.event_archive = plan.event_archive;
-        project_config.codegen.events_producer = plan.events_producer;
-        project_config.integration.public_operations_rls = plan.public_operations_rls;
+        check_ui_package_scope(&resolved.meta)?;
+        project_config =
+            project_config_from_profile(&resolved, &plan, domain_config, CargoConfig::default());
 
         println!(
             "Using profile \"{}\" — {} global generators",

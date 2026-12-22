@@ -408,25 +408,29 @@ fn check_graph_cache(args: &DoctorArgs) -> usize {
     let mut parts = stored.split_whitespace();
     let stored_hash = parts.next().unwrap_or_default();
     let node_count = parts.next().unwrap_or("?");
-    let inputs = crate::artifact::collect_run_inputs(
-        args.schemas.as_deref(),
-        args.classifier.as_deref(),
-        &args.config,
-        &args.mox_files,
-        &args.rosetta_files,
-        &args.ddd_files,
-        &args.evt_files,
-        &args.deploy_files,
-        &args.ifml_files,
-        &[],
-    )
-    .and_then(|mut files| {
-        files.extend(crate::artifact::collect_policy_inputs(
-            &args.actor_files,
-            &args.ifml_files,
-        )?);
-        Ok(files)
-    });
+    let sources = crate::driver::SourceArgs {
+        schemas: args.schemas.as_deref(),
+        classifier: args.classifier.as_deref(),
+        mox_files: &args.mox_files,
+        rosetta_files: &args.rosetta_files,
+        ddd_files: &args.ddd_files,
+        evt_files: &args.evt_files,
+        deploy_files: &args.deploy_files,
+        actor_files: &args.actor_files,
+        ifml_files: &args.ifml_files,
+        // Doctor takes no OpenAPI files; the "cold" line below says so.
+        openapi_files: &[],
+    };
+    let inputs = codegraph_config::config::parse_domain_config(&args.config)
+        .map_err(|e| crate::error::Error::Config(e.to_string()))
+        .and_then(|config| {
+            crate::driver::collect_cache_inputs(
+                &sources,
+                &args.config,
+                &config,
+                args.config.parent(),
+            )
+        });
     let Ok(files) = inputs else {
         println!(
             "INFO graph-cache — cannot hash the current inputs (the next run recomputes; cache state unknown)"
@@ -443,7 +447,7 @@ fn check_graph_cache(args: &DoctorArgs) -> usize {
         );
     } else {
         println!(
-            "INFO graph-cache — cold: inputs changed since the cache was written (next run re-ingests — expected after model/config edits)"
+            "INFO graph-cache — cold: inputs changed since the cache was written (next run re-ingests — expected after model/config edits, and always reported when the run ingests OpenAPI files, which doctor does not take)"
         );
     }
     0
