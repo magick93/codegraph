@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -7,15 +8,11 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::{Access, ParentCandidate};
 use serde::Serialize;
 
-use crate::ddd::design::DddDesignSurface;
 use crate::ddd::service_ops::BodyRenderContext;
 use crate::error::Result;
-use crate::filter_fields::entity_has_fts;
 use crate::render_template_with_project;
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
-
-use super::api_model::{resolve_entity_operations, resolve_path_segment};
 
 /// Route-auth skip decision (issue #279): an entity's routes mount WITHOUT
 /// the permission layers only when the `public_operations_rls` feature is
@@ -385,7 +382,6 @@ async fn router_context(
     project: &ProjectConfig,
     body: &BodyRenderContext,
 ) -> Result<RouterContext> {
-    let design_surface = DddDesignSurface::from_graph(db).await?;
     let mut entities = Vec::new();
     // The schema title of each entity, by the same index.
     let mut titles: Vec<&str> = Vec::new();
@@ -409,16 +405,17 @@ async fn router_context(
             continue;
         }
 
-        if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await
-            && !schema.pg_table_name().is_empty()
+        if let Some(entity) = ResolvedEntity::find(db, config, domain, title).await?
+            && !entity.schema.pg_table_name().is_empty()
         {
+            let schema = &entity.schema;
             // Dedup by module name to prevent duplicate route functions
             if let Some(&existing_idx) = module_to_idx.get(&schema.pg_table_name()) {
                 title_to_entity_idx.insert(title.clone(), existing_idx);
                 continue;
             }
             let entity_name = &schema.rust_type_name();
-            let operations = resolve_entity_operations(db, config, domain, entity_name).await;
+            let operations = &entity.operations;
 
             let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
             let has_workflow = workflow
@@ -444,16 +441,14 @@ async fn router_context(
                 .await
                 .is_some();
 
-            let has_embeddings = entity_cfg
-                .map(|ec| !ec.search.embedding_columns.is_empty())
-                .unwrap_or(false);
+            let has_embeddings = entity.has_embeddings();
             let fts_rest_mode = entity_cfg
                 .map(|ec| ec.search.fts_rest_mode.clone())
                 .unwrap_or_else(|| "query_param".to_string());
 
             // The handler's own answer (issue #1085), so the router mounts
             // `/search` exactly when the search handler is emitted.
-            let has_fts = entity_has_fts(&design_surface, title, entity_cfg);
+            let has_fts = entity.has_fts();
 
             // Media route fields (issue #625 PR-C): plan-driven and
             // mode-gated (through-app | presigned). The driver's
@@ -478,7 +473,7 @@ async fn router_context(
                 project.integration.public_operations_rls,
                 schema.access,
                 entity_cfg.and_then(|ec| ec.public_operations.as_deref()),
-                &operations,
+                operations,
             );
             let has_permissions = !permission_scope.is_empty() && !public_skip;
 
@@ -504,7 +499,7 @@ async fn router_context(
                 service_ops,
                 entity_name: entity_name.clone(),
                 module_name: schema.pg_table_name().clone(),
-                path_segment: resolve_path_segment(entity_cfg, &schema),
+                path_segment: entity.path_segment.clone(),
                 has_create: operations.contains(&"create".to_string()),
                 has_update: operations.contains(&"update".to_string()),
                 has_delete: operations.contains(&"delete".to_string()),
@@ -521,9 +516,7 @@ async fn router_context(
                 has_fts,
                 fts_rest_mode,
                 role,
-                param_name: param_name_from_path_segment(&resolve_path_segment(
-                    entity_cfg, &schema,
-                )),
+                param_name: param_name_from_path_segment(&entity.path_segment),
                 parent: None,
                 children: vec![],
                 cross_refs: vec![],

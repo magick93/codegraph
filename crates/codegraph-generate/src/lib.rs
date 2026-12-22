@@ -21,6 +21,7 @@ pub mod persistence;
 pub mod profile;
 pub mod quality_gates;
 pub mod report;
+pub mod resolved_entity;
 pub mod rosetta_expr;
 pub mod rust_usage;
 pub mod server_api;

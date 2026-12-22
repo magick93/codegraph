@@ -824,17 +824,11 @@ async fn machine_read_model_loader_facts(
     let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db)
         .await
         .ok()?;
-    let has_read = crate::ddd::query::effective_operations(
-        db,
-        &design_surface,
-        config,
-        domain,
-        machine_title,
-        &entity_name,
-    )
-    .await
-    .iter()
-    .any(|op| op == "read");
+    let has_read =
+        crate::ddd::query::effective_operations(db, &design_surface, config, domain, machine_title)
+            .await
+            .iter()
+            .any(|op| op == "read");
     if !has_read {
         // No loader either way; the parent-candidate read is not needed.
         return Some(LoaderFacts::default());

@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -6,7 +7,6 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::ParentCandidate;
 use serde::Serialize;
 
-use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
@@ -231,11 +231,8 @@ impl EntityGenerator for CommandGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
@@ -244,18 +241,11 @@ impl EntityGenerator for CommandGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
         // DDD design surface (issue #449): a design covering this title
         // replaces the operations with its repository built-in mapping.
-        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-        let mut operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
-        if let Some(design_ops) = design_surface.operations_for(schema_title) {
-            operations = design_ops;
-        }
+        let operations = entity.operations.clone();
 
         // Resolve parent_ref for child entities
         let parent_ref = crate::resolve_parent_fk_column_same_domain(
@@ -349,10 +339,9 @@ impl EntityGenerator for CommandGenerator {
                     )
                 });
 
-        let lifecycle =
-            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title).await?;
+        let lifecycle = &entity.lifecycle;
         let lifecycle_status_guard = lifecycle_status_guard(
-            &lifecycle,
+            lifecycle,
             &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
             &entity_name,
         );

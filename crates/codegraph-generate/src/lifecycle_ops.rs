@@ -123,13 +123,12 @@ async fn nested_scoped_loader(
     domain: &str,
     title: &str,
 ) -> Result<Option<bool>> {
-    let Some(schema) = db.get_schema_in_domain(title, domain).await? else {
+    let Some(entity) =
+        crate::resolved_entity::ResolvedEntity::find(db, config, domain, title).await?
+    else {
         return Ok(None);
     };
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(title));
+    let entity_cfg = entity.config;
     let candidates = db.get_parent_candidates().await?;
     if crate::api::workflow_action::resolve_route_role(
         db,
@@ -154,18 +153,8 @@ async fn nested_scoped_loader(
     )
     .await
     .is_some();
-    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-    let operations = crate::ddd::query::effective_operations(
-        db,
-        &design_surface,
-        config,
-        domain,
-        title,
-        &schema.rust_type_name(),
-    )
-    .await;
     Ok(Some(
-        crate::ddd::loaders::QueryLoaders::for_operations(&operations, has_parent_ref)
+        crate::ddd::loaders::QueryLoaders::for_operations(&entity.operations, has_parent_ref)
             .find_by_id_scoped,
     ))
 }

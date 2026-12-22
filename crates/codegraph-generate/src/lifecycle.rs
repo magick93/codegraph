@@ -367,11 +367,28 @@ impl EntityLifecycle {
         title: &str,
     ) -> Result<Self> {
         let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-        let mut operations =
-            crate::api::api_model::resolve_entity_operations(db, config, domain, title).await;
-        if let Some(design_ops) = design_surface.operations_for(title) {
-            operations = design_ops;
-        }
+        let operations =
+            crate::ddd::query::effective_operations(db, &design_surface, config, domain, title)
+                .await;
+        Ok(Self::of(
+            config,
+            domain,
+            title,
+            &operations,
+            &design_surface,
+        ))
+    }
+
+    /// The lifecycle of `title`, given its effective `operations` and the
+    /// design surface.
+    #[must_use]
+    pub fn of(
+        config: &DomainConfig,
+        domain: &str,
+        title: &str,
+        operations: &[String],
+        design_surface: &crate::ddd::design::DddDesignSurface,
+    ) -> Self {
         let explicit_append_only = config
             .domains
             .get(domain)
@@ -380,14 +397,14 @@ impl EntityLifecycle {
         let design = design_surface.design_for(title);
         let mut lifecycle = Self::decide_with(
             explicit_append_only,
-            &operations,
+            operations,
             design.map(|design| design.flags.auditable),
             config.domains.get(domain).and_then(|d| d.auditable),
             design.and_then(|design| design.lifecycle.as_ref()),
         );
         lifecycle.optimistic_lock =
-            Self::optimistic_lock_for(lifecycle.append_only, &operations, design);
-        Ok(lifecycle)
+            Self::optimistic_lock_for(lifecycle.append_only, operations, design);
+        lifecycle
     }
 
     /// The marker column when the entity soft-deletes.

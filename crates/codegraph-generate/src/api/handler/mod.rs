@@ -9,6 +9,7 @@ use crate::ProjectConfig;
 use crate::error::Result;
 use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
+use crate::resolved_entity::ResolvedEntity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
 use codegraph_config::{DomainConfig, EntityConfig};
@@ -17,7 +18,7 @@ use super::include_path::ResolvedIncludePath;
 use super::include_plan::{IncludePlanCtx, build_include_plan};
 use super::router::{ChildInfo, CrossRefInfo};
 
-use super::api_model::{resolve_entity_operations, resolve_path_segment};
+use super::api_model::resolve_path_segment;
 
 mod guards;
 mod imports;
@@ -538,11 +539,8 @@ impl EntityGenerator for HandlerGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
         let domain = domain.to_string();
@@ -551,14 +549,10 @@ impl EntityGenerator for HandlerGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
-
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let path_segment = entity.path_segment.clone();
+        let operations = entity.operations.clone();
 
         let tag = entity_cfg
             .and_then(|ec| ec.tag.clone())
@@ -574,20 +568,15 @@ impl EntityGenerator for HandlerGenerator {
 
         // Issue #1085: the design surface decides FTS and the filter set for
         // the handler exactly as it does for the repository behind it.
-        let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-        let search = entity_cfg.map(|ec| &ec.search);
-        let has_fts =
-            crate::filter_fields::entity_has_fts(&design_surface, schema_title, entity_cfg);
-        let has_embeddings = search
-            .map(|s| !s.embedding_columns.is_empty())
-            .unwrap_or(false);
+        let has_fts = entity.has_fts();
+        let has_embeddings = entity.has_embeddings();
         let fts_rest_mode = entity_cfg
             .map(|ec| ec.search.fts_rest_mode.clone())
             .unwrap_or_else(|| "query_param".to_string());
 
         let filter_fields = crate::filter_fields::entity_filter_fields_with(
             db,
-            &design_surface,
+            &entity.designs,
             schema_title,
             entity_cfg,
         )

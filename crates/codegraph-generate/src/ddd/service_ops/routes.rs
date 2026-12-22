@@ -163,15 +163,9 @@ async fn returning_writes(
     let design_surface = DddDesignSurface::from_graph(db)
         .await
         .map_err(|e| e.to_string())?;
-    let operations = crate::ddd::query::effective_operations(
-        db,
-        &design_surface,
-        config,
-        domain,
-        entity_title,
-        &schema.rust_type_name(),
-    )
-    .await;
+    let operations =
+        crate::ddd::query::effective_operations(db, &design_surface, config, domain, entity_title)
+            .await;
     let entity_cfg = config
         .domains
         .get(domain)

@@ -184,7 +184,7 @@ pub fn id_param_from(params: &[super::context::ParameterDef]) -> Option<String> 
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::api_model::normalized_resource_name;
 
@@ -213,7 +213,7 @@ pub(super) mod tests {
         assert_eq!(normalized_resource_name("CustomerType"), "Customer");
     }
 
-    pub(in crate::ifml) fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
+    pub(crate) fn schema(title: &str, domain: &str, is_entity: bool) -> SchemaNode {
         SchemaNode {
             namespace: None,
             schema_id: format!("id:{title}"),

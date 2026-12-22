@@ -7,10 +7,10 @@ use codegraph_core::types::PropertyNode;
 use serde::Serialize;
 
 use crate::ProjectConfig;
-use crate::api::api_model::resolve_entity_operations;
 use crate::api::include_path::{ResolvedIncludePath, resolve_include_paths_for_topology};
 use crate::error::Result;
 use crate::render_template_with_project;
+use crate::resolved_entity::ResolvedEntity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
 use codegraph_config::DomainConfig;
@@ -197,30 +197,20 @@ pub async fn build_dto_context(
     domain: &str,
     config: &DomainConfig,
 ) -> Result<DtoContext> {
-    let schema = db
-        .get_schema_in_domain(schema_title, domain)
-        .await?
-        .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
-
+    let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+    let schema = &entity.schema;
     let entity_name = schema.rust_type_name().clone();
     let module_name = schema.pg_table_name().clone();
     let domain = domain.to_string();
 
     // Get entity config from domains.toml
-    let entity_cfg = config
-        .domains
-        .get(&domain)
-        .and_then(|d| d.get_entity_config(&entity_name));
+    let entity_cfg = entity.config;
 
     // DDD design surface (issue #449): a design covering this title maps
     // its repository built-ins onto the DTO operation set — no `save` in
     // the design means no create/update DTO files. dto_response always
     // emits. Empty surface → schema-derived operations, byte-identical.
-    let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
-    let mut operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
-    if let Some(design_ops) = design_surface.operations_for(schema_title) {
-        operations = design_ops;
-    }
+    let operations = entity.operations.clone();
 
     let dto_config = entity_cfg.map(|ec| &ec.dto);
     let mut immutable_fields = dto_config
@@ -255,7 +245,8 @@ pub async fn build_dto_context(
     // the create and update DTOs like a workflow-managed field. A status
     // marker stays writable (the command refuses the deleted literal).
     if let Some(column) = lifecycle_written_marker(
-        design_surface
+        entity
+            .designs
             .design_for(schema_title)
             .and_then(|design| design.lifecycle.as_ref()),
     ) {
@@ -421,10 +412,7 @@ pub async fn build_dto_context(
         }
     }
 
-    let optimistic_lock =
-        crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
-            .await?
-            .optimistic_lock;
+    let optimistic_lock = entity.lifecycle.optimistic_lock;
     Ok(DtoContext {
         module_name,
         entity_name,

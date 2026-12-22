@@ -11755,6 +11755,21 @@ proposed.
 - When adding new template files for a dialect, place them in `templates/db/<dialect>/` and the generator selects the right template path based on `database_target`.
 - The `project.database_target` and `project.persistence_provider` variables are available in all Tera templates via `ProjectConfig`.
 
+### Resolved entities
+
+`codegraph_generate::resolved_entity::ResolvedEntity` answers, for one entity,
+its `domains.toml` entry, URL segment, exposed operations, search surface and
+`EntityLifecycle`. A generator that needs two or more of these resolves it once
+and reads the answer; it does not combine config, graph and `.ddd` design
+itself.
+
+- Users: router (and API contract), handler, query, command, repository trait
+  and SeaORM impl, DTO context, nested restore/purge loaders. The UI, gRPC,
+  CLI, DDL and scaffold generators still call `resolve_entity_operations` and
+  `EntityLifecycle::resolve`; move them as they are touched.
+- `EntityLifecycle::of` is the decision over inputs already in hand;
+  `decide_with` is its test seam.
+
 ### Class names and schema titles
 
 `codegraph_core::class_title` is the one rule matching an authored class name
