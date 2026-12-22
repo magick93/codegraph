@@ -183,7 +183,7 @@ async fn generated_app_with_events_producer_compiles() {
         "the previous-state context must construct: {command}"
     );
     let handler = fs::read_to_string(output.join("src/api/payroll/pay_run_handler.rs")).unwrap();
-    assert!(handler.contains("update_with_events("), "{handler}");
+    assert!(handler.contains("update_with_events_in("), "{handler}");
     assert!(
         handler.contains("PayRunOutgoingEvent::PayRunPosted"),
         "{handler}"
@@ -196,7 +196,7 @@ async fn generated_app_with_events_producer_compiles() {
         .nth(1)
         .expect("the adjust body handler");
     assert!(
-        adjust.contains("update_with_events(")
+        adjust.contains("update_with_events_in(")
             && adjust.contains("PayRunOutgoingEvent::PayRunAdjusted"),
         "{adjust}"
     );
