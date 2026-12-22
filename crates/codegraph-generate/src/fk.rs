@@ -55,9 +55,11 @@ pub fn fk_column_for_candidate(
 ///
 /// Naming only: the answer says which column holds the parent key, not that
 /// the row is owned. The DDL stamps `ON DELETE CASCADE` only for a configured
-/// child and for an `ArrayItems` back-reference; a `ScalarRef` candidate (the
-/// entity's own single reference) keeps its reference delete rule (issue
-/// #1042, `db::ddl::query::artifacts::add_parent_fk`).
+/// child and for a `contains` array; a `ScalarRef` candidate (the entity's own
+/// single reference) and a `refers` array keep the reference delete rule
+/// (issues #1042 and #1046, `db::ddl::query::artifacts::add_parent_fk`). A
+/// `refers` array stored as a junction table is no candidate at all, so it
+/// injects no column here.
 pub fn resolve_parent_fk_column(
     schema_title: &str,
     parent_candidates: &[codegraph_core::types::ParentCandidate],

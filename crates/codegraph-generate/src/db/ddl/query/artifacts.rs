@@ -109,13 +109,23 @@ pub(super) async fn add_parent_fk(
                 } else {
                     parent_schema.domain.as_deref().unwrap_or(domain)
                 };
+                // `CASCADE` is ownership: a configured child or a `contains`
+                // array. A `refers` array over a back-reference column the
+                // child declares keeps the reference rule (issue #1046).
+                let on_delete = if !parent_is_configured(entity_cfg)
+                    && refers_array(db, &pc.parent_title, &pc.field_name).await
+                {
+                    codegraph_core::types::entity_ref_on_delete(is_required).to_string()
+                } else {
+                    "CASCADE".to_string()
+                };
                 artifacts.foreign_keys.push(ForeignKeyDef {
                     column_name: strip_rsharp(&fk_col),
                     column: fk_col,
                     references_schema: parent_domain.to_string(),
                     references_table: parent_schema.pg_table_name().clone(),
                     references_column: "id".to_string(),
-                    on_delete: "CASCADE".to_string(),
+                    on_delete,
                     is_codelist: false,
                 });
             }
@@ -135,10 +145,7 @@ fn scalar_ref_inferred_parent(
     parent_candidates: &[codegraph_core::types::ParentCandidate],
     config: &DomainConfig,
 ) -> bool {
-    let configured = entity_cfg.is_some_and(|ec| {
-        ec.parent_ref.is_some() || (ec.role.as_deref() == Some("child") && ec.parent.is_some())
-    });
-    if configured {
+    if parent_is_configured(entity_cfg) {
         return false;
     }
     let suffix = &config.defaults.type_suffix;
@@ -147,6 +154,28 @@ fn scalar_ref_inferred_parent(
         .iter()
         .find(|pc| crate::api::router::strip_suffix(&pc.child_title, suffix) == stripped)
         .is_some_and(|pc| pc.source == codegraph_core::types::DetectionSource::ScalarRef)
+}
+
+/// Whether `entity_config` names this entity's parent: a `parent_ref`, or
+/// `role = "child"` with a `parent`.
+fn parent_is_configured(entity_cfg: Option<&codegraph_config::EntityConfig>) -> bool {
+    entity_cfg.is_some_and(|ec| {
+        ec.parent_ref.is_some() || (ec.role.as_deref() == Some("child") && ec.parent.is_some())
+    })
+}
+
+/// Whether `field_name` on `parent_title` is a many-valued plain reference
+/// (`refers X[]`), as opposed to a containment.
+async fn refers_array(db: &dyn GraphQuerier, parent_title: &str, field_name: &str) -> bool {
+    db.get_properties(parent_title)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|p| {
+            p.name == field_name
+                && p.is_array
+                && p.effective_kind() == Some(RefClassificationKind::EntityReference)
+        })
 }
 
 pub(super) fn add_hierarchy_artifacts(

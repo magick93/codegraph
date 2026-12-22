@@ -164,8 +164,8 @@ impl GrafeoEngine {
             params.clone(),
         )?;
         // Route 2 (issue #312): derived refers children — array-of-entity-ref
-        // properties whose ItemsOf target is an entity (the FK-on-child
-        // lowering, child table carries `{parent}_id`). `is_entity` keeps
+        // properties whose ItemsOf target is an entity,
+        // however the relationship is stored. `is_entity` keeps
         // value-object (`contains`) and codelist arrays on their own planes;
         // the title comparison excludes self-references.
         let derived = query_gql_params(
@@ -350,7 +350,10 @@ impl GrafeoEngine {
         }
 
         // Detect one-to-many relationships: parent entity has an array property
-        // whose items reference a child entity (ItemsOf edge).
+        // whose items reference a child entity (ItemsOf edge). `contains` and
+        // `refers` share that edge, but a `refers` array stored as a junction
+        // table gives the target no parent column, so it is no candidate
+        // (issue #1046).
         let array_gql = "MATCH (parent:Schema {is_entity: true})-[:HasProperty]->(p:Property {is_array: true})-[:ItemsOf]->(child:Schema {is_entity: true}) \
                           RETURN DISTINCT child.title, parent.title, p.name";
         let array_result = query_gql(self, array_gql)?;
@@ -364,6 +367,12 @@ impl GrafeoEngine {
             let parent_title = array_reader.get_string(row, "parent.title")?;
             let field_name = array_reader.get_string(row, "p.name")?;
             if scalar_keys.contains(&(child_title.clone(), parent_title.clone())) {
+                continue;
+            }
+            if self
+                .array_is_junction(&parent_title, &field_name, &child_title)
+                .await?
+            {
                 continue;
             }
             candidates.push(ParentCandidate {
@@ -386,6 +395,30 @@ impl GrafeoEngine {
         });
 
         Ok(candidates)
+    }
+
+    /// Whether the array property `field_name` of `parent_title` is stored as
+    /// a junction table — the composition tree's own rule
+    /// ([`super::composition::is_junction_array`]), so the two cannot disagree.
+    async fn array_is_junction(
+        &self,
+        parent_title: &str,
+        field_name: &str,
+        child_title: &str,
+    ) -> Result<bool, GraphError> {
+        let Some(parent) = self.query_schema(parent_title).await? else {
+            return Ok(false);
+        };
+        let parent_props = self.query_properties(parent_title).await?;
+        let Some(prop) = parent_props.iter().find(|p| p.name == field_name) else {
+            return Ok(false);
+        };
+        let target_props = self.query_properties(child_title).await?;
+        Ok(super::composition::is_junction_array(
+            prop,
+            &parent,
+            &target_props,
+        ))
     }
 
     pub(super) async fn query_codelist(&self, name: &str) -> Result<Option<CodeList>, GraphError> {

@@ -598,8 +598,9 @@ exists, and what it would take.
 - **`get_child_schemas` graph route now derives mox `refers`-array
   children** (fixed in #312; surfaced by #299): the graph route resolves
   inline `#/$defs` children (`parent_schema`) PLUS derived refers children
-  (`Schema -[:HasProperty]-> Property {is_array} -[:ItemsOf]-> entity` —
-  the FK-on-child lowering). `entity_config` (`role = "child"` + `parent`)
+  (`Schema -[:HasProperty]-> Property {is_array} -[:ItemsOf]-> entity`,
+  however the relationship is stored — a `refers` array is usually a
+  junction table, issue #1046). `entity_config` (`role = "child"` + `parent`)
   stays authoritative: consumers merge config children first and dedupe.
   Scalar `refers` remains config-only (intent ambiguous — the same FK
   shape serves plain references). Note: a `refers` without an explicit

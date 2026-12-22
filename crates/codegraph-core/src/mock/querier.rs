@@ -64,8 +64,8 @@ impl GraphQuerier for MockEngine {
             .cloned()
             .collect();
         // Route 2 (issue #312): derived refers children — array-of-entity-ref
-        // properties whose ref target is an entity schema (the FK-on-child
-        // lowering). Mirrors the Grafeo ItemsOf route: entity targets only,
+        // properties whose ref target is an entity schema, however the
+        // relationship is stored. Mirrors the Grafeo ItemsOf route: entity targets only,
         // self-references excluded.
         let mut seen: std::collections::HashSet<String> =
             children.iter().map(|c| c.title.clone()).collect();

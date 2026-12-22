@@ -729,6 +729,28 @@ fn push_codelist_array_child(
     });
 }
 
+/// Whether a property is stored as a junction table: a many-valued entity
+/// reference (`refers X[]`) whose target declares no back-reference column to
+/// `parent`. A junction is the relationship's only representation, so such a
+/// target gets no parent column either (issue #1046); a `contains` array is
+/// classified as a value object and never matches.
+pub(super) fn is_junction_array(
+    prop: &PropertyNode,
+    parent: &SchemaNode,
+    target_props: &[PropertyNode],
+) -> bool {
+    prop.is_array
+        && prop.effective_kind()
+            == Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
+        && !target_props.iter().any(|p| {
+            codegraph_naming::is_back_ref_column(
+                &p.pg_column_name(),
+                &parent.pg_table_name(),
+                &parent.title,
+            )
+        })
+}
+
 impl GrafeoEngine {
     #[allow(clippy::too_many_arguments)]
     async fn build_composition_node(
@@ -853,8 +875,8 @@ impl GrafeoEngine {
             // column on the parent table. Two shapes are supported:
             //   1. FK-on-child: the target schema carries a back-reference
             //      column to this schema (e.g. party.case_id for case.party_ids).
-            //      The child-side FK is injected by the DDL generator's parent
-            //      candidate handling, so the parent side is skipped entirely.
+            //      That column is the relationship, so the parent side is
+            //      skipped entirely.
             //   2. Junction table: no back-reference exists. Emit a
             //      `<parent>_<field>` junction child table holding parent_id +
             //      child_id FKs (many-to-many).
@@ -1110,24 +1132,18 @@ impl GrafeoEngine {
         let target_title = loadout
             .array_item_schema(self, &prop.name, schema_title)
             .await;
-        let has_back_ref = match &target_title {
-            Some(target_schema) => loadout
-                .properties(self, &target_schema.title)
-                .await
-                .map(|ps| {
-                    ps.iter().any(|p| {
-                        codegraph_naming::is_back_ref_column(
-                            &p.pg_column_name(),
-                            &schema.pg_table_name(),
-                            &schema.title,
-                        )
-                    })
-                })
-                .unwrap_or(false),
+        let is_junction = match &target_title {
+            Some(target_schema) => {
+                let target_props = loadout
+                    .properties(self, &target_schema.title)
+                    .await
+                    .unwrap_or_default();
+                is_junction_array(prop, schema, &target_props)
+            }
             None => false,
         };
 
-        if !has_back_ref && let Some(target_schema) = target_title {
+        if is_junction && let Some(target_schema) = target_title {
             let child_table =
                 codegraph_naming::child_table_name(&schema.pg_table_name(), &prop.pg_column_name());
             let child_fk_col = codegraph_naming::child_parent_fk_column(&schema.pg_table_name());
