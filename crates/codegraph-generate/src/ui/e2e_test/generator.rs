@@ -6,11 +6,10 @@ use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
 
 use crate::ProjectConfig;
-use crate::api::api_model::{
-    resolve_entity_operations, resolve_path_segment, resolve_path_segment_with_config,
-};
+use crate::api::api_model::{resolve_entity_operations, resolve_path_segment_with_config};
 use crate::error::Result;
 use crate::render_template_with_project;
+use crate::resolved_entity::ResolvedEntity;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 
 use super::common::{collect_child_sections, collect_ui_fields};
@@ -763,10 +762,8 @@ impl EntityGenerator for UiE2eTestGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let entity_label =
@@ -778,14 +775,11 @@ impl EntityGenerator for UiE2eTestGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
+        let path_segment = entity.path_segment.clone();
 
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let dto_config = entity_cfg.map(|ec| &ec.dto);
         let immutable_fields: Vec<String> = dto_config

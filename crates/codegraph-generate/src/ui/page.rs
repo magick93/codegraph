@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -8,9 +9,7 @@ use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
-use crate::api::api_model::{
-    resolve_entity_operations, resolve_path_segment, resolve_path_segment_with_config,
-};
+use crate::api::api_model::resolve_path_segment_with_config;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
@@ -369,10 +368,8 @@ impl EntityGenerator for UiPageGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -381,14 +378,11 @@ impl EntityGenerator for UiPageGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
+        let path_segment = entity.path_segment.clone();
 
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let dto_config = entity_cfg.map(|ec| &ec.dto);
         let immutable_fields: Vec<String> = dto_config
@@ -510,11 +504,10 @@ impl EntityGenerator for UiPageGenerator {
             Vec::new()
         };
 
-        let lock_version_key =
-            crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, schema_title)
-                .await?
-                .optimistic_lock
-                .then(|| crate::lifecycle::lock_version_json_key(project));
+        let lock_version_key = entity
+            .lifecycle
+            .optimistic_lock
+            .then(|| crate::lifecycle::lock_version_json_key(project));
         let ctx = UiPageContext {
             tid: crate::ui::testids::for_module(&module_name),
             entity_name,

@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -13,8 +14,6 @@ use codegraph_config::DomainConfig;
 use codegraph_core::types::PropertyNode;
 use codegraph_core::types::resolve_field;
 use codegraph_type_contracts::RefClassificationKind;
-
-use crate::api::api_model::{resolve_entity_operations, resolve_path_segment};
 
 use super::common::{collect_child_sections, collect_ui_fields};
 use super::page::UiField;
@@ -505,10 +504,8 @@ impl EntityGenerator for UiFormGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -518,14 +515,11 @@ impl EntityGenerator for UiFormGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
+        let path_segment = entity.path_segment.clone();
 
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let has_create = operations.contains(&"create".to_string());
         let has_update = operations.contains(&"update".to_string());

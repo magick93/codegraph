@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -317,10 +318,10 @@ impl GlobalGenerator for OpenApiGenerator {
                     continue;
                 };
                 seen.insert(norm(title));
-                if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain_name).await {
-                    let entity_cfg = domain_entry.get_entity_config(entity_name);
-                    let operations =
-                        resolve_entity_operations(db, config, domain_name, entity_name).await;
+                if let Some(entity) = ResolvedEntity::find(db, config, domain_name, title).await? {
+                    let schema = &entity.schema;
+                    let entity_cfg = entity.config;
+                    let operations = &entity.operations;
                     let (media_fields, media_mode_presigned) =
                         resolve_media_surface(db, config, domain_name, title).await;
 
@@ -356,7 +357,7 @@ impl GlobalGenerator for OpenApiGenerator {
                     entities.push(OpenApiEntity {
                         entity_name: schema.rust_type_name().clone(),
                         module_name: schema.pg_table_name().clone(),
-                        path_segment: resolve_path_segment(entity_cfg, &schema),
+                        path_segment: entity.path_segment.clone(),
                         tag: schema.rust_type_name().clone(),
                         has_create: operations.contains(&"create".to_string()),
                         has_read: operations.contains(&"read".to_string()),

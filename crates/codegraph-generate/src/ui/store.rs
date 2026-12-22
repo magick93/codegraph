@@ -1,4 +1,5 @@
 use crate::ProjectConfig;
+use crate::resolved_entity::ResolvedEntity;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -11,9 +12,7 @@ use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
-use crate::api::api_model::{
-    resolve_entity_operations, resolve_path_segment, resolve_path_segment_with_config,
-};
+use crate::api::api_model::resolve_path_segment_with_config;
 
 /// Parent entity metadata exposed to the store template.
 #[derive(Debug, Clone, Serialize)]
@@ -176,10 +175,8 @@ impl EntityGenerator for UiStoreGenerator {
         if project.codegen.entity_remote_functions {
             return Ok(Vec::new());
         }
-        let schema = db
-            .get_schema_in_domain(schema_title, domain)
-            .await?
-            .ok_or_else(|| crate::error::Error::SchemaNotFound(schema_title.into()))?;
+        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
+        let schema = &entity.schema;
 
         let entity_name = schema.rust_type_name().clone();
         let module_name = schema.pg_table_name().clone();
@@ -188,14 +185,11 @@ impl EntityGenerator for UiStoreGenerator {
             return Ok(Vec::new());
         }
 
-        let entity_cfg = config
-            .domains
-            .get(&domain)
-            .and_then(|d| d.get_entity_config(&entity_name));
+        let entity_cfg = entity.config;
 
-        let path_segment = resolve_path_segment(entity_cfg, &schema);
+        let path_segment = entity.path_segment.clone();
 
-        let operations = resolve_entity_operations(db, config, &domain, &entity_name).await;
+        let operations = entity.operations.clone();
 
         let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
         let has_workflow = workflow

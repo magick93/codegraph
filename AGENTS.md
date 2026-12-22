@@ -11763,10 +11763,9 @@ its `domains.toml` entry, URL segment, exposed operations, search surface and
 and reads the answer; it does not combine config, graph and `.ddd` design
 itself.
 
-- Users: router (and API contract), handler, query, command, repository trait
-  and SeaORM impl, DTO context, nested restore/purge loaders. The UI, gRPC,
-  CLI, DDL and scaffold generators still call `resolve_entity_operations` and
-  `EntityLifecycle::resolve`; move them as they are touched.
+- A plane that needs one fact calls that fact's own resolver
+  (`EntityLifecycle::resolve`, `ddd::query::effective_operations`), never the
+  config or design behind it.
 - `EntityLifecycle::of` is the decision over inputs already in hand;
   `decide_with` is its test seam.
 

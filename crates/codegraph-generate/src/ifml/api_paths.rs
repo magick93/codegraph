@@ -4,9 +4,8 @@ use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::SchemaNode;
 use serde::Serialize;
 
-use crate::api::api_model::{
-    normalized_resource_name, resolve_entity_operations, resolve_path_segment,
-};
+use crate::api::api_model::normalized_resource_name;
+use crate::resolved_entity::ResolvedEntity;
 
 /// Resolved API surface for the entity an IFML component binds to.
 #[derive(Debug, Clone, Serialize)]
@@ -40,13 +39,15 @@ pub async fn resolve_entity_api(
     api_version: &str,
 ) -> Option<ResolvedApi> {
     if let Some((domain, schema)) = resolve_schema_with_domain(db, config, entity).await {
-        let ec = config
-            .domains
-            .get(&domain)
-            .and_then(|de| de.get_entity_config(&schema.title));
-        let segment = resolve_path_segment(ec, &schema);
-        let ops = resolve_entity_operations(db, config, &domain, &schema.title).await;
-        let mut api = from_ops(&format!("/api/{api_version}/{domain}/{segment}"), &ops);
+        let resolved = ResolvedEntity::find(db, config, &domain, &schema.title)
+            .await
+            .ok()
+            .flatten()?;
+        let segment = &resolved.path_segment;
+        let mut api = from_ops(
+            &format!("/api/{api_version}/{domain}/{segment}"),
+            &resolved.operations,
+        );
         // Non-root read models (contained entities, value objects) have no
         // top-level list/read route — the API plane only nests child CRUD
         // under the owning aggregate. Leaving `has_list`/`has_read` set made
@@ -59,10 +60,7 @@ pub async fn resolve_entity_api(
             api.has_update = false;
             api.has_delete = false;
         }
-        api.optimistic_lock = api.has_update
-            && crate::lifecycle::EntityLifecycle::resolve(db, config, &domain, &schema.title)
-                .await
-                .is_ok_and(|lifecycle| lifecycle.optimistic_lock);
+        api.optimistic_lock = api.has_update && resolved.lifecycle.optimistic_lock;
         return Some(api);
     }
 

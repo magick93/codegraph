@@ -6,6 +6,7 @@ use codegraph_naming::to_snake_case;
 
 use crate::ddd::design::DddDesignSurface;
 use crate::project_config::DtoKeyCasing;
+use crate::resolved_entity::ResolvedEntity;
 
 use super::contained::is_nested_child_of;
 use super::create_shape::{create_execution, create_shape_candidate};
@@ -160,16 +161,10 @@ async fn returning_writes(
     if !body.statement_functions {
         return Ok((crate::db::statement_fns::ReturningWrites::default(), None));
     }
-    let design_surface = DddDesignSurface::from_graph(db)
+    let entity = ResolvedEntity::resolve(db, config, domain, entity_title)
         .await
         .map_err(|e| e.to_string())?;
-    let operations =
-        crate::ddd::query::effective_operations(db, &design_surface, config, domain, entity_title)
-            .await;
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|entry| entry.get_entity_config(&schema.rust_type_name()));
+    let entity_cfg = entity.config;
     let parent_candidates = db
         .get_parent_candidates()
         .await
@@ -192,9 +187,7 @@ async fn returning_writes(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let lifecycle = crate::lifecycle::EntityLifecycle::resolve(db, config, domain, entity_title)
-        .await
-        .map_err(|e| e.to_string())?;
+    let lifecycle = &entity.lifecycle;
     // The gather (issue #1091 Phase 3) runs the GET body: only where the
     // query plane serves the GET, and never for an entity whose mox derived
     // fields the expanded load populates.
@@ -212,7 +205,7 @@ async fn returning_writes(
     Ok((
         crate::db::statement_fns::ReturningWrites::decide(
             served,
-            &operations,
+            &entity.operations,
             lifecycle.optimistic_lock,
         ),
         gather_tree,
@@ -1430,17 +1423,9 @@ pub(super) async fn child_parent_load(
     // The parent's resolved op set — the SAME resolver the query plane's
     // context builds from (`resolve_entity_operations`, which applies the
     // #449 design-surface override internally, title- and rust-name-keyed).
-    let parent_ops = crate::api::api_model::resolve_entity_operations(
-        db,
-        config,
-        &parent_domain,
-        &parent_schema.title,
-    )
-    .await;
-    let parent_cfg = config
-        .domains
-        .get(&parent_domain)
-        .and_then(|entry| entry.get_entity_config(&parent_schema.title));
+    let parent = ResolvedEntity::resolve(db, config, &parent_domain, &parent_schema.title)
+        .await
+        .map_err(|e| e.to_string())?;
     let parent_candidates = db
         .get_parent_candidates()
         .await
@@ -1448,7 +1433,7 @@ pub(super) async fn child_parent_load(
     let parent_ref = crate::fk::resolve_parent_fk_column_same_domain(
         &parent_schema.title,
         &parent_candidates,
-        parent_cfg,
+        parent.config,
         &parent_domain,
         config,
         db,
@@ -1457,7 +1442,7 @@ pub(super) async fn child_parent_load(
     // The query plane's own loader rule (issue #869) — never a hand-copied
     // mirror of the template gate.
     let has_find_by_id =
-        crate::ddd::loaders::QueryLoaders::for_operations(&parent_ops, parent_ref.is_some())
+        crate::ddd::loaders::QueryLoaders::for_operations(&parent.operations, parent_ref.is_some())
             .find_by_id;
     if !has_find_by_id {
         return Err(format!(

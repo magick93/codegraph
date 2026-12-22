@@ -8,7 +8,6 @@ use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
 use crate::GenerationEntry;
-use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
@@ -250,11 +249,14 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                 // maps to an empty set, so no dto_create/dto_update modules
                 // are declared for it. Without this, mod.rs declares modules
                 // the dto generator intentionally skipped (E0583).
-                let mut operations =
-                    resolve_entity_operations(db, config, domain_name, entity_name).await;
-                if let Some(design_ops) = design_surface.operations_for(schema_title) {
-                    operations = design_ops;
-                }
+                let operations = crate::ddd::query::effective_operations(
+                    db,
+                    &design_surface,
+                    config,
+                    domain_name,
+                    schema_title,
+                )
+                .await;
 
                 // `entity_name` is already the graph's canonical PascalCase
                 // identifier (rust_type_name, acronym-safe). Re-pascal-casing
