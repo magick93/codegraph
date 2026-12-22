@@ -39,6 +39,81 @@ pub trait ProducerSource: Send + Sync {
     async fn collect(&self) -> Result<ProducerInputs, String>;
 }
 
+/// Event → bound DSL channels (fanout targets). Trigger-only and
+/// unbound channels never publish.
+///
+/// The second value names the events some Cloudflare Queue channel publishes.
+fn publish_targets(
+    channels: &[crate::events::model::EventChannel],
+) -> (BTreeMap<String, Vec<ProducerChannel>>, BTreeSet<String>) {
+    let mut publish_targets: BTreeMap<String, Vec<ProducerChannel>> = BTreeMap::new();
+    let mut cf_events: BTreeSet<String> = BTreeSet::new();
+    for channel in channels {
+        if matches!(channel.transport, Transport::CloudflareQueues(_)) {
+            cf_events.extend(
+                channel
+                    .publications
+                    .iter()
+                    .filter(|p| matches!(p.source, PublicationSource::Application))
+                    .map(|p| p.event.clone()),
+            );
+        }
+        let Transport::Pgmq(pgmq) = &channel.transport else {
+            continue;
+        };
+        for publication in &channel.publications {
+            if !matches!(publication.source, PublicationSource::Application) {
+                continue;
+            }
+            let targets = publish_targets
+                .entry(publication.event.clone())
+                .or_default();
+            if targets.iter().any(|target| target.name == channel.name) {
+                continue;
+            }
+            targets.push(ProducerChannel {
+                name: channel.name.clone(),
+                name_snake: codegraph_naming::to_snake_case(&channel.name),
+                enum_name: channel_enum_name(&channel.name),
+                queue: pgmq.queue.clone(),
+            });
+        }
+    }
+    (publish_targets, cf_events)
+}
+
+/// The emission arm of a route, and for a composite the entities of its steps.
+/// A statement body's assigned fields join `own_writes`.
+fn arm_of_route(
+    op: &codegraph_core::types::DddServiceOperation,
+    execution: &ExecutionKind,
+    own_writes: &mut BTreeSet<String>,
+) -> (EmissionArm, Vec<(String, String)>) {
+    match execution {
+        ExecutionKind::Composite { plan } => {
+            let entities = plan
+                .steps
+                .iter()
+                .map(|step| (step.domain.clone(), step.entity_title.clone()))
+                .collect();
+            (
+                EmissionArm::Composite(composite_emission(op, plan)),
+                entities,
+            )
+        }
+        execution => {
+            if let ExecutionKind::Body { plan } = execution {
+                own_writes.extend(
+                    plan.assigned_fields
+                        .iter()
+                        .map(|field| codegraph_naming::to_snake_case(field)),
+                );
+            }
+            (classify_arm(execution), Vec::new())
+        }
+    }
+}
+
 /// A source over a live [`GraphQuerier`].
 pub struct GraphProducerSource<'a> {
     pub db: &'a dyn GraphQuerier,
@@ -74,6 +149,197 @@ impl<'a> GraphProducerSource<'a> {
     pub fn with_transport(mut self, transport: crate::events::TransportSelection) -> Self {
         self.transport = transport;
         self
+    }
+
+    /// Every operation that declares `emits`, with the arm its route takes.
+    async fn raw_sites(
+        &self,
+        models: &[codegraph_core::types::DddModelGraph],
+        type_suffix: &str,
+        render_context: &BodyRenderContext,
+    ) -> Vec<RawSite> {
+        let db = self.db;
+        let config = self.config;
+        let mut raw_sites: Vec<RawSite> = Vec::new();
+        // (domain, title) → the route set (one lowering pass per entity).
+        let mut routes_cache: HashMap<(String, String), Result<Vec<_>, String>> = HashMap::new();
+
+        for model in models {
+            for service in &model.services {
+                // The `.ddd` module is a grouping, not a domain: the bound
+                // entity's own domain keys every lookup below (crewbase#101).
+                // The module name stands in only when no entity is bound.
+                let module = service.module.clone();
+                for op in &service.operations {
+                    if op.emits.is_empty() {
+                        continue;
+                    }
+                    if op.is_protected {
+                        raw_sites.push(RawSite {
+                            service: service.name.clone(),
+                            op: op.name.clone(),
+                            domain: module.clone(),
+                            emits: op.emits.clone(),
+                            is_protected: true,
+                            child_bound: false,
+                            entity: None,
+                            arm: EmissionArm::Unknown,
+                            own_writes: BTreeSet::new(),
+                            extra_entities: Vec::new(),
+                        });
+                        continue;
+                    }
+                    // A composite (issue #1104) routes on its first step's
+                    // entity.
+                    let bound_op = if op.is_composite() {
+                        crate::ddd::service_ops::step_operation(model, &op.steps[0]).unwrap_or(op)
+                    } else {
+                        op
+                    };
+                    let entity = bind_entity(model, bound_op, db, type_suffix).await;
+                    let mut extra_entities: Vec<(String, String)> = Vec::new();
+                    let domain = match &entity {
+                        Some(title) => entity_domain(db, config, title)
+                            .await
+                            .unwrap_or_else(|| module.clone()),
+                        None => module.clone(),
+                    };
+                    let mut own_writes: BTreeSet<String> = op
+                        .params
+                        .iter()
+                        .map(|param| codegraph_naming::to_snake_case(&param.name))
+                        .collect();
+                    let mut arm = EmissionArm::Unknown;
+                    if let Some(title) = &entity {
+                        let key = (domain.clone(), title.clone());
+                        if !routes_cache.contains_key(&key) {
+                            let routes =
+                                routes_for_entity(db, config, &domain, title, render_context).await;
+                            routes_cache.insert(key.clone(), routes);
+                        }
+                        let route = routes_cache[&key]
+                            .as_ref()
+                            .ok()
+                            .and_then(|routes| routes_ref(routes, &op.name));
+                        if let Some(route) = route {
+                            (arm, extra_entities) =
+                                arm_of_route(op, &route.execution, &mut own_writes);
+                        }
+                    }
+                    raw_sites.push(RawSite {
+                        service: service.name.clone(),
+                        op: op.name.clone(),
+                        domain: domain.clone(),
+                        emits: op.emits.clone(),
+                        is_protected: false,
+                        child_bound: false,
+                        entity,
+                        arm,
+                        own_writes,
+                        extra_entities,
+                    });
+                }
+            }
+            // Aggregate child operations (`children <Root> { … }`) are
+            // declared on the ROOT design but act on the child — v1 has no
+            // child-scoped publishing site (R4 `child-bound`).
+            for design in &model.designs {
+                for op in &design.child_operations {
+                    if op.emits.is_empty() {
+                        continue;
+                    }
+                    raw_sites.push(RawSite {
+                        service: design.class.clone(),
+                        op: op.name.clone(),
+                        domain: match design.resolved_title.as_deref() {
+                            Some(title) => entity_domain(db, config, title)
+                                .await
+                                .unwrap_or_else(|| design.module.clone()),
+                            None => design.module.clone(),
+                        },
+                        emits: op.emits.clone(),
+                        is_protected: op.is_protected,
+                        child_bound: true,
+                        entity: None,
+                        arm: EmissionArm::Unknown,
+                        own_writes: BTreeSet::new(),
+                        extra_entities: Vec::new(),
+                    });
+                }
+            }
+        }
+        raw_sites
+    }
+
+    /// The response surface and the writable fields of every bound entity.
+    #[allow(clippy::type_complexity)]
+    async fn entity_surfaces(
+        &self,
+        raw_sites: &[RawSite],
+    ) -> (
+        BTreeMap<(String, String), ProducerEntitySurface>,
+        BTreeMap<(String, String), BTreeSet<String>>,
+    ) {
+        let db = self.db;
+        let config = self.config;
+        let mut entities: BTreeMap<(String, String), ProducerEntitySurface> = BTreeMap::new();
+        let mut writable: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+        let surface_keys: Vec<(String, String)> = raw_sites
+            .iter()
+            .flat_map(|site| {
+                site.entity
+                    .iter()
+                    .map(|title| (site.domain.clone(), title.clone()))
+                    .chain(site.extra_entities.iter().cloned())
+            })
+            .collect();
+        for key in surface_keys {
+            if entities.contains_key(&key) {
+                continue;
+            }
+            let (site_domain, title) = (&key.0, key.1.as_str());
+            let context = match build_dto_context(db, title, site_domain, config).await {
+                Ok(context) => context,
+                Err(error) => {
+                    // The planner reports R9 for a missing surface; the cause
+                    // must not vanish with it (issue #898).
+                    crate::events::model::warn_once(
+                        &format!("producer-surface:{site_domain}:{title}"),
+                        &format!(
+                            "events producer: `{title}` (domain `{}`) has no `{{Entity}}Response` \
+                             surface — building its DTO context failed: {error}",
+                            *site_domain
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let mut surface = surface_from_context(&context, title, site_domain);
+            // The natural-key / surrogate-identity alternatives (#821): the
+            // graph's `id`-marked features (the DTO's synthetic `id` is the
+            // storage key; W1 names the declared column).
+            if let Ok(properties) = db.get_properties(title).await {
+                surface.alt_identities = properties
+                    .iter()
+                    .filter(|prop| prop.is_id && prop.rust_field_name() != "id")
+                    .map(|prop| prop.rust_field_name().clone())
+                    .collect();
+            }
+            let mut can_write: BTreeSet<String> = context
+                .fields
+                .iter()
+                .filter(|field| !context.immutable_fields.contains(&field.name))
+                .map(|field| field.name.clone())
+                .collect();
+            for child in &context.child_dtos {
+                if !child.is_media {
+                    can_write.insert(child.field_name.clone());
+                }
+            }
+            writable.insert(key.clone(), can_write);
+            entities.insert(key, surface);
+        }
+        (entities, writable)
     }
 }
 
@@ -135,41 +401,7 @@ impl ProducerSource for GraphProducerSource<'_> {
             crate::events::model::declared_channels_with(db, dialect.as_ref(), &self.transport)
                 .await
                 .map_err(|e| e.to_string())?;
-        // Event → bound DSL channels (fanout targets). Trigger-only and
-        // unbound channels never publish.
-        let mut publish_targets: BTreeMap<String, Vec<ProducerChannel>> = BTreeMap::new();
-        let mut cf_events: BTreeSet<String> = BTreeSet::new();
-        for channel in &channels {
-            if matches!(channel.transport, Transport::CloudflareQueues(_)) {
-                cf_events.extend(
-                    channel
-                        .publications
-                        .iter()
-                        .filter(|p| matches!(p.source, PublicationSource::Application))
-                        .map(|p| p.event.clone()),
-                );
-            }
-            let Transport::Pgmq(pgmq) = &channel.transport else {
-                continue;
-            };
-            for publication in &channel.publications {
-                if !matches!(publication.source, PublicationSource::Application) {
-                    continue;
-                }
-                let targets = publish_targets
-                    .entry(publication.event.clone())
-                    .or_default();
-                if targets.iter().any(|target| target.name == channel.name) {
-                    continue;
-                }
-                targets.push(ProducerChannel {
-                    name: channel.name.clone(),
-                    name_snake: codegraph_naming::to_snake_case(&channel.name),
-                    enum_name: channel_enum_name(&channel.name),
-                    queue: pgmq.queue.clone(),
-                });
-            }
-        }
+        let (publish_targets, mut cf_events) = publish_targets(&channels);
         let design_surface = DddDesignSurface::from_graph(db).await.ok();
         let render_context = BodyRenderContext {
             workers_topology: self.workers_topology,
@@ -177,205 +409,9 @@ impl ProducerSource for GraphProducerSource<'_> {
             ..Default::default()
         };
 
-        let mut raw_sites: Vec<RawSite> = Vec::new();
-        // (domain, title) → the route set (one lowering pass per entity).
-        let mut routes_cache: HashMap<(String, String), Result<Vec<_>, String>> = HashMap::new();
+        let raw_sites = self.raw_sites(&models, &type_suffix, &render_context).await;
 
-        for model in &models {
-            for service in &model.services {
-                // The `.ddd` module is a grouping, not a domain: the bound
-                // entity's own domain keys every lookup below (crewbase#101).
-                // The module name stands in only when no entity is bound.
-                let module = service.module.clone();
-                for op in &service.operations {
-                    if op.emits.is_empty() {
-                        continue;
-                    }
-                    if op.is_protected {
-                        raw_sites.push(RawSite {
-                            service: service.name.clone(),
-                            op: op.name.clone(),
-                            domain: module.clone(),
-                            emits: op.emits.clone(),
-                            is_protected: true,
-                            child_bound: false,
-                            entity: None,
-                            arm: EmissionArm::Unknown,
-                            own_writes: BTreeSet::new(),
-                            extra_entities: Vec::new(),
-                        });
-                        continue;
-                    }
-                    // A composite (issue #1104) routes on its first step's
-                    // entity.
-                    let bound_op = if op.is_composite() {
-                        crate::ddd::service_ops::step_operation(model, &op.steps[0]).unwrap_or(op)
-                    } else {
-                        op
-                    };
-                    let entity = bind_entity(model, bound_op, db, &type_suffix).await;
-                    let mut extra_entities: Vec<(String, String)> = Vec::new();
-                    let domain = match &entity {
-                        Some(title) => entity_domain(db, config, title)
-                            .await
-                            .unwrap_or_else(|| module.clone()),
-                        None => module.clone(),
-                    };
-                    let mut own_writes: BTreeSet<String> = op
-                        .params
-                        .iter()
-                        .map(|param| codegraph_naming::to_snake_case(&param.name))
-                        .collect();
-                    let arm = match &entity {
-                        Some(title) => {
-                            let key = (domain.clone(), title.clone());
-                            let routes = match routes_cache.get(&key) {
-                                Some(routes) => routes.clone(),
-                                None => {
-                                    let routes = routes_for_entity(
-                                        db,
-                                        config,
-                                        &domain,
-                                        title,
-                                        &render_context,
-                                    )
-                                    .await;
-                                    routes_cache.insert(key.clone(), routes.clone());
-                                    routes
-                                }
-                            };
-                            match routes {
-                                Err(_) => EmissionArm::Unknown,
-                                Ok(routes) => match routes_ref(&routes, &op.name) {
-                                    Some(route) => {
-                                        if let ExecutionKind::Body { plan } = &route.execution {
-                                            for assigned in &plan.assigned_fields {
-                                                own_writes.insert(codegraph_naming::to_snake_case(
-                                                    assigned,
-                                                ));
-                                            }
-                                        }
-                                        if let ExecutionKind::Composite { plan } = &route.execution
-                                        {
-                                            extra_entities = plan
-                                                .steps
-                                                .iter()
-                                                .map(|step| {
-                                                    (step.domain.clone(), step.entity_title.clone())
-                                                })
-                                                .collect();
-                                            EmissionArm::Composite(composite_emission(op, plan))
-                                        } else {
-                                            classify_arm(&route.execution)
-                                        }
-                                    }
-                                    None => EmissionArm::Unknown,
-                                },
-                            }
-                        }
-                        None => EmissionArm::Unknown,
-                    };
-                    raw_sites.push(RawSite {
-                        service: service.name.clone(),
-                        op: op.name.clone(),
-                        domain: domain.clone(),
-                        emits: op.emits.clone(),
-                        is_protected: false,
-                        child_bound: false,
-                        entity,
-                        arm,
-                        own_writes,
-                        extra_entities,
-                    });
-                }
-            }
-            // Aggregate child operations (`children <Root> { … }`) are
-            // declared on the ROOT design but act on the child — v1 has no
-            // child-scoped publishing site (R4 `child-bound`).
-            for design in &model.designs {
-                for op in &design.child_operations {
-                    if op.emits.is_empty() {
-                        continue;
-                    }
-                    raw_sites.push(RawSite {
-                        service: design.class.clone(),
-                        op: op.name.clone(),
-                        domain: match design.resolved_title.as_deref() {
-                            Some(title) => entity_domain(db, config, title)
-                                .await
-                                .unwrap_or_else(|| design.module.clone()),
-                            None => design.module.clone(),
-                        },
-                        emits: op.emits.clone(),
-                        is_protected: op.is_protected,
-                        child_bound: true,
-                        entity: None,
-                        arm: EmissionArm::Unknown,
-                        own_writes: BTreeSet::new(),
-                        extra_entities: Vec::new(),
-                    });
-                }
-            }
-        }
-
-        // Resolve the response surfaces (one per distinct bound entity).
-        let mut entities: BTreeMap<(String, String), ProducerEntitySurface> = BTreeMap::new();
-        let mut writable: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-        let surface_keys: Vec<(String, String)> = raw_sites
-            .iter()
-            .flat_map(|site| {
-                site.entity
-                    .iter()
-                    .map(|title| (site.domain.clone(), title.clone()))
-                    .chain(site.extra_entities.iter().cloned())
-            })
-            .collect();
-        for key in surface_keys {
-            if entities.contains_key(&key) {
-                continue;
-            }
-            let (site_domain, title) = (&key.0, key.1.as_str());
-            let context = match build_dto_context(db, title, site_domain, config).await {
-                Ok(context) => context,
-                Err(error) => {
-                    // The planner reports R9 for a missing surface; the cause
-                    // must not vanish with it (issue #898).
-                    crate::events::model::warn_once(
-                        &format!("producer-surface:{site_domain}:{title}"),
-                        &format!(
-                            "events producer: `{title}` (domain `{}`) has no `{{Entity}}Response` \
-                             surface — building its DTO context failed: {error}",
-                            *site_domain
-                        ),
-                    );
-                    continue;
-                }
-            };
-            let mut surface = surface_from_context(&context, title, site_domain);
-            // The natural-key / surrogate-identity alternatives (#821): the
-            // graph's `id`-marked features (the DTO's synthetic `id` is the
-            // storage key; W1 names the declared column).
-            if let Ok(properties) = db.get_properties(title).await {
-                surface.alt_identities = properties
-                    .iter()
-                    .filter(|prop| prop.is_id && prop.rust_field_name() != "id")
-                    .map(|prop| prop.rust_field_name().clone())
-                    .collect();
-            }
-            let mut can_write: BTreeSet<String> = context
-                .fields
-                .iter()
-                .filter(|field| !context.immutable_fields.contains(&field.name))
-                .map(|field| field.name.clone())
-                .collect();
-            for child in &context.child_dtos {
-                if !child.is_media {
-                    can_write.insert(child.field_name.clone());
-                }
-            }
-            writable.insert(key.clone(), can_write);
-            entities.insert(key, surface);
-        }
+        let (mut entities, writable) = self.entity_surfaces(&raw_sites).await;
 
         // Machine facts (the state field + its DTO type) and the per-site
         // own-write/state joins.

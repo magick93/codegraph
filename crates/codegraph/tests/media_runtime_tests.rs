@@ -1169,6 +1169,10 @@ async fn media_plane_end_to_end_over_rustfs() {
 }
 
 /// The legs. Kept out of the test body so setup/teardown stay readable.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn run_legs(
     base: &str,
     target: &PgTarget,

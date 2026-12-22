@@ -14,6 +14,7 @@ use crate::error::Result;
 
 /// Collects UI fields from graph properties, applying standard classification
 /// and codelist value resolution. Shared across page, form, and type generators.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub async fn collect_ui_fields(
     db: &dyn GraphQuerier,
     schema_title: &str,

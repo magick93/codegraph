@@ -163,6 +163,7 @@ async fn generate_fixture() -> (Fixture, PathBuf) {
 /// contract files carry the constant `20_` prefix; slots 01/03/04/08 are the fixed
 /// authn/authz convention (08 = the ops api-suite stage-8 file, named in
 /// `[hurl].skip` so the main loop never runs it).
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 fn expected_hurl_files() -> Vec<(&'static str, String)> {
     let widget_part: String =
         r#"# hurl_contract: inventory.widget_part — API contract (generated; do not edit).

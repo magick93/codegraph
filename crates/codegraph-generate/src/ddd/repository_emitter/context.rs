@@ -50,6 +50,10 @@ const MAX_CHILD_DEPTH: usize = 10;
 /// parent back-ref FK — pass `Some(target_table)` to project onto it
 /// instead of deriving a `{parent}_{feature}` child-table name.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "straight-line assembly of one render context"
+)]
 async fn build_child_table_info(
     db: &dyn GraphQuerier,
     prop: &codegraph_core::types::PropertyNode,
@@ -374,6 +378,7 @@ pub(crate) struct ClassificationContext<'a> {
 /// This is the core property-classification loop extracted from `query_entity_tree`.
 /// It walks each property and, based on its `RefClassificationKind`, decides whether
 /// to emit a direct column (TreeColumn) or a child table (ChildTableInfo).
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(crate) async fn build_columns_and_children(
     db: &dyn GraphQuerier,
     props: &[codegraph_core::types::PropertyNode],

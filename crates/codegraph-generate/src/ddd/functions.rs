@@ -121,6 +121,7 @@ impl DomainGenerator for FunctionsGenerator {
         DomainGeneratorKind::Functions
     }
 
+    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -1474,6 +1475,10 @@ fn emit_functions_api_rs(
 /// sql-bound function whose modeled body did not lower — its migration
 /// stub raises, so the endpoint answers 501 naming the migration.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one template written out as Rust pushes"
+)]
 fn emit_function_endpoint(
     code: &mut CodeWriter,
     domain: &str,

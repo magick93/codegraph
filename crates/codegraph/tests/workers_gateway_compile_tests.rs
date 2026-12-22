@@ -49,6 +49,10 @@ async fn workers_gateway_auth_surface_compiles() {
     check_gateway(false).await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn check_gateway(with_extension_points: bool) {
     // ── Fixture: workers topology + extension points, cornucopia provider ──
     let pay_run = codegraph_core::types::SchemaNode {

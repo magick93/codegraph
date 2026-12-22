@@ -268,6 +268,7 @@ async fn drive(root: &Path, output: &Path) {
 }
 
 /// Assemble the scratch crate and return its root.
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 async fn scratch_crate() -> (TempDir, PathBuf) {
     let fixture_root = tempfile::tempdir().unwrap();
     copy_fixture(fixture_root.path());

@@ -192,51 +192,9 @@ impl BuildPlan {
         };
         registry.validate_profile(&validation_profile)?;
 
-        let mut entity_gens = Vec::new();
-        let mut domain_gens = Vec::new();
-        let mut global_gens = Vec::new();
-        let mut post_gen_scripts = Vec::new();
+        let selection = GeneratorSelection::from_sections(&expanded_sections, registry);
 
-        let mut section_names: Vec<&String> = expanded_sections.keys().collect();
-        section_names.sort();
-        for section_name in section_names {
-            let section = &expanded_sections[section_name];
-            if section.generators.is_empty() {
-                continue;
-            }
-            for gen_name in &section.generators {
-                // Issue #897: a retired generator still parses (old profiles
-                // keep loading) but never joins the plan.
-                if let Some(reason) = super::capabilities::retired_generator_reason(gen_name) {
-                    eprintln!(
-                        "warning: profile: generator \"{gen_name}\" in [{section_name}] is retired \
-                         and will not run — {reason}. Remove it from the profile."
-                    );
-                    continue;
-                }
-                let cap = registry.get(gen_name).expect("already validated");
-                match cap.kind {
-                    GeneratorKind::Entity => {
-                        if !entity_gens.contains(gen_name) {
-                            entity_gens.push(gen_name.clone());
-                        }
-                    }
-                    GeneratorKind::Domain => {
-                        if !domain_gens.contains(gen_name) {
-                            domain_gens.push(gen_name.clone());
-                        }
-                    }
-                    GeneratorKind::Global => {
-                        if !global_gens.contains(gen_name) {
-                            global_gens.push(gen_name.clone());
-                        }
-                    }
-                }
-            }
-            if !section.scripts.is_empty() {
-                post_gen_scripts.push((section_name.clone(), section.scripts.clone()));
-            }
-        }
+        let features = &profile.features;
 
         // Parse database_target from features (default: Postgres)
         let database_target = profile
@@ -247,11 +205,7 @@ impl BuildPlan {
             .unwrap_or_default();
 
         // Parse fern sdk features
-        let has_fern = profile
-            .features
-            .get("fern_sdk")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let has_fern = lenient_bool(features, "fern_sdk");
         let fern_sdk_languages: Vec<String> = profile
             .features
             .get("fern_sdk_languages")
@@ -264,11 +218,7 @@ impl BuildPlan {
             .unwrap_or_else(|| vec!["typescript".to_string()]);
 
         // Parse emdash plugin feature
-        let has_emdash = profile
-            .features
-            .get("emdash_plugins")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let has_emdash = lenient_bool(features, "emdash_plugins");
 
         // Parse persistence_provider from features (default: SeaOrm)
         let persistence_provider = profile
@@ -280,56 +230,36 @@ impl BuildPlan {
 
         // Parse deployment_topology from features (default: Monolith).
         // Unlike persistence_provider, unknown values are a hard error.
-        let deployment_topology = match profile.features.get("deployment_topology") {
-            Some(v) => {
-                let s = v.as_str().ok_or_else(|| {
-                    Error::Config("feature \"deployment_topology\" must be a string".to_string())
-                })?;
-                DeploymentTopology::from_config(s)?
-            }
-            None => DeploymentTopology::default(),
-        };
+        let deployment_topology = strict_str(features, "deployment_topology")?
+            .map(DeploymentTopology::from_config)
+            .transpose()?
+            .unwrap_or_default();
 
         // Parse dependency_strategy from features (issue #347; default: Rev
         // = byte-identical). Same strictness as deployment_topology: unknown
         // values are a hard error (a typo must not silently flip the emitted
         // dependency shape) and a non-string value is a parse error naming
         // the key.
-        let dependency_strategy = match profile.features.get("dependency_strategy") {
-            Some(v) => {
-                let s = v.as_str().ok_or_else(|| {
-                    Error::Config("feature \"dependency_strategy\" must be a string".to_string())
-                })?;
-                DependencyStrategy::from_config(s)?
-            }
-            None => DependencyStrategy::default(),
-        };
+        let dependency_strategy = strict_str(features, "dependency_strategy")?
+            .map(DependencyStrategy::from_config)
+            .transpose()?
+            .unwrap_or_default();
 
         // Parse event_envelope from features (issue #609; default: Native
         // = byte-identical). Same strictness as deployment_topology:
         // unknown values are a hard error and a non-string value is a
         // parse error naming the key.
-        let event_envelope = match profile.features.get("event_envelope") {
-            Some(v) => {
-                let s = v.as_str().ok_or_else(|| {
-                    Error::Config("feature \"event_envelope\" must be a string".to_string())
-                })?;
-                EnvelopeVariant::from_config(s)?
-            }
-            None => EnvelopeVariant::default(),
-        };
+        let event_envelope = strict_str(features, "event_envelope")?
+            .map(EnvelopeVariant::from_config)
+            .transpose()?
+            .unwrap_or_default();
 
         // The DSL channel substrate (issue #543; default pgmq =
         // byte-identical). Strict like event_envelope.
-        let events_transport = match profile.features.get("events_transport") {
-            Some(v) => {
-                let s = v.as_str().ok_or_else(|| {
-                    Error::Config("feature \"events_transport\" must be a string".to_string())
-                })?;
-                EventsTransport::from_config(s)?
-            }
-            None => EventsTransport::default(),
-        };
+        let events_transport = strict_str(features, "events_transport")?
+            .map(EventsTransport::from_config)
+            .transpose()?
+            .unwrap_or_default();
 
         // API-key authorization modes (issue #635).
         let api_key_authz = ApiKeyAuthz::from_features(&profile.features)?;
@@ -338,101 +268,28 @@ impl BuildPlan {
         // #615) from features (default: false = byte-identical). Same
         // strictness as ux_rules: a non-bool value is a parse error
         // naming the key.
-        let event_idempotency = match profile.features.get("event_idempotency") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"event_idempotency\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
-        let auth_api_routes = match profile.features.get("auth_api_routes") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"auth_api_routes\" must be a boolean".to_string())
-            })?,
-            None => true,
-        };
-        let db_pipelining = match profile.features.get("db_pipelining") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"db_pipelining\" must be a boolean".to_string())
-            })?,
-            None => true,
-        };
-        let db_statement_functions = match profile.features.get("db_statement_functions") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"db_statement_functions\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
-        let case_workflows_preview = match profile.features.get("case_workflows_preview") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"case_workflows_preview\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
-        let case_workflows_runtime = match profile.features.get("case_workflows_runtime") {
-            Some(v) => CaseWorkflowsRuntime::from_config(v.as_str().ok_or_else(|| {
-                Error::Config("feature \"case_workflows_runtime\" must be a string".to_string())
-            })?)?,
-            None => CaseWorkflowsRuntime::default(),
-        };
-        let event_archive = match profile.features.get("event_archive") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"event_archive\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let event_idempotency = strict_bool(features, "event_idempotency", false)?;
+        let auth_api_routes = strict_bool(features, "auth_api_routes", true)?;
+        let db_pipelining = strict_bool(features, "db_pipelining", true)?;
+        let db_statement_functions = strict_bool(features, "db_statement_functions", false)?;
+        let case_workflows_preview = strict_bool(features, "case_workflows_preview", false)?;
+        let case_workflows_runtime = strict_str(features, "case_workflows_runtime")?
+            .map(CaseWorkflowsRuntime::from_config)
+            .transpose()?
+            .unwrap_or_default();
+        let event_archive = strict_bool(features, "event_archive", false)?;
         // Events producer planner (issue #820 slice a; default false =
         // byte-identical). Strict like the other booleans: a non-bool value
         // is a parse error naming the key.
-        let events_producer = match profile.features.get("events_producer") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"events_producer\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let events_producer = strict_bool(features, "events_producer", false)?;
 
-        // Cloudflare Queues are a Workers binding (issue #543): there is no
-        // Cloudflare Queue outside a Worker, and the consumption shape is the
-        // worker's `#[event(queue)]` entry point.
-        if events_transport == EventsTransport::CloudflareQueues {
-            if deployment_topology != DeploymentTopology::Workers {
-                return Err(Error::Config(
-                    "events_transport = \"cloudflare_queues\" requires \
-                     deployment_topology = \"workers\" (a Cloudflare Queue is a Worker \
-                     binding)"
-                        .to_string(),
-                ));
-            }
-            // Both key on the pgmq `msg_id` the drain reads — a Cloudflare
-            // Queue message has none. A recorded v1 deferral, never a silent
-            // no-op.
-            for (flag, on) in [
-                ("event_idempotency", event_idempotency),
-                ("event_archive", event_archive),
-            ] {
-                if on {
-                    return Err(Error::Config(format!(
-                        "events_transport = \"cloudflare_queues\" does not support \
-                         {flag} = true yet: the ledger keys on the pgmq message id, which a \
-                         Cloudflare Queue message does not carry"
-                    )));
-                }
-            }
-        }
-
-        // Topology × provider rule: the workers scaffold emits per-domain
-        // Cloudflare Worker crates whose wasm32 slice cannot link SeaORM
-        // (sqlx/mio do not compile to wasm32-unknown-unknown). Cornucopia is
-        // the only supported persistence provider for workers topology.
-        if deployment_topology == DeploymentTopology::Workers
-            && persistence_provider != PersistenceProvider::Cornucopia
-        {
-            return Err(Error::Config(format!(
-                "workers topology requires the cornucopia persistence provider \
-                 (deployment_topology = \"workers\" with persistence_provider = \
-                 \"{}\" is not supported)",
-                persistence_provider.as_str()
-            )));
-        }
+        check_events_transport(
+            events_transport,
+            deployment_topology,
+            event_idempotency,
+            event_archive,
+        )?;
+        check_workers_provider(deployment_topology, persistence_provider)?;
 
         // Hooks × topology (issue #509): the #502 refusal is RETIRED — the
         // lifecycle-hooks surface is persistence-agnostic since the
@@ -455,112 +312,58 @@ impl BuildPlan {
         };
 
         // Parse namespace_layout from features (default: false = flat).
-        let namespace_layout = profile
-            .features
-            .get("namespace_layout")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let namespace_layout = lenient_bool(features, "namespace_layout");
 
         // Parse ux_rules from features (default: false = byte-identical).
         // Unlike namespace_layout's lenient swallow, a non-bool value is a
         // parse error naming the key (the flag gates an output plane, so a
         // typo'd `ux_rules = "yes"` must not silently disable it).
-        let ux_rules = match profile.features.get("ux_rules") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"ux_rules\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let ux_rules = strict_bool(features, "ux_rules", false)?;
 
         // Parse expr_ir from features (issue #278; default: false).
-        let expr_ir = profile
-            .features
-            .get("expr_ir")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let expr_ir = lenient_bool(features, "expr_ir");
 
         // Parse ifml_e2e_auth from features (issue #463; default: false).
-        let ifml_e2e_auth = profile
-            .features
-            .get("ifml_e2e_auth")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let ifml_e2e_auth = lenient_bool(features, "ifml_e2e_auth");
 
         // Parse ifml_remote_functions from features (issue #557; default:
         // false). Like ux_rules, a non-bool value is a parse error naming
         // the key — the flag gates an output plane, so a typo'd
         // `ifml_remote_functions = "yes"` must not silently disable it.
-        let ifml_remote_functions = match profile.features.get("ifml_remote_functions") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"ifml_remote_functions\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let ifml_remote_functions = strict_bool(features, "ifml_remote_functions", false)?;
 
         // Parse entity_remote_functions from features (issue #574 S2;
         // default: false). Same non-bool-is-an-error rule as the IFML flag.
-        let entity_remote_functions = match profile.features.get("entity_remote_functions") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"entity_remote_functions\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let entity_remote_functions = strict_bool(features, "entity_remote_functions", false)?;
 
         // Parse entity_form from features (issue #580; default: false).
         // Same non-bool-is-an-error rule: the flag gates an output plane.
-        let entity_form = match profile.features.get("entity_form") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"entity_form\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let entity_form = strict_bool(features, "entity_form", false)?;
 
         // Parse ui_live_queries from features (issue #574 S4c; default:
         // false). Same non-bool-is-an-error rule. The live-query plane
         // also requires entity_remote_functions (the streams ride the
         // remote modules); emission gates on BOTH.
-        let ui_live_queries = match profile.features.get("ui_live_queries") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"ui_live_queries\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let ui_live_queries = strict_bool(features, "ui_live_queries", false)?;
 
         // Parse ifml_tanstack_forms from features (issue #580; default:
         // false). Same non-bool-is-an-error rule.
-        let ifml_tanstack_forms = match profile.features.get("ifml_tanstack_forms") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                Error::Config("feature \"ifml_tanstack_forms\" must be a boolean".to_string())
-            })?,
-            None => false,
-        };
+        let ifml_tanstack_forms = strict_bool(features, "ifml_tanstack_forms", false)?;
 
         // Parse testid_module from features (issue #468 W3; default: false).
-        let testid_module = profile
-            .features
-            .get("testid_module")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let testid_module = lenient_bool(features, "testid_module");
 
         // Parse structural_gates from features (issue #468; default: false).
-        let structural_gates = profile
-            .features
-            .get("structural_gates")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let structural_gates = lenient_bool(features, "structural_gates");
 
         // Parse public_operations_rls from features (issue #279; default: false).
-        let public_operations_rls = profile
-            .features
-            .get("public_operations_rls")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let public_operations_rls = lenient_bool(features, "public_operations_rls");
 
         Ok(BuildPlan {
-            entity_generators: entity_gens,
-            domain_generators: domain_gens,
-            global_generators: global_gens,
-            post_gen_scripts,
+            entity_generators: selection.entity,
+            domain_generators: selection.domain,
+            global_generators: selection.global,
+            post_gen_scripts: selection.post_gen_scripts,
             ifml_frameworks: profile.ifml_frameworks.clone(),
             template_pack_path: profile.template_pack_path.clone(),
             database_target,
@@ -782,4 +585,155 @@ pub(crate) fn same_generator(a: &str, b: &str) -> bool {
         && a.bytes()
             .zip(b.bytes())
             .all(|(x, y)| x == y || (matches!(x, b'-' | b'_') && matches!(y, b'-' | b'_')))
+}
+
+/// The generators and scripts a profile's sections select, deduplicated in
+/// section-name order.
+#[derive(Default)]
+struct GeneratorSelection {
+    entity: Vec<String>,
+    domain: Vec<String>,
+    global: Vec<String>,
+    post_gen_scripts: Vec<(String, Vec<String>)>,
+}
+
+impl GeneratorSelection {
+    /// Sort every listed generator by kind. The sections must already have
+    /// passed [`CapabilityRegistry::validate_profile`].
+    fn from_sections(
+        sections: &HashMap<String, ResolvedSection>,
+        registry: &CapabilityRegistry,
+    ) -> Self {
+        let mut selection = Self::default();
+
+        let mut section_names: Vec<&String> = sections.keys().collect();
+        section_names.sort();
+        for section_name in section_names {
+            let section = &sections[section_name];
+            if section.generators.is_empty() {
+                continue;
+            }
+            for gen_name in &section.generators {
+                // Issue #897: a retired generator still parses (old profiles
+                // keep loading) but never joins the plan.
+                if let Some(reason) = super::capabilities::retired_generator_reason(gen_name) {
+                    eprintln!(
+                        "warning: profile: generator \"{gen_name}\" in [{section_name}] is retired \
+                         and will not run — {reason}. Remove it from the profile."
+                    );
+                    continue;
+                }
+                let cap = registry.get(gen_name).expect("already validated");
+                match cap.kind {
+                    GeneratorKind::Entity => {
+                        if !selection.entity.contains(gen_name) {
+                            selection.entity.push(gen_name.clone());
+                        }
+                    }
+                    GeneratorKind::Domain => {
+                        if !selection.domain.contains(gen_name) {
+                            selection.domain.push(gen_name.clone());
+                        }
+                    }
+                    GeneratorKind::Global => {
+                        if !selection.global.contains(gen_name) {
+                            selection.global.push(gen_name.clone());
+                        }
+                    }
+                }
+            }
+            if !section.scripts.is_empty() {
+                selection
+                    .post_gen_scripts
+                    .push((section_name.clone(), section.scripts.clone()));
+            }
+        }
+        selection
+    }
+}
+
+/// A feature that gates output: a value of the wrong type is an error naming
+/// the key, so a typo cannot silently switch a plane off.
+fn strict_bool(features: &toml::Table, key: &str, default: bool) -> Result<bool> {
+    match features.get(key) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| Error::Config(format!("feature \"{key}\" must be a boolean"))),
+        None => Ok(default),
+    }
+}
+
+/// [`strict_bool`] for a string feature; `None` when the key is absent.
+fn strict_str<'a>(features: &'a toml::Table, key: &str) -> Result<Option<&'a str>> {
+    features
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| Error::Config(format!("feature \"{key}\" must be a string")))
+        })
+        .transpose()
+}
+
+/// An older feature whose wrongly typed value has always read as off.
+fn lenient_bool(features: &toml::Table, key: &str) -> bool {
+    features.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Cloudflare Queues are a Workers binding (issue #543): there is no
+/// Cloudflare Queue outside a Worker, and the consumption shape is the
+/// worker's `#[event(queue)]` entry point.
+fn check_events_transport(
+    events_transport: EventsTransport,
+    deployment_topology: DeploymentTopology,
+    event_idempotency: bool,
+    event_archive: bool,
+) -> Result<()> {
+    if events_transport == EventsTransport::CloudflareQueues {
+        if deployment_topology != DeploymentTopology::Workers {
+            return Err(Error::Config(
+                "events_transport = \"cloudflare_queues\" requires \
+                 deployment_topology = \"workers\" (a Cloudflare Queue is a Worker \
+                 binding)"
+                    .to_string(),
+            ));
+        }
+        // Both key on the pgmq `msg_id` the drain reads — a Cloudflare
+        // Queue message has none. A recorded v1 deferral, never a silent
+        // no-op.
+        for (flag, on) in [
+            ("event_idempotency", event_idempotency),
+            ("event_archive", event_archive),
+        ] {
+            if on {
+                return Err(Error::Config(format!(
+                    "events_transport = \"cloudflare_queues\" does not support \
+                     {flag} = true yet: the ledger keys on the pgmq message id, which a \
+                     Cloudflare Queue message does not carry"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Topology × provider rule: the workers scaffold emits per-domain
+/// Cloudflare Worker crates whose wasm32 slice cannot link SeaORM
+/// (sqlx/mio do not compile to wasm32-unknown-unknown). Cornucopia is
+/// the only supported persistence provider for workers topology.
+fn check_workers_provider(
+    deployment_topology: DeploymentTopology,
+    persistence_provider: PersistenceProvider,
+) -> Result<()> {
+    if deployment_topology == DeploymentTopology::Workers
+        && persistence_provider != PersistenceProvider::Cornucopia
+    {
+        return Err(Error::Config(format!(
+            "workers topology requires the cornucopia persistence provider \
+             (deployment_topology = \"workers\" with persistence_provider = \
+             \"{}\" is not supported)",
+            persistence_provider.as_str()
+        )));
+    }
+    Ok(())
 }

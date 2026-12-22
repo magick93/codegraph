@@ -1,9 +1,12 @@
 # Clippy configuration (workspace root).
 #
-# too-many-lines threshold (issue #751): the lint is enabled with
-# `-D clippy::too_many_lines` in the CI lint job. The default of 100 lines
-# flags ~500 functions in this codebase (mostly long template-context
-# builders); 400 keeps the enforced population to the genuinely oversized
-# generation routines (12 sites at the time the lint landed, each carrying
-# a `TODO(#751)` allow + tracked follow-up).
-too-many-lines-threshold = 400
+# too-many-lines-threshold: `clippy::too_many_lines` is denied in the CI lint
+# job. Over this limit a function either splits by phase (read, decide,
+# render) or states why its length is harmless:
+#
+#     #[expect(clippy::too_many_lines, reason = "straight-line assembly")]
+#
+# Use `expect`, never `allow`: an expectation that no longer applies fails the
+# build, so the list of exceptions can only shrink. See AGENTS.md, "Size
+# budgets".
+too-many-lines-threshold = 250

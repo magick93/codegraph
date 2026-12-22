@@ -42,10 +42,6 @@ const ALLOWED_OVER_LIMIT: &[(&str, &str)] = &[
         "build_page_context + friends; split per component kind",
     ),
     (
-        "crates/codegraph/src/init/commands.rs",
-        "init/doctor/add-domain command surface; split per subcommand",
-    ),
-    (
         "crates/codegraph-generate/src/ddd/body_lower.rs",
         "#662 statement-body lowering; split stmt/expr lowering",
     ),

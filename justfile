@@ -27,7 +27,7 @@ ci-local: lint test audit ops
 default: ci-local
 
 # CI lint job: check + fmt --check + clippy -D warnings (including the
-# #751 file/function size lint — the thresholds live in clippy.toml).
+# function size lint — the limit and its rule live in clippy.toml).
 lint:
     cargo check --workspace
     cargo fmt --all -- --check

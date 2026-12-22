@@ -761,6 +761,10 @@ async fn apply_band(client: &Client, migrations: &Path, base_user: &str) {
 /// session bundle, and assert hydration + tenancy + the soft-delete contract.
 #[tokio::test]
 #[ignore = "needs Postgres (DATABASE_URL or the docker fallback); see the module docs"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn cornucopia_includes_hydrate_under_rls() {
     // ── 1. Generate the fixture (the include plane is default ON) ──
     let (_fixture, output) = generate(PROFILE).await;

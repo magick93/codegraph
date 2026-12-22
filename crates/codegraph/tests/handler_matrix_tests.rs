@@ -834,6 +834,7 @@ fn with_execution_blocks(ctx: &mut Value) {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 fn cases() -> Vec<Case> {
     let mut out: Vec<Case> = Vec::new();
 

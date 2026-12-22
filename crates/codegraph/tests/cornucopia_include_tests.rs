@@ -41,6 +41,10 @@ fn assert_parses(path: &Path) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn cornucopia_include_hydration_plane_is_wired_end_to_end() {
     let (_fixture, output) = generate(PROFILE).await;
 

@@ -23,6 +23,10 @@ use super::dto::{
 const MAX_CHILD_DTO_DEPTH: usize = 10;
 
 /// Recursively build a `ChildDtoContext` for a ValueObject property.
+#[expect(
+    clippy::too_many_lines,
+    reason = "straight-line assembly of one render context"
+)]
 pub(super) async fn build_child_dto(
     db: &dyn GraphQuerier,
     prop: &PropertyNode,

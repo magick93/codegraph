@@ -13,6 +13,7 @@ const DENIAL_REDIRECT_TIMEOUT_MS: u32 = 5_000;
 // ── Page-class rendering ─────────────────────────────────────────────────────
 
 /// The `tests/pages/{view-kebab}-page.ts` content for one view.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) fn render_pom_page(pom: &ViewPom) -> String {
     let denial_presentation = pom.auth_enabled
         && pom.denial_target.is_some()

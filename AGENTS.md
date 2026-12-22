@@ -766,7 +766,7 @@ every emitted type resolves within the generated tree:
   The repo's `tests/fixtures` CandidateType carries the 7 formerly-bare
   class-typed fields.
 - **Doctor seam section**: `codegraph doctor --mox-files` prints every
-  body-less op via `bodyless_op_seams()` (pub, in `init/commands.rs`) as
+  body-less op via `bodyless_op_seams()` (pub, in `init/doctor/model_files.rs`) as
   `INFO mox — body-less op <pkg>::<Class>::<op>` — INFO only.
 - **Op parameters are in scope (issue #916)**: an `expr` body reads its
   parameters beside the class features (a parameter shadows a same-named
@@ -6642,7 +6642,7 @@ service, gate logs artifact on failure) — PR CI stays node-free.
 ### IFML doctor gate (issue #468 phase 1)
 
 `--ifml-files` rides `codegraph doctor` (`check_ifml_files` in
-`crates/codegraph/src/init/commands.rs`): each file goes through the
+`crates/codegraph/src/init/doctor/design_files.rs`): each file goes through the
 front door (`ifml_compile::compile_and_check_ifml` — issue #591), the
 SAME gather → compile → check path the ingest uses, so doctor and ingest
 cannot drift. Parse and compile errors are hard failures, and so is every
@@ -11843,8 +11843,13 @@ title plus `defaults.type_suffix`.
 
 ### Size budgets (issue #751)
 
-- **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. Seven pre-existing over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).
-- **Functions ≤ 400 lines.** `clippy::too_many_lines` is enforced via `-D clippy::too_many_lines` in the CI lint job, with `too-many-lines-threshold = 400` in the workspace `clippy.toml` (the default 100 flags ~500 functions here; 300 flags 17). All twelve pre-existing `#[allow(clippy::too_many_lines)] // TODO(#751)` markers were retired by PR #755 (wave 1) — zero allows remain under `crates/*/src`; a function outgrowing 400 lines must split, never re-allow. The build-script-generated `embedded_templates.rs` carries its allow at generation time (`crates/codegraph-generate/build.rs`).
+- **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. The over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).
+- **Functions ≤ 250 lines.** `clippy::too_many_lines` is denied in the CI lint job (`too-many-lines-threshold` in the workspace `clippy.toml`). Over the limit a function must either **split by phase** (read, decide, render) or **state why its length is harmless**.
+  - Why 250: above it about 4 in 10 functions are decision-heavy, where a missed case hides easily; below it about 1 in 7 are, and a lower limit would mostly force cosmetic splits of straight-line assembly.
+  - Exceptions use `#[expect(clippy::too_many_lines, reason = "…")]`, never `#[allow]`: an expectation that no longer applies fails the build, so the list only shrinks. Valid lasting reasons are straight-line assembly, data written out, and a linear test scenario. Decision-heavy functions say `split pending: #1121`.
+  - A long `async fn` also has a runtime cost: its poll frame has overflowed the 2 MiB test-thread stack (`driver/workflows/run.rs`, `service_ops/routes.rs`).
+  - `clippy::cognitive_complexity` is deliberately off (a nursery lint; clippy calls it unreliable).
+  - The build-script-generated `embedded_templates.rs` carries its own allow (`crates/codegraph-generate/build.rs`).
 
 ### Type registry lifecycle (issue #746)
 

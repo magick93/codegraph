@@ -235,6 +235,7 @@ pub fn write_extras(svelte: &Path) -> Result<(), String> {
 /// [`write_extras`] and the #574 S2 entity gate. They accept the props the
 /// generator passes (data, fields, testid, onclick, bind:open, children
 /// snippet) and render children + data-testids so selectors work.
+#[expect(clippy::too_many_lines, reason = "a fixture written out as data")]
 pub fn write_shadcn_stubs(svelte: &Path) -> Result<(), String> {
     // Gate-owned stub components for the shadcn-svelte pack. They accept the
     // props the generator passes to mapped components (data, fields, testid,

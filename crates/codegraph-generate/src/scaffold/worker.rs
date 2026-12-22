@@ -853,6 +853,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         GlobalGeneratorKind::WorkerScaffold
     }
 
+    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,

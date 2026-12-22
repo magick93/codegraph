@@ -38,6 +38,7 @@ impl fmt::Display for ApiModelIngestStats {
 /// 4. Creates an HttpEndpoint node with method + path template
 /// 5. Creates edges: BindsToSchema, HasOperation, OutputBoundTo, HasInteraction, BindsHttpEndpoint
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
+#[expect(clippy::too_many_lines, reason = "one ingest step per API node family")]
 pub async fn ingest_api_model(
     db: &dyn GraphIngestor,
     config: &DomainConfig,

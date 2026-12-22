@@ -720,6 +720,10 @@ impl RepositoryImplEmitter {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one template written out as Rust pushes"
+    )]
     fn emit_batch_fetch_method(
         &self,
         tree: &EntityTree,

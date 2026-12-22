@@ -521,6 +521,7 @@ async fn run_workers_inner(config: &OpsConfig, args: &WorkersArgs) -> OpsResult<
 /// everything down afterwards (both success and failure paths). `reused_ports`
 /// (`--reuse`) lists ports served by registry-known prior processes — those
 /// are NOT spawned, but the gateway still routes to them.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 async fn run_boot_and_tests(
     config: &OpsConfig,
     counters: &mut TestCounters,

@@ -346,6 +346,7 @@ pub async fn build_router_context(
 
 /// [`build_router_context`] with the caller's service-op render context, so
 /// the router generator can share its boundary cache across domains.
+#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 async fn router_context(
     db: &dyn GraphQuerier,
     domain: &str,

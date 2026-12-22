@@ -3909,6 +3909,10 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
 
 #[tokio::test]
 #[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn generated_worker_with_statement_functions_checks() {
     let _tree = TREE_LOCK.lock().await;
     let mock = build_worker_fixture().await;

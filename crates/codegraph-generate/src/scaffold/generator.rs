@@ -403,6 +403,10 @@ impl GlobalGenerator for ScaffoldGenerator {
         GlobalGeneratorKind::Scaffold
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one render per scaffold file, in order"
+    )]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,

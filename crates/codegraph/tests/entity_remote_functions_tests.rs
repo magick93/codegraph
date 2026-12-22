@@ -175,6 +175,10 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn entity_remote_functions_flag_emits_the_server_side_plane() {
     let (_fixture, ui) = generate(true).await;
 

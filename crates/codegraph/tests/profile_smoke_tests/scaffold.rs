@@ -140,6 +140,10 @@ cron_triggers = ["0 0 * * *"]
 /// per-domain + workspace + gateway file set, and that the wrangler.toml files
 /// parse as TOML with the expected hyperdrive/service-binding entries.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear scenario: each step needs the state the last one left"
+)]
 async fn workers_topology_generates_worker_scaffold_and_gateway() {
     let (mock, config, tera, output_dir) = workers_scaffold_test_setup();
     let domain_types_tmp = tempfile::TempDir::new().unwrap();
