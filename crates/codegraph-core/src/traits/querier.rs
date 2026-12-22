@@ -55,9 +55,9 @@ pub trait GraphQuerier: Send + Sync {
     /// 2. **Derived `refers` children** (issue #312) — entities targeted by
     ///    this schema's array-of-entity-ref properties (the
     ///    `Schema -[:HasProperty]-> Property {is_array: true}
-    ///    -[:ItemsOf]-> Schema` chain). The array-of-entity-ref lowering
-    ///    puts the FK on the CHILD table (`{parent}_id`), so the target is
-    ///    the child. Only entity targets resolve here: value-object
+    ///    -[:ItemsOf]-> Schema` chain). This is navigation, not storage: a
+    ///    `refers` array is usually a junction table with no column on the
+    ///    target (issue #1046). Only entity targets resolve here: value-object
     ///    (`contains`) arrays materialize as composition child tables and
     ///    codelist arrays as codelist FKs — different planes — and
     ///    self-references are excluded.
