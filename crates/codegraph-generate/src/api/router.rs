@@ -208,7 +208,7 @@ pub fn strip_type_suffix(title: &str) -> &str {
     strip_suffix(title, "Type")
 }
 
-/// Calculate the nesting depth of an entity given its raw schema title (with "Type" suffix).
+/// Calculate the nesting depth of an entity given its raw schema title.
 pub(crate) fn calculate_nesting_depth(
     entity_name: &str,
     parent_candidates: &[ParentCandidate],
@@ -387,6 +387,8 @@ async fn router_context(
 ) -> Result<RouterContext> {
     let design_surface = DddDesignSurface::from_graph(db).await?;
     let mut entities = Vec::new();
+    // The schema title of each entity, by the same index.
+    let mut titles: Vec<&str> = Vec::new();
     // Maps pg_table_name → entity index (for dedup)
     let mut module_to_idx: HashMap<String, usize> = HashMap::new();
     // Maps schema title (e.g. "LER-RSType") → entity index.
@@ -483,6 +485,7 @@ async fn router_context(
             let entity_idx = entities.len();
             module_to_idx.insert(schema.pg_table_name().clone(), entity_idx);
             title_to_entity_idx.insert(title.clone(), entity_idx);
+            titles.push(title.as_str());
 
             let role = entity_cfg
                 .and_then(|ec| ec.role.clone())
@@ -650,10 +653,9 @@ async fn router_context(
     }
 
     // Warn on entities with nesting depth > 3 (long URLs).
-    for entity in &entities {
+    for (entity, title) in entities.iter().zip(&titles) {
         if entity.role == "child" {
-            let title = format!("{}Type", entity.entity_name);
-            let depth = calculate_nesting_depth(&title, parent_candidates);
+            let depth = calculate_nesting_depth(title, parent_candidates);
             if depth > 3 {
                 tracing::warn!(
                     "Entity '{}' nesting depth is {} (max 3). URL will be long: consider restructuring.",
@@ -674,12 +676,8 @@ async fn router_context(
 
         let mut cross_refs_by_idx: HashMap<usize, Vec<CrossRefInfo>> = HashMap::new();
 
-        for (i, entity) in entities.iter().enumerate() {
-            let schema_title = format!("{}Type", entity.entity_name);
-            let referenced = match db.get_referenced_schemas(&schema_title).await {
-                Ok(refs) => refs,
-                Err(_) => continue,
-            };
+        for (i, (entity, title)) in entities.iter().zip(&titles).enumerate() {
+            let referenced = db.get_referenced_schemas(title).await?;
 
             let parent_name = entity
                 .parent

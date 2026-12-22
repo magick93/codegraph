@@ -140,15 +140,8 @@ pub async fn resolve_include_paths_for_topology(
             ))
         }
         None => {
-            let resolved = resolve_auto_paths(
-                db,
-                config,
-                domain,
-                schema_title,
-                source_entity_name,
-                source_module,
-            )
-            .await?;
+            let resolved =
+                resolve_auto_paths(db, config, domain, schema_title, source_module).await?;
             Ok(filter_cross_domain_paths(
                 domain,
                 resolved,
@@ -557,7 +550,6 @@ async fn resolve_auto_paths(
     config: &codegraph_config::DomainConfig,
     domain: &str,
     schema_title: &str,
-    source_entity_name: &str,
     source_module: &str,
 ) -> Result<Vec<ResolvedIncludePath>> {
     let mut paths: Vec<ResolvedIncludePath> = Vec::new();
@@ -688,9 +680,8 @@ async fn resolve_auto_paths(
     }
 
     // Source 2: Entity references (cross-refs from referenced_schemas).
-    let schema_title_with_type = format!("{source_entity_name}Type");
     let referenced = db
-        .get_referenced_schemas(&schema_title_with_type)
+        .get_referenced_schemas(schema_title)
         .await
         .unwrap_or_default();
 

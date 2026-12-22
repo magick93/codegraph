@@ -347,6 +347,83 @@ async fn design_search_mounts_the_dedicated_search_route() {
     );
 }
 
+/// A `.mox` class title is usually bare (`Vendor`), a JSON Schema title
+/// usually suffixed (`VendorType`). The spelling must not change the
+/// generated backend: a bare-titled `refers` used to lose its related link
+/// and its auto-discovered `?include=` path.
+#[tokio::test]
+async fn bare_and_suffixed_titles_generate_the_same_backend() {
+    const DOMAINS: &str = r#"
+[defaults]
+operations = ["create", "read", "update", "delete", "list"]
+
+[domains.shop]
+label = "Shop"
+schema_dir = "shop"
+postgres_schema = "shop"
+
+# A config entry turns on `?include=` auto-discovery.
+[domains.shop.entity_config.Product]
+operations = ["create", "read", "update", "delete", "list"]
+"#;
+    let model = |suffix: &str| {
+        format!(
+            "package nz.example.shop
+
+class Vendor{suffix} {{
+    String vendorName
+}}
+
+class Warehouse{suffix} {{
+    String warehouseName
+}}
+
+class Product{suffix} {{
+    String productName
+    refers Vendor{suffix} vendor
+    refers Warehouse{suffix}[0..1] warehouse
+}}
+"
+        )
+    };
+    let mut trees = Vec::new();
+    for suffix in ["", "Type"] {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("domains.toml"), DOMAINS).unwrap();
+        fs::write(root.path().join("shop.mox"), model(suffix)).unwrap();
+        let output = root.path().join("generated");
+        run_pipeline(
+            &root.path().join("domains.toml"),
+            &output,
+            &root.path().join("shop.mox"),
+            &[],
+        )
+        .await;
+        let mut files = collect_files(&output);
+        files.retain(|path, _| path.starts_with("src/") || path.starts_with("migrations/"));
+        trees.push(files);
+    }
+    let handler = read_out(&trees[0], "src/api/shop/product_handler.rs");
+    assert!(
+        handler.contains(r#"linked.with_related("warehouse""#),
+        "the optional reference is linked: {handler}"
+    );
+    assert!(
+        handler.contains("fetch_warehouse_for_product"),
+        "the optional reference is includable: {handler}"
+    );
+    assert_eq!(
+        trees[0].keys().collect::<Vec<_>>(),
+        trees[1].keys().collect::<Vec<_>>()
+    );
+    for (path, bare) in &trees[0] {
+        assert_eq!(
+            bare, &trees[1][path],
+            "{path} depends on the title spelling"
+        );
+    }
+}
+
 // ── determinism ─────────────────────────────────────────────────────────
 
 #[tokio::test]
