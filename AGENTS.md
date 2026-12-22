@@ -12811,6 +12811,20 @@ preserves both.
   refused by the FK (`23503` → 422 since #828) instead of failing on the NOT
   NULL violation SET NULL caused. VO→entity synthetic FKs (always nullable),
   parent/junction CASCADE and hierarchy SET NULL are unchanged.
+- **One representation per many-valued reference (issue #1046)**: `contains`
+  and `refers` arrays share the `ItemsOf` edge, so the parent-candidate scan
+  asks the composition tree's own rule
+  (`querier/composition.rs::is_junction_array`). A `refers X[]` stored as a
+  junction table is NO parent candidate: no `{parent}_id` column on `X`, no
+  CASCADE, no graph-derived nesting. The injected column belongs to
+  `contains X[]` over an entity (CASCADE) and to a configured child. A target
+  that declares the back-reference column itself has no junction, and its FK
+  follows `entity_ref_on_delete`. **Consumer migration**: `X` loses the
+  injected (always NULL unless hand-written) column. The ops harness reports
+  the drop as schema drift for a hand-written migration, and ownership that
+  relied on it needs `contains`, a single `refers` on the child, or
+  `role = "child"` + `parent`. Gate: `cargo test -p codegraph --test
+  refers_array_representation_tests`.
 - Gates: `cargo test -p codegraph --test ddl_fk_target_tests` + the in-crate
   `db::ddl::tests` remap KATs.
 

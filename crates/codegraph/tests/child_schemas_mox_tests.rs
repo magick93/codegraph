@@ -5,7 +5,7 @@
 //! page's child sections (`collect_child_sections`). It historically only
 //! matched the inline `#/$defs` `parent_schema` back-pointer, so mox
 //! `refers S[] items` graphs (parent-side array-of-entity-ref, ItemsOf
-//! edge, FK-on-child lowering) yielded no children — child sections then
+//! edge) yielded no children — child sections then
 //! required explicit `entity_config` (`role = "child"`) authorship.
 //!
 //! These pins cover the three contract surfaces:
@@ -15,8 +15,8 @@
 //!    the ItemsOf chain, Mock via the property `ref_target`), with
 //!    non-children (the reverse direction, codelist arrays) excluded.
 //! 2. **mox-only model, no entity_config** — the child section renders on
-//!    the parent's detail page and the DDL carries the derived child-side
-//!    FK.
+//!    the parent's detail page, and the relationship is stored as a junction
+//!    table.
 //! 3. **Config stays authoritative** — when `entity_config` ALSO declares
 //!    the child, exactly one section renders and the config values
 //!    (`path_segment`) win over graph-derived defaults.
@@ -35,7 +35,7 @@ class TodoListType {
     String name
 
     /// The items on this list — array `refers` is the parent-side child
-    /// declaration (FK lands on the child table).
+    /// declaration (stored as a junction table).
     refers TodoItemType[] items
 }
 
@@ -289,7 +289,7 @@ async fn mox_refers_children_resolve_alike_on_grafeo_and_mock() {
     }
 }
 
-// ── 2. mox-only model: child sections + derived child-side FK ───────────
+// ── 2. mox-only model: child sections over the junction ─────────────────
 
 #[tokio::test]
 async fn mox_only_model_renders_detail_page_child_sections_without_config() {
@@ -342,16 +342,16 @@ async fn mox_only_model_renders_detail_page_child_sections_without_config() {
         "the referenced entity must not render a phantom child section"
     );
 
-    // The FK-on-child lowering is unchanged: todo_item carries the derived
-    // todo_list_id FK (guard — the section rides the same relationship).
+    // The relationship is stored once, as a junction table: todo_item gains
+    // no derived todo_list_id column (issue #1046).
     let ddl: String = files
         .iter()
         .filter(|(path, _)| path.starts_with("migrations/") && path.ends_with(".sql"))
         .map(|(_, content)| content.as_str())
         .collect();
     assert!(
-        ddl.contains("todo_item") && ddl.contains("todo_list_id"),
-        "DDL must keep the derived child-side FK:\n{ddl}"
+        ddl.contains("todo.todo_list_items") && !ddl.contains("fk_todo_item_todo_list_id"),
+        "a refers array must be a junction table only:\n{ddl}"
     );
 }
 

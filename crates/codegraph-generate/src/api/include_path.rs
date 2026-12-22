@@ -951,6 +951,20 @@ async fn resolve_schema_target(
             }
         }
     }
+    //    A `refers X[]` stored as a junction table is no parent candidate
+    //    (issue #1046). It still resolves, so the caller's fetchability gate
+    //    skips the path instead of failing the run.
+    for target in array_item_targets(db, current_source_title).await {
+        let stripped = target
+            .title
+            .strip_suffix(type_suffix)
+            .unwrap_or(&target.title)
+            .to_lowercase();
+        if stripped == seg_lower && target.is_entity {
+            tracing::debug!(target: "resolve_schema", tier=2, child=%target.title, "resolved via ItemsOf");
+            return Ok(target);
+        }
+    }
 
     // 3. PascalCase naming convention — only with graph evidence.
     //    Checks that the source has a property whose $ref target matches the
@@ -1025,7 +1039,24 @@ async fn has_graph_evidence(
             }
         }
     }
-    false
+    array_item_targets(db, source_title)
+        .await
+        .iter()
+        .any(|target| target.title == candidate.title)
+}
+
+/// The schemas `source_title`'s array properties hold (their `ItemsOf`
+/// targets), however the relationship is stored.
+async fn array_item_targets(db: &dyn GraphQuerier, source_title: &str) -> Vec<SchemaNode> {
+    let mut targets = Vec::new();
+    for prop in db.get_properties(source_title).await.unwrap_or_default() {
+        if prop.is_array
+            && let Ok(Some(target)) = db.get_array_item_schema(&prop.name, source_title).await
+        {
+            targets.push(target);
+        }
+    }
+    targets
 }
 
 /// Whether the property backing `fk_column` on `schema_title` is a REQUIRED
