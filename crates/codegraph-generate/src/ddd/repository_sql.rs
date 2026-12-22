@@ -1022,7 +1022,14 @@ fn check_against_schema_inner(
         super::repository_sql_check_text::check_text(statement_body(&plan.source), schema);
     let body = checked.as_str();
     let prefix = format!("{label} ({})", plan.path);
-    let mut refusals = Vec::new();
+    let mut refusals: Vec<String> =
+        super::repository_sql_check_text::table_refusals(statement_body(&plan.source), schema)
+            .into_iter()
+            .map(|refusal| format!("{prefix}: {refusal}"))
+            .collect();
+    if !refusals.is_empty() {
+        return refusals;
+    }
     let options = SchemaValidationOptions {
         check_types: true,
         check_references: true,
@@ -1217,7 +1224,7 @@ mod tests {
         SqlPlan {
             path: "queries/history.sql".to_string(),
             source: "SELECT e.effective_from, e.effective_to, e.hourly_rate\n\
-                     FROM employment e\n\
+                     FROM crew.employment e\n\
                      WHERE e.worker_id = :workerId AND e.grade >= :minGrade;\n"
                 .to_string(),
             capabilities: vec!["ReadEmployment".to_string()],
@@ -1278,7 +1285,7 @@ mod tests {
              SELECT q.\"effective_from\"::date AS \"effective_from\", q.\"effective_to\"::date AS \"effective_to\", q.\"hourly_rate\"::float8 AS \"hourly_rate\"\n\
              FROM (\n\
              \x20   SELECT e.effective_from, e.effective_to, e.hourly_rate\n\
-             \x20   FROM employment e\n\
+             \x20   FROM crew.employment e\n\
              \x20   WHERE e.worker_id = :worker_id AND e.grade >= CAST(:min_grade AS int8)\n\
              ) AS q(\"effective_from\", \"effective_to\", \"hourly_rate\");\n\n"
         );
@@ -1353,13 +1360,13 @@ mod tests {
     fn a_union_inside_a_cte_is_accepted() {
         let plan = two_column_plan(
             "WITH decided AS (\n\
-             SELECT e.effective_from, e.title FROM employment e WHERE e.grade > 1\n\
+             SELECT e.effective_from, e.title FROM crew.employment e WHERE e.grade > 1\n\
              UNION ALL\n\
-             SELECT e.effective_from, e.title FROM employment e WHERE e.grade <= 1\n\
+             SELECT e.effective_from, e.title FROM crew.employment e WHERE e.grade <= 1\n\
              ), merged AS (\n\
              SELECT * FROM decided\n\
              UNION ALL\n\
-             SELECT e.effective_from, e.title FROM employment e\n\
+             SELECT e.effective_from, e.title FROM crew.employment e\n\
              )\n\
              SELECT m.effective_from, m.title FROM merged m;\n",
         );
@@ -1376,13 +1383,57 @@ mod tests {
     fn array_to_string_is_text() {
         let plan = two_column_plan(
             "SELECT e.effective_from, nullif(array_to_string(e.tags, '; '), '') AS title\n\
-             FROM employment e\n\
+             FROM crew.employment e\n\
              UNION ALL\n\
-             SELECT e.effective_from, e.title FROM employment e;\n",
+             SELECT e.effective_from, e.title FROM crew.employment e;\n",
         );
         assert_eq!(
             check_against_schema(&plan, "sql query `R.op`", &schema()),
             Vec::<String>::new()
+        );
+    }
+
+    /// Issue #1115: a read model naming another domain's table spells its
+    /// schema (the serving role's search_path holds no domain schema), and
+    /// the checker resolves the qualified name against that schema.
+    #[test]
+    fn a_schema_qualified_table_is_resolved() {
+        let plan = two_column_plan(
+            "SELECT e.effective_from, e.title FROM crew.employment e WHERE e.grade > 1;\n",
+        );
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_table_qualified_with_another_schema_is_refused() {
+        let plan = two_column_plan("SELECT e.effective_from, e.title FROM payroll.employment e;\n");
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            vec![
+                "sql query `R.op` (queries/history.sql): table `payroll.employment` does not \
+                 exist; `employment` lives in `crew`"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unqualified_table_is_refused_naming_its_schema() {
+        let plan = two_column_plan(
+            "WITH recent AS (SELECT e.effective_from, e.title FROM employment e)\n\
+             SELECT r.effective_from, r.title FROM recent r;\n",
+        );
+        assert_eq!(
+            check_against_schema(&plan, "sql query `R.op`", &schema()),
+            vec![
+                "sql query `R.op` (queries/history.sql): table `employment` is not \
+                 schema-qualified; the serving role's search_path holds no domain schema, so \
+                 write `crew.employment`"
+                    .to_string()
+            ]
         );
     }
 

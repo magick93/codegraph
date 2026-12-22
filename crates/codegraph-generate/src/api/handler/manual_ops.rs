@@ -46,6 +46,8 @@ pub(super) struct ManualOp {
     pub service: String,
     pub op_name: String,
     pub function: String,
+    /// The typed decision functions the op `invokes` (issue #1115).
+    pub decisions: Vec<String>,
 }
 
 /// The entity's manual operations, in route order.
@@ -53,10 +55,15 @@ pub(super) fn manual_routes(routes: &[ServiceOpRoute]) -> Vec<ManualOp> {
     routes
         .iter()
         .filter_map(|route| match &route.execution {
-            ExecutionKind::Manual { function, .. } => Some(ManualOp {
+            ExecutionKind::Manual {
+                function,
+                decisions,
+                ..
+            } => Some(ManualOp {
                 service: route.service.clone(),
                 op_name: route.op_name.clone(),
                 function: function.clone(),
+                decisions: decisions.clone(),
             }),
             _ => None,
         })
@@ -122,6 +129,23 @@ fn signatures(entity_name: &str, ops: &[ManualOp]) -> String {
 
 /// The write-once stub: one function per manual operation, answering 501
 /// until it is implemented.
+/// The stub's doc lines naming the decision services the op invokes, which
+/// the body evaluates itself.
+fn decision_doc(domain: &str, decisions: &[String]) -> String {
+    if decisions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n///\n/// It invokes these decision services, evaluated in process (nothing is\n/// persisted until the body writes):",
+    );
+    for name in decisions {
+        out.push_str(&format!(
+            "\n/// - `crate::domain::{domain}::decisions::services::{name}`"
+        ));
+    }
+    out
+}
+
 pub(super) fn stub(domain: &str, module: &str, entity_name: &str, ops: &[ManualOp]) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -152,7 +176,7 @@ pub(super) fn stub(domain: &str, module: &str, entity_name: &str, ops: &[ManualO
         out.push_str(&format!(
             concat!(
                 "\n",
-                "/// `{service}.{op}`: replace the 501 with the operation's body.\n",
+                "/// `{service}.{op}`: replace the 501 with the operation's body.{decisions}\n",
                 "pub async fn {function}(\n",
                 "    _context: &ManualOpContext<'_, '_>,\n",
                 "    _record: {entity}Response,\n",
@@ -175,6 +199,7 @@ pub(super) fn stub(domain: &str, module: &str, entity_name: &str, ops: &[ManualO
             entity = entity_name,
             domain = domain,
             module = module,
+            decisions = decision_doc(domain, &op.decisions),
         ));
     }
     out
@@ -189,7 +214,19 @@ mod tests {
             service: "PayRunService".to_string(),
             op_name: "calculate".to_string(),
             function: "calculate".to_string(),
+            decisions: vec!["paye".to_string()],
         }]
+    }
+
+    #[test]
+    fn the_stub_lists_the_invoked_decision_services() {
+        let stub = stub("payroll", "pay_run", "PayRun", &ops());
+        assert!(
+            stub.contains(
+                "/// - `crate::domain::payroll::decisions::services::paye`\npub async fn calculate("
+            ),
+            "{stub}"
+        );
     }
 
     #[test]

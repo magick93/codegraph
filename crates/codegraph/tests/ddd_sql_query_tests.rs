@@ -281,7 +281,7 @@ async fn a_misspelled_column_is_refused_by_name() {
         refusals(&sql, true).await,
         vec![
             "sql query `EmploymentRepository.historyFor` (queries/history.sql): Unknown column \
-             'hourly_rat' in table 'pay_rate' (line 8, column 22) [E201]"
+             'hourly_rat' in table 'crew.pay_rate' (line 8, column 22) [E201]"
                 .to_string()
         ]
     );
@@ -289,12 +289,12 @@ async fn a_misspelled_column_is_refused_by_name() {
 
 #[tokio::test]
 async fn a_misspelled_table_is_refused_by_name() {
-    let sql = history_sql().replace("JOIN pay_rate pr", "JOIN pay_rates pr");
+    let sql = history_sql().replace("JOIN crew.pay_rate pr", "JOIN crew.pay_rates pr");
     let refusals = refusals(&sql, true).await;
     assert!(
         refusals
             .iter()
-            .any(|r| r.contains("Unknown table 'pay_rates'") && r.ends_with("[E200]")),
+            .any(|r| r.contains("Unknown table 'crew.pay_rates'") && r.ends_with("[E200]")),
         "{refusals:?}"
     );
 }
@@ -628,7 +628,7 @@ const BAND_TABLE: &str = r#"> # Hours band
 | 2 | >=40        | "full" |
 "#;
 
-const HOURS_SQL: &str = "SELECT 40.0::double precision AS hours_worked\nFROM worker w\nWHERE w.worker_no = :workerNo;\n";
+const HOURS_SQL: &str = "SELECT 40.0::double precision AS hours_worked\nFROM crew.worker w\nWHERE w.worker_no = :workerNo;\n";
 
 /// The fixture design with a single-row checked-SQL read model on the
 /// worker repository and a service that evaluates a decision fed by it

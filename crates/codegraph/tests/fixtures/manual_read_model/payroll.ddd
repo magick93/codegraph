@@ -1,0 +1,21 @@
+import "payroll.mox";
+
+/// A hand-written body's cross-domain read model (issue #1115, item 2): the
+/// payroll repository reads core's rates, many rows, under the request's
+/// session. The rates table lives in the `core` schema, so the statement
+/// names it `core.rate`.
+application Payroll {
+    base demo.payroll
+    module payroll {
+        entity PayRun repository PayRunRepository {
+            findById;
+            save;
+            RateRow[] ratesFor(String worker) sql "queries/rates.sql";
+        }
+
+        dto RateRow {
+            String worker;
+            double hourly;
+        }
+    }
+}

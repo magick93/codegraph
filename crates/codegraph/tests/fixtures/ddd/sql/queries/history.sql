@@ -6,13 +6,13 @@ WITH worker_history AS (
         et.effective_from,
         et.effective_to,
         pr.hourly_rate
-    FROM employment e
-    JOIN employment_worker ew ON ew.employment_id = e.id
-    JOIN worker w ON w.id = ew.worker_id
-    JOIN employment_terms_employment ete ON ete.employment_id = e.id
-    JOIN employment_terms et ON et.id = ete.employment_terms_id
-    JOIN pay_rate_employment pre ON pre.employment_id = e.id
-    JOIN pay_rate pr ON pr.id = pre.pay_rate_id
+    FROM crew.employment e
+    JOIN crew.employment_worker ew ON ew.employment_id = e.id
+    JOIN crew.worker w ON w.id = ew.worker_id
+    JOIN crew.employment_terms_employment ete ON ete.employment_id = e.id
+    JOIN crew.employment_terms et ON et.id = ete.employment_terms_id
+    JOIN crew.pay_rate_employment pre ON pre.employment_id = e.id
+    JOIN crew.pay_rate pr ON pr.id = pre.pay_rate_id
     WHERE w.worker_no = :workerId
 )
 SELECT effective_from, effective_to, hourly_rate

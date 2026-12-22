@@ -675,6 +675,14 @@ pub(crate) fn route_decision_calls(
     execution: &crate::ddd::service_ops::ExecutionKind,
     record_load: bool,
 ) -> Result<Vec<DecisionCall>, String> {
+    // A hand-written body evaluates its services itself, through the typed
+    // `decisions::services` functions (issue #1115): nothing is lowered.
+    if matches!(
+        execution,
+        crate::ddd::service_ops::ExecutionKind::Manual { .. }
+    ) {
+        return Ok(Vec::new());
+    }
     let output_members: &[String] = match execution {
         crate::ddd::service_ops::ExecutionKind::Evaluate { plan } => &plan.members,
         _ => &[],
@@ -1206,12 +1214,13 @@ pub(crate) async fn domain_decision_keys(
 /// module, if any, is removed and nothing is emitted.
 pub(crate) async fn domain_decision_files(
     db: &dyn GraphQuerier,
+    config: &codegraph_config::DomainConfig,
     entity_titles: &[String],
-    type_suffix: &str,
     tera: &tera::Tera,
     _project: &ProjectConfig,
     module_dir: &Path,
 ) -> crate::error::Result<Vec<GeneratedFile>> {
+    let type_suffix = config.defaults.type_suffix.as_str();
     let models = db.get_ddd_models().await?;
     let keyed = if models
         .iter()
@@ -1238,8 +1247,24 @@ pub(crate) async fn domain_decision_files(
         .map(|(n, (_, node))| crate::cases::executor::embed_decision_model(node, n))
         .collect();
     let keys: Vec<String> = keyed.iter().map(|(key, _)| key.clone()).collect();
-    let files =
+    let mut files =
         crate::cases::executor::render_decision_models(tera, &embedded, false, Some(&keys))?;
+    // Issue #1115: the typed services a hand-written body calls in process.
+    let wanted = manual_invoked_services(db, config, &models, entity_titles).await;
+    let services = crate::ddd::decisions_typed::services_module(
+        &keyed
+            .iter()
+            .map(|(key, node)| (key.clone(), node.model_json.clone()))
+            .collect::<Vec<_>>(),
+        &wanted,
+    )
+    .map_err(crate::error::Error::Config)?;
+    if let Some(module) = files
+        .iter_mut()
+        .find(|file| file.relative == "decisions.rs")
+    {
+        module.content.push_str(&services);
+    }
     Ok(files
         .into_iter()
         .map(|file| GeneratedFile {
@@ -1247,6 +1272,52 @@ pub(crate) async fn domain_decision_files(
             content: file.content,
         })
         .collect())
+}
+
+/// The `(model, service)` pairs the domain's `implemented = "manual"` ops
+/// `invokes` (issue #1115): the services the hand-written body evaluates
+/// itself, through the typed `decisions::services` functions.
+async fn manual_invoked_services(
+    db: &dyn GraphQuerier,
+    config: &codegraph_config::DomainConfig,
+    models: &[DddModelGraph],
+    entity_titles: &[String],
+) -> Vec<crate::ddd::decisions_typed::WantedService> {
+    let mut wanted = Vec::new();
+    for model in models {
+        for service in &model.services {
+            for op in &service.operations {
+                if op.is_protected
+                    || op.decision_refs.is_empty()
+                    || !crate::ddd::service_ops::manual_config(config, &service.name, &op.name)
+                {
+                    continue;
+                }
+                let Some(bound) = crate::ddd::service_ops::bind_entity(
+                    model,
+                    op,
+                    db,
+                    &config.defaults.type_suffix,
+                )
+                .await
+                else {
+                    continue;
+                };
+                if !entity_titles.contains(&bound) {
+                    continue;
+                }
+                for reference in &op.decision_refs {
+                    if let Some(key) = &reference.contract {
+                        wanted.push(crate::ddd::decisions_typed::WantedService {
+                            key: key.clone(),
+                            service: reference.service.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    wanted
 }
 
 /// Whether any `.ddd` op of the graph invokes a decision service — the

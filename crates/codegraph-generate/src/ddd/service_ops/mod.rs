@@ -108,6 +108,7 @@ pub use execution::RouteShape;
 pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};
 pub(crate) use routes::{bind_entity, schema_title_for_class};
+pub(crate) use self_guard::manual_config;
 pub use types::{
     ApiKeyGate, BoundaryPayloadPlan, ChildAction, ChildParentLoad, CompositeBinding, CompositePlan,
     CompositeStep, EvaluatePlan, ExecutionKind, ExecutionRenderFacts, FreshFixtureGuard,

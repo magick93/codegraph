@@ -1,0 +1,6 @@
+package demo.payroll
+
+class PayRun {
+    String worker
+    double total
+}

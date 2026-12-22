@@ -932,7 +932,14 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   CTE's UNION — reported by crewbase as E216 "left 1, right 9" — passes on
   the pinned polyglot for every shape tried, and is pinned by
   `repository_sql::tests::a_union_inside_a_cte_is_accepted`; the exact
-  failing query is still to be supplied. **`dto_boundaries` is implied (issue #979)**: `domain_types_scaffold`
+  failing query is still to be supplied. **Tables are schema-qualified
+  (issue #1115)**: the serving role's search_path is `public, extensions`,
+  so the statement names every table `schema.table` (`core.rate`). polyglot
+  matches a table by name alone, so
+  `repository_sql_check_text::table_refusals` refuses, by name, an
+  unqualified domain table (naming the schema to write) and a qualifier the
+  table does not live in. Other qualified names (`pgmq.*`, platform tables)
+  and CTE names are left alone. **`dto_boundaries` is implied (issue #979)**: `domain_types_scaffold`
   declares `pub mod dto;` from the graph alone, so a plan carrying the
   scaffold but not `dto_boundaries` still runs it (WARN naming the
   generator; the `evt_events` "implied beats omitted" precedent in
@@ -2555,7 +2562,7 @@ must take the same bump when they land; no live leg yet drives the stale
   `route_generator::tests::hydration_layouts_are_integrated_only` +
   `self_guard::tests::the_client_copy_reads_the_records_own_field_with_the_exempt_roles`.
 
-### Hand-written operation bodies (issue #1115, slice 1)
+### Hand-written operation bodies (issue #1115, items 1–3)
 
 A service operation whose logic is code, not a `.ddd` statement body (a pay
 run calculation), runs INSIDE the generated route, so it needs no credential
@@ -2605,12 +2612,52 @@ parse error).
   generated_app_with_manual_operation_bodies_compiles` (SeaORM: a committed
   body writing through `update_in` on the unit) + `worker_wasm_compile_tests
   -- --ignored` (the fixture's `calculate`, cornucopia, native + wasm32).
-- **Not yet** (issue #1115 items 2–5): many-row checked-SQL read models
-  callable from the body, decision services as plain in-process functions,
-  bulk writes of contained lists and sibling aggregates in one statement,
-  and running the body on the domain queue / a Workflow under the
-  initiating request's session. The body can already do (2) and (4) through
-  the generated `*_in` handlers, one statement at a time.
+- **Read models (item 2)**: every DD10 checked-SQL operation of a
+  repository already has a query-handler pair `{op}` / `{op}_in(tx, ..)`;
+  a `dto Row[]` return gives `Vec<Row>`. The body calls
+  `context.state.{d}_{m}_queries.{op}_in(context.unit, ..)`, so the read
+  joins the request's transaction and RLS session. The statement may read
+  another domain's tables (one database), named `schema.table` (see the
+  DD10 section). Under workers, declare the read model on a repository of
+  the worker's own domain: its query slot is the only one in that AppState.
+  Checked SQL is cornucopia-only (SeaORM refuses it by name).
+- **Decision services (item 3)**: a manual op's `invokes` is a
+  declaration, not a lowering (`route_decision_calls` returns nothing for
+  `ExecutionKind::Manual`). `ddd/decisions_typed.rs` appends a `services`
+  module to the domain's `decisions.rs` with one typed function per invoked
+  service:
+  `crate::domain::{d}::decisions::services::{service}(&{Service}Input) ->
+  Result<{Service}Output, DecisionError>`.
+  - Fields follow the DMN names (snake_case, `serde(rename)`), typed
+    through `phero_type_to_rust`.
+  - A compound decision gets a `{Service}{Decision}` struct.
+  - A type it cannot name is `serde_json::Value`.
+  - `Decimal` travels as a JSON number (the generated crates serialize it as
+    a string, which FEEL would not read as a number).
+  - The function runs the module's own `evaluate` (the one dsntk
+    evaluator). A null output is `DecisionError::NoRuleMatched`. Nothing is
+    persisted.
+  - The write-once stub lists the invoked functions. An unresolvable
+    `invokes` on a manual op is a named `service_op_guard` refusal.
+  - Trees without manual decision ops are byte-identical.
+- **Gates (items 2–3)**:
+  - `ddd_decision_chain_tests ::
+    a_manual_operation_calls_its_decision_services_in_process`.
+  - `service_ops_compile_gate -- --ignored
+    generated_app_with_design_decisions_compiles_and_evaluates`: the
+    committed `tests/fixtures/manual_decisions` body chains two typed
+    services, and the example evaluates them through the real engine.
+  - `worker_wasm_compile_tests -- --ignored`: the worker body calls
+    `labels_for_in` and `note_for_name`, native + wasm32.
+  - `manual_read_model_runtime_tests -- --ignored` (ops `runtime` shard,
+    `just ops-manual-read-model`): a payroll read model over `core.rate`,
+    executed as `app_user`, returns every row in order, and another org
+    sees none of them.
+- **Not yet** (issue #1115 items 4–5): bulk writes of contained lists and
+  sibling aggregates in one statement, and running the body on the domain
+  queue / a Workflow under the initiating request's session. The body can
+  already write through the generated `*_in` handlers, one statement at a
+  time.
 
 ### The collection add loads the parent first (issue #692)
 

@@ -22,7 +22,7 @@ use polyglot_sql::expressions::{Cast, DataType, Expression, Paren};
 use polyglot_sql::validation::{
     ValidationSchema, mapping_schema_from_validation_schema_with_dialect,
 };
-use polyglot_sql::{DialectType, annotate_types};
+use polyglot_sql::{DialectType, ExpressionWalk, annotate_types};
 
 /// The statement the schema check should validate: `body` with every
 /// `date - date` wrapped as an integer, or `body` unchanged when the
@@ -103,4 +103,72 @@ fn int() -> DataType {
         length: None,
         integer_spelling: false,
     }
+}
+
+/// The table references of `body` that cannot resolve at runtime (issue
+/// #1115). The serving role's search_path holds no domain schema
+/// (`public, extensions`), so a read model must spell every table as
+/// `schema.table`, and polyglot matches a table by name alone, so a wrong
+/// schema would otherwise pass the check. A name the statement's own `WITH`
+/// clause defines is a CTE, not a table. A statement that does not parse
+/// yields nothing here: the schema validation reports it.
+pub(crate) fn table_refusals(body: &str, schema: &ValidationSchema) -> Vec<String> {
+    let Ok(expression) = polyglot_sql::parse_one(body, DialectType::PostgreSQL) else {
+        return Vec::new();
+    };
+    let ctes: std::collections::BTreeSet<String> = expression
+        .find_all(|e| matches!(e, Expression::Cte(_)))
+        .into_iter()
+        .filter_map(|e| match e {
+            Expression::Cte(cte) => Some(cte.alias.name.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let mut refusals = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for node in expression.find_all(|e| matches!(e, Expression::Table(_))) {
+        let Expression::Table(table) = node else {
+            continue;
+        };
+        let name = table.name.name.to_ascii_lowercase();
+        let qualifier = table.schema.as_ref().map(|s| s.name.to_ascii_lowercase());
+        if !seen.insert((qualifier.clone(), name.clone())) {
+            continue;
+        }
+        let schemas: Vec<&str> = schema
+            .tables
+            .iter()
+            .filter(|t| t.name.eq_ignore_ascii_case(&name))
+            .filter_map(|t| t.schema.as_deref())
+            .collect();
+        match qualifier {
+            None if ctes.contains(&name) => {}
+            // An unknown table is the schema validation's refusal.
+            None if schemas.is_empty() => {}
+            None => refusals.push(format!(
+                "table `{name}` is not schema-qualified; the serving role's search_path holds \
+                 no domain schema, so write {}",
+                schemas
+                    .iter()
+                    .map(|s| format!("`{s}.{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )),
+            Some(qualifier) if schemas.iter().any(|s| s.eq_ignore_ascii_case(&qualifier)) => {}
+            Some(qualifier) if schemas.is_empty() => {
+                // Not a domain table (pgmq, a platform table): left to the
+                // database.
+                let _ = qualifier;
+            }
+            Some(qualifier) => refusals.push(format!(
+                "table `{qualifier}.{name}` does not exist; `{name}` lives in {}",
+                schemas
+                    .iter()
+                    .map(|s| format!("`{s}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+    refusals
 }
