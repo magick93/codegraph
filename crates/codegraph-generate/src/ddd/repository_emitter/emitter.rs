@@ -1036,10 +1036,6 @@ impl RepositoryImplEmitter {
         let composite_range = db.get_composite_range(schema_title).await.ok().flatten();
         let range_bounds = crate::composite_range::range_bounds(db, schema_title).await;
 
-        // Collect all raw field names to detect collisions when stripping _code suffix.
-        let all_field_names: std::collections::HashSet<String> =
-            props.iter().map(|p| p.rust_field_name().clone()).collect();
-
         // Query the graph for all entity titles so we can detect when a
         // ValueObject property actually targets an entity (FK column, not child table).
         let entity_titles: std::collections::HashSet<String> =
@@ -1078,7 +1074,6 @@ impl RepositoryImplEmitter {
             composite_range: &composite_range,
             range_bounds: &range_bounds,
             consumed_fields: &consumed_fields,
-            all_field_names: &all_field_names,
             entity_titles: &entity_titles,
             workflow_managed: &workflow_managed,
             media_fields: &media_fields,

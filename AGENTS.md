@@ -9245,7 +9245,7 @@ byte-identical when off) turns a GET into ONE statement, on both providers:
   (`update_returning`, `create_returning`, `optimistic_lock` — an action
   passes `None` for the expected version) and come from
   `statement_fns::ReturningWrites::decide`, the rule the command generator
-  uses to emit those methods (`routes.rs::returning_writes`, gated on
+  uses to emit those methods (`entity_facts.rs::returning_writes`, gated on
   `BodyRenderContext.statement_functions`). Publishing ops (#820) call
   `update_with_events_returning`: the same function call, but on the unit's
   own transaction (`Tx::fn_tx_conn`, cornucopia — never the fresh source;
@@ -11846,7 +11846,7 @@ title plus `defaults.type_suffix`.
 - **Files ≤ 2,000 lines.** Enforced by `crates/codegraph/tests/file_length_contract.rs` — a plain test in the CI `test` job (clippy has no file-length lint) walking `crates/*/src/**/*.rs`. The over-limit files are allow-listed in that test as tracked follow-ups; a stale allow entry (its file now under the limit) FAILS the test, so the list can only shrink. Integration-test directories (`crates/*/tests/`) and nested fixture src trees (`crates/review/generated-candidate/**`, `crates/*/tests/fixtures/**`) are out of scope (generator output, not hand-maintained source). When a file outgrows the limit, split it into a directory module — `ddd/service_ops/` and `db/ddl/query/` are the reference shapes (mod.rs re-exports preserve every public path).
 - **Functions ≤ 250 lines.** `clippy::too_many_lines` is denied in the CI lint job (`too-many-lines-threshold` in the workspace `clippy.toml`). Over the limit a function must either **split by phase** (read, decide, render) or **state why its length is harmless**.
   - Why 250: above it about 4 in 10 functions are decision-heavy, where a missed case hides easily; below it about 1 in 7 are, and a lower limit would mostly force cosmetic splits of straight-line assembly.
-  - Exceptions use `#[expect(clippy::too_many_lines, reason = "…")]`, never `#[allow]`: an expectation that no longer applies fails the build, so the list only shrinks. Valid lasting reasons are straight-line assembly, data written out, and a linear test scenario. Decision-heavy functions say `split pending: #1121`.
+  - Exceptions use `#[expect(clippy::too_many_lines, reason = "…")]`, never `#[allow]`: an expectation that no longer applies fails the build, so the list only shrinks. Valid lasting reasons are straight-line assembly, data written out, and a linear test scenario. A decision-heavy function is split instead (issue #1121 split the ones that were over).
   - A long `async fn` also has a runtime cost: its poll frame has overflowed the 2 MiB test-thread stack (`driver/workflows/run.rs`, `service_ops/routes.rs`).
   - `clippy::cognitive_complexity` is deliberately off (a nursery lint; clippy calls it unreliable).
   - The build-script-generated `embedded_templates.rs` carries its own allow (`crates/codegraph-generate/build.rs`).

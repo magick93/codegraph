@@ -297,34 +297,112 @@ pub(crate) fn build_domain_generators(
 /// Build the global generator set: fixed core generators, the topology-
 /// dependent scaffold, feature-gated extras, IFML generators per framework,
 /// and integration generators when extension points are configured.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerator>> {
-    let output_dir = ctx.output_dir;
-    // Push-covered entity refs ("domain.table") — the entities whose command
-    // layer carries notify call sites (issue #503). Pull-only points never
-    // notify. Derived once here: the dispatcher module emission, the worker
-    // scaffold's per-domain dispatch gating (#553), and the command-plane
-    // injection all consume the SAME set.
-    let push_covered: std::collections::HashSet<String> = ctx
-        .ext_points
-        .map(|ext| {
-            ext.points
-                .values()
-                .filter(|def| {
-                    def.directions
-                        .contains(&codegraph_ext_points::Direction::Push)
-                })
-                .flat_map(|def| def.entities.iter().cloned())
-                .collect()
+    let push_covered_domains = push_covered_domains(ctx);
+    let mut global_gens = platform_generators(ctx);
+    global_gens.push(app_scaffold_generator(ctx, &push_covered_domains));
+    global_gens.extend(ui_generators(ctx));
+    global_gens.extend(app_generators(ctx));
+    global_gens.extend(policy_and_tooling_generators(ctx));
+
+    let mut global_gens: Vec<Box<dyn GlobalGenerator>> = global_gens
+        .into_iter()
+        .filter(|generator| runs_global(ctx, generator.name()))
+        .filter(|generator| {
+            generator
+                .supported_targets()
+                .map(|targets| targets.contains(&ctx.current_target))
+                .unwrap_or(true)
         })
-        .unwrap_or_default();
-    // The domains owning at least one push-covered entity — each one's
-    // worker crate carries the dispatcher module (issue #553).
-    let push_covered_domains: std::collections::HashSet<String> = push_covered
-        .iter()
+        .collect::<Vec<_>>();
+
+    if ctx.ifml_frameworks.is_empty() {
+        global_gens.extend(ifml_generators(ctx, "svelte"));
+    }
+    for fw in &ctx.ifml_frameworks {
+        global_gens.extend(ifml_generators(ctx, fw));
+    }
+    global_gens.extend(integration_generators(ctx, &push_covered_domains));
+    global_gens
+}
+
+/// The domains owning at least one push-covered entity (an entity of a point
+/// whose directions carry push — its command layer has notify call sites,
+/// issue #503). Pull-only points never notify. Each domain's worker crate
+/// carries the dispatcher module (issue #553); the dispatcher emission and
+/// the worker scaffold's dispatch gating consume the SAME set.
+fn push_covered_domains(ctx: &GeneratorContext<'_>) -> std::collections::HashSet<String> {
+    let Some(ext) = ctx.ext_points else {
+        return Default::default();
+    };
+    ext.points
+        .values()
+        .filter(|def| {
+            def.directions
+                .contains(&codegraph_ext_points::Direction::Push)
+        })
+        .flat_map(|def| def.entities.iter().cloned())
         .filter_map(|entity| entity.split('.').next().map(str::to_string))
-        .collect();
-    let mut global_gens: Vec<Box<dyn GlobalGenerator>> = vec![
+        .collect()
+}
+
+/// The crate root the domain-types files land in.
+fn domain_types_base(ctx: &GeneratorContext<'_>) -> std::path::PathBuf {
+    ctx.domain_types_base
+        .unwrap_or(ctx.output_dir)
+        .to_path_buf()
+}
+
+/// Whether the graph-gated `dto_boundaries` generator runs although the plan
+/// omits it (issue #979): the domain-types scaffold declares `pub mod dto;`
+/// from the graph alone, so a profile that predates the generator must not
+/// drop it (E0583).
+fn dto_boundaries_implied(ctx: &GeneratorContext<'_>) -> bool {
+    ctx.build_plan.is_some_and(|plan| {
+        !plan.has_global_gen("dto_boundaries") && plan.has_global_gen("domain_types_scaffold")
+    })
+}
+
+/// Whether the run's plan — or something the generated tree already refers
+/// to — asks for the global generator.
+fn runs_global(ctx: &GeneratorContext<'_>, name: &str) -> bool {
+    // The workers topology swap (above) replaces the monolith
+    // scaffold with the per-worker scaffold + gateway — the plan may
+    // gate it under either spelling: the profile-facing "scaffold"
+    // (profiles.toml lists the monolith name) or the explicit
+    // "worker_scaffold".
+    if ctx.workers_topology && name == "worker_scaffold" {
+        return ctx.plan_has_global("worker_scaffold") || ctx.plan_has_global("scaffold");
+    }
+    match name {
+        // .evt inputs imply the events module: the graph-driven scaffold gate
+        // (`has_events`) declares `pub mod events;` whenever the architecture
+        // is non-empty, so a profile that predates `evt_events` (init
+        // templates before #456) must not silently drop the generator — the
+        // generated lib would declare a module with no files (E0583).
+        "evt_events" => true,
+        "dto_boundaries" => dto_boundaries_implied(ctx) || ctx.plan_has_global(name),
+        // Their input is the flag (the `[functions]` bindings of issue #450,
+        // `[media]`, a machine, a case), not the generator list: each is
+        // presence-gated inside, so it runs on every plan.
+        "functions_sql" | "media_storage" | "machine_kernel" | "case_runtime" => true,
+        "capability_write_rls" => ctx.plan_has_entity("ddl") || ctx.plan_has_global(name),
+        // An event-exposed function implies the drain home its consumers
+        // dispatch through — the spawn without the module would be E0433.
+        "webhook_dispatch" => {
+            ctx.plan_has_global(name)
+                || ctx.config.functions.iter().any(|(_, binding)| {
+                    binding.exposure == codegraph_config::FunctionExposure::Event
+                })
+        }
+        _ => ctx.plan_has_global(name),
+    }
+}
+
+/// The database platform and the API documents.
+fn platform_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerator>> {
+    let output_dir = ctx.output_dir;
+    vec![
         Box::new(
             db::basejump_setup::BasejumpSetupGenerator::new(output_dir)
                 .with_dialect(ctx.make_dialect()),
@@ -350,173 +428,156 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
         Box::new(api::openapi::OpenApiGenerator::new(output_dir)) as Box<dyn GlobalGenerator>,
         Box::new(api::contract::ApiContractIndexGenerator::new(output_dir))
             as Box<dyn GlobalGenerator>,
-    ];
+    ]
+}
 
-    // The monolith scaffold (src/main.rs, src/server.rs, root Cargo.toml,
-    // etc.) is gated off in workers topology: the workers scaffold generators
-    // (step 3) own the per-domain worker crate and gateway scaffolds plus the
-    // workspace Cargo.toml, and a root-level monolith Cargo.toml / src/ would
-    // collide with them.  In monolith topology it keeps its original position
-    // in the generator list so monolith output stays byte-identical.
+/// The app scaffold of the run's topology. The monolith scaffold
+/// (src/main.rs, src/server.rs, root Cargo.toml, etc.) is gated off under
+/// workers: the workers scaffold owns the per-domain worker crate and gateway
+/// scaffolds plus the workspace Cargo.toml, and a root-level monolith
+/// Cargo.toml / src/ would collide with them.
+fn app_scaffold_generator(
+    ctx: &GeneratorContext<'_>,
+    push_covered_domains: &std::collections::HashSet<String>,
+) -> Box<dyn GlobalGenerator> {
     if ctx.workers_topology {
-        global_gens.push(Box::new(
-            scaffold::worker::WorkerScaffoldGenerator::new(output_dir)
+        return Box::new(
+            scaffold::worker::WorkerScaffoldGenerator::new(ctx.output_dir)
                 .with_push_covered_domains(push_covered_domains.clone()),
-        ) as Box<dyn GlobalGenerator>);
-    } else {
-        global_gens.push(Box::new(
-            scaffold::generator::ScaffoldGenerator::new(
-                output_dir,
-                ctx.capabilities.has(Capability::Webhooks),
-                ctx.capabilities.has(Capability::Reports),
-                ctx.capabilities.has(Capability::Grpc),
-                ctx.capabilities.has(Capability::Cli),
-                ctx.capabilities.has(Capability::TestGen),
-                ctx.capabilities.has(Capability::Fern),
-                ctx.capabilities.has(Capability::AuthRateLimit),
-                ctx.capabilities.has(Capability::AdminCli),
-                &ctx.migration_strategy,
-            )
-            .with_seed(ctx.capabilities.has(Capability::Seed)),
-        ) as Box<dyn GlobalGenerator>);
+        );
     }
-
-    global_gens.push(Box::new(ui::scaffold::UiScaffoldGenerator::new(
-        output_dir,
-        ctx.ext_points.is_some(),
-        ctx.capabilities.has(Capability::Webhooks),
-    )) as Box<dyn GlobalGenerator>);
-    global_gens
-        .push(Box::new(ui::types::UiTypeGenerator::new(output_dir)) as Box<dyn GlobalGenerator>);
-    // One testid vocabulary (issue #468 W3): emits `ui/src/lib/testids.js`
-    // + `testids.d.ts` when the `testid_module` feature is on (the
-    // generator itself warns and emits nothing otherwise). Plan-filtered
-    // like the other globals.
-    global_gens.push(
-        Box::new(ui::testids_gen::UiTestidsGenerator::new(output_dir)) as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(Box::new(ui::codelist::UiCodelistGenerator::new(
-        output_dir,
-        ctx.schema_base_dir,
-    )) as Box<dyn GlobalGenerator>);
-    // Modeled charts (issue #577): the `ui_charts` capability renders the
-    // graph's ChartDefinition nodes as routes. Presence-gated internally
-    // (no charts ⇒ zero files).
-    global_gens.push(Box::new(
-        charts::UiChartsGenerator::new(output_dir).with_mappings(ctx.ifml_components.cloned()),
-    ) as Box<dyn GlobalGenerator>);
-    global_gens.push(
-        Box::new(hooks::registry::HookRegistryGenerator::new_with_base(
-            ctx.hooks_base
-                .map(|b| b.to_path_buf())
-                .unwrap_or_else(|| output_dir.to_path_buf()),
-        )) as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(Box::new(
-        domain_types::scaffold::DomainTypesScaffoldGenerator::new_with_base(
-            ctx.domain_types_base
-                .map(|b| b.to_path_buf())
-                .unwrap_or_else(|| output_dir.to_path_buf()),
-        ),
-    ) as Box<dyn GlobalGenerator>);
-    // Modeled DTO boundaries (DD3, issue #667) — presence-gated on the graph:
-    // no `dto` designs ⇒ no files. Implied by `domain_types_scaffold`
-    // (issue #979): the scaffold declares `pub mod dto;` from the graph alone,
-    // so a profile that predates this generator must not drop it (E0583).
-    let dto_boundaries_implied = match ctx.build_plan {
-        Some(bp) => {
-            !bp.has_global_gen("dto_boundaries") && bp.has_global_gen("domain_types_scaffold")
-        }
-        None => false,
-    };
-    global_gens.push(Box::new(
-        ddd::dto_boundaries::DddDtoBoundariesGenerator::new_with_base(
-            ctx.domain_types_base
-                .map(|b| b.to_path_buf())
-                .unwrap_or_else(|| output_dir.to_path_buf()),
+    Box::new(
+        scaffold::generator::ScaffoldGenerator::new(
+            ctx.output_dir,
+            ctx.capabilities.has(Capability::Webhooks),
+            ctx.capabilities.has(Capability::Reports),
+            ctx.capabilities.has(Capability::Grpc),
+            ctx.capabilities.has(Capability::Cli),
+            ctx.capabilities.has(Capability::TestGen),
+            ctx.capabilities.has(Capability::Fern),
+            ctx.capabilities.has(Capability::AuthRateLimit),
+            ctx.capabilities.has(Capability::AdminCli),
+            &ctx.migration_strategy,
         )
-        .implied(dto_boundaries_implied),
-    ) as Box<dyn GlobalGenerator>);
-    // The modeled commands (issue #995) mount in the scaffold's `main.rs`
-    // only when the plan also runs the `cli_commands` generator.
-    let cli_commands = ctx.plan_has_global("cli_commands");
-    global_gens.push(Box::new(
-        cli::scaffold::CliScaffoldGenerator::new(output_dir).with_modeled_commands(cli_commands),
-    ) as Box<dyn GlobalGenerator>);
-    global_gens.push(
+        .with_seed(ctx.capabilities.has(Capability::Seed)),
+    )
+}
+
+/// The SvelteKit app's shared files.
+fn ui_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerator>> {
+    let output_dir = ctx.output_dir;
+    vec![
+        Box::new(ui::scaffold::UiScaffoldGenerator::new(
+            output_dir,
+            ctx.ext_points.is_some(),
+            ctx.capabilities.has(Capability::Webhooks),
+        )),
+        Box::new(ui::types::UiTypeGenerator::new(output_dir)),
+        // One testid vocabulary (issue #468 W3): emits `ui/src/lib/testids.js`
+        // + `testids.d.ts` when the `testid_module` feature is on (the
+        // generator itself warns and emits nothing otherwise). Plan-filtered
+        // like the other globals.
+        Box::new(ui::testids_gen::UiTestidsGenerator::new(output_dir)),
+        Box::new(ui::codelist::UiCodelistGenerator::new(
+            output_dir,
+            ctx.schema_base_dir,
+        )),
+        // Modeled charts (issue #577): the `ui_charts` capability renders the
+        // graph's ChartDefinition nodes as routes. Presence-gated internally
+        // (no charts ⇒ zero files).
+        Box::new(
+            charts::UiChartsGenerator::new(output_dir).with_mappings(ctx.ifml_components.cloned()),
+        ),
+    ]
+}
+
+/// The backend's crates and planes beside the scaffold.
+fn app_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerator>> {
+    let output_dir = ctx.output_dir;
+    vec![
+        Box::new(hooks::registry::HookRegistryGenerator::new_with_base(
+            ctx.hooks_base.unwrap_or(output_dir).to_path_buf(),
+        )),
+        Box::new(
+            domain_types::scaffold::DomainTypesScaffoldGenerator::new_with_base(domain_types_base(
+                ctx,
+            )),
+        ),
+        // Modeled DTO boundaries (DD3, issue #667) — presence-gated on the
+        // graph: no `dto` designs ⇒ no files.
+        Box::new(
+            ddd::dto_boundaries::DddDtoBoundariesGenerator::new_with_base(domain_types_base(ctx))
+                .implied(dto_boundaries_implied(ctx)),
+        ),
+        // The modeled commands (issue #995) mount in the scaffold's `main.rs`
+        // only when the plan also runs the `cli_commands` generator.
+        Box::new(
+            cli::scaffold::CliScaffoldGenerator::new(output_dir)
+                .with_modeled_commands(ctx.plan_has_global("cli_commands")),
+        ),
         Box::new(cli::modeled::generator::CliModeledCommandsGenerator::new(
             output_dir,
-        )) as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(Box::new(
-        db::report_view::ReportViewGenerator::new(output_dir)
-            .with_reports_dir(ctx.domain_config_dir)
-            .with_dialect(ctx.make_dialect()),
-    ) as Box<dyn GlobalGenerator>);
-    global_gens.push(Box::new(
-        db::seed::SeedDataGenerator::new(output_dir, ctx.seed_config.map(|p| p.to_path_buf()))
-            .with_dialect(ctx.make_dialect()),
-    ) as Box<dyn GlobalGenerator>);
-    global_gens.push(
+        )),
+        Box::new(
+            db::report_view::ReportViewGenerator::new(output_dir)
+                .with_reports_dir(ctx.domain_config_dir)
+                .with_dialect(ctx.make_dialect()),
+        ),
+        Box::new(
+            db::seed::SeedDataGenerator::new(output_dir, ctx.seed_config.map(|p| p.to_path_buf()))
+                .with_dialect(ctx.make_dialect()),
+        ),
         Box::new(playwright::global_gen::PlaywrightGlobalGenerator::new(
             output_dir,
-        )) as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(
-        Box::new(webhook::dispatch::WebhookDispatchGenerator::new(output_dir))
-            as Box<dyn GlobalGenerator>,
-    );
-    global_gens.push(
+        )),
+        Box::new(webhook::dispatch::WebhookDispatchGenerator::new(output_dir)),
         Box::new(webhook::endpoint_api::WebhookEndpointApiGenerator::new(
             output_dir,
-        )) as Box<dyn GlobalGenerator>,
-    );
-    // Typed event emission + subscriptions (issues #454/#455): the
-    // generator itself gates on the architecture — no `.evt` input emits
-    // zero files — so it registers unconditionally. Under the workers
-    // topology the plane routes into the owning worker crates (issue
-    // #505) instead of the output root.
-    global_gens.push(Box::new(
-        evt_events::EvtEventsGenerator::new(output_dir)
-            .with_workers_topology(ctx.workers_topology)
-            .with_producer_report(ctx.producer_report().cloned())
-            .with_event_handlers(ctx.config.events.handlers.as_ref().map(|p| {
-                ctx.domain_config_dir
-                    .map(|dir| dir.join(p))
-                    .unwrap_or_else(|| p.clone())
-            })),
-    ) as Box<dyn GlobalGenerator>);
-    // Media storage seam (issue #625 PR-A): `[media]` config is the flag,
-    // not the generator list — presence-gated inside, so it registers
-    // unconditionally and runs on every plan (the functions_sql precedent).
-    global_gens
-        .push(Box::new(media::MediaStorageGenerator::new(output_dir)) as Box<dyn GlobalGenerator>);
-    // Machine kernel (issue #815): the compiled artifact's `machine_ir`
-    // blobs are the flag, not the generator list — presence-gated inside
-    // (no machine ⇒ zero files), so it registers unconditionally and runs
-    // on every plan (the media_storage precedent). Home: the domain-types
-    // crate (sea_orm-free, wasm32-safe, both topologies reach it).
-    global_gens.push(
+        )),
+        // Typed event emission + subscriptions (issues #454/#455): the
+        // generator itself gates on the architecture — no `.evt` input emits
+        // zero files — so it registers unconditionally. Under the workers
+        // topology the plane routes into the owning worker crates (issue
+        // #505) instead of the output root.
+        Box::new(
+            evt_events::EvtEventsGenerator::new(output_dir)
+                .with_workers_topology(ctx.workers_topology)
+                .with_producer_report(ctx.producer_report().cloned())
+                .with_event_handlers(ctx.config.events.handlers.as_ref().map(|p| {
+                    ctx.domain_config_dir
+                        .map(|dir| dir.join(p))
+                        .unwrap_or_else(|| p.clone())
+                })),
+        ),
+        // Media storage seam (issue #625 PR-A).
+        Box::new(media::MediaStorageGenerator::new(output_dir)),
+        // Machine kernel (issue #815): the compiled artifact's `machine_ir`
+        // blobs. Home: the domain-types crate (sea_orm-free, wasm32-safe,
+        // both topologies reach it).
         Box::new(crate::machines::MachineKernelGenerator::new_with_base(
-            ctx.domain_types_base
-                .map(|b| b.to_path_buf())
-                .unwrap_or_else(|| output_dir.to_path_buf()),
-        )) as Box<dyn GlobalGenerator>,
-    );
-    // Embedded CMMN case runtime (issue #873, epic #872 C1): the compiled
-    // `.cmmn` artifacts' engine definitions embedded in the app + the
-    // Postgres case store. Presence-gated inside (no case models ⇒ zero
-    // files), so it registers unconditionally. The deployment projection
-    // (issue #878, C6) runs the engine in-host; the workers topology (the
-    // edge) is a named pre-generation REFUSAL. The committed cases lock
-    // (issue #881) lives in the domains.toml directory.
-    global_gens.push(Box::new(
-        crate::cases::CaseRuntimeGenerator::new_with_base(
-            output_dir.to_path_buf(),
-            ctx.workers_topology,
-        )
-        .with_lock_dir(ctx.domain_config_dir),
-    ) as Box<dyn GlobalGenerator>);
+            domain_types_base(ctx),
+        )),
+        // Embedded CMMN case runtime (issue #873, epic #872 C1): the compiled
+        // `.cmmn` artifacts' engine definitions embedded in the app + the
+        // Postgres case store. The deployment projection (issue #878, C6)
+        // runs the engine in-host; the workers topology (the edge) is a named
+        // pre-generation REFUSAL. The committed cases lock (issue #881) lives
+        // in the domains.toml directory.
+        Box::new(
+            crate::cases::CaseRuntimeGenerator::new_with_base(
+                output_dir.to_path_buf(),
+                ctx.workers_topology,
+            )
+            .with_lock_dir(ctx.domain_config_dir),
+        ),
+    ]
+}
+
+/// Demo data, gRPC, the policy-derived database planes, and the SDK, plugin
+/// and test tooling.
+fn policy_and_tooling_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerator>> {
+    let output_dir = ctx.output_dir;
+    let mut global_gens: Vec<Box<dyn GlobalGenerator>> = Vec::new();
     // Demo-data seed module + CLI (opt-in via the `seed_provision` capability).
     if ctx.capabilities.has(Capability::Seed) {
         global_gens.push(
@@ -587,168 +648,123 @@ pub(crate) fn build_global_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn
         .with_workers(ctx.workers_topology)
         .with_workers_plan(ctx.profile_name),
     ) as Box<dyn GlobalGenerator>);
-
-    // .evt inputs imply the events module: the graph-driven scaffold gate
-    // (`has_events`) declares `pub mod events;` whenever the architecture is
-    // non-empty, so a profile that predates `evt_events` (init templates
-    // before #456) must not silently drop the generator — the generated lib
-    // would declare a module with no files (E0583). Implied beats omitted.
-    let evt_events_implied = match ctx.build_plan {
-        Some(bp) => !bp.has_global_gen("evt_events"),
-        None => false,
-    };
-
-    let mut global_gens: Vec<Box<dyn GlobalGenerator>> = global_gens
-        .into_iter()
-        .filter(|generator| {
-            // The workers topology swap (above) replaces the monolith
-            // scaffold with the per-worker scaffold + gateway — the plan may
-            // gate it under either spelling: the profile-facing "scaffold"
-            // (profiles.toml lists the monolith name) or the explicit
-            // "worker_scaffold".
-            if ctx.workers_topology && generator.name() == "worker_scaffold" {
-                ctx.plan_has_global("worker_scaffold") || ctx.plan_has_global("scaffold")
-            } else {
-                // Binding-driven function planes (issue #450): the
-                // `[functions]` table is the flag, not the generator list —
-                // presence-gated inside, so they run on every plan. An
-                // event-exposed function also implies `webhook_dispatch`
-                // (the drain home its consumers dispatch through) even on
-                // a plan that omits it — the spawn without the module
-                // would be E0433.
-                let function_event_bindings = ctx.config.functions.iter().any(|(_, binding)| {
-                    binding.exposure == codegraph_config::FunctionExposure::Event
-                });
-                generator.name() == "evt_events" && evt_events_implied
-                    || generator.name() == "dto_boundaries" && dto_boundaries_implied
-                    || generator.name() == "functions_sql"
-                    || generator.name() == "media_storage"
-                    || generator.name() == "machine_kernel"
-                    || generator.name() == "capability_write_rls" && ctx.plan_has_entity("ddl")
-                    || generator.name() == "case_runtime"
-                    || generator.name() == "webhook_dispatch" && function_event_bindings
-                    || { ctx.plan_has_global(generator.name()) }
-            }
-        })
-        .filter(|generator| {
-            generator
-                .supported_targets()
-                .map(|targets| targets.contains(&ctx.current_target))
-                .unwrap_or(true)
-        })
-        .collect::<Vec<_>>();
-
-    // Add IFML generators per framework
-    let ifml_frameworks = if ctx.ifml_frameworks.is_empty() {
-        vec!["svelte".to_string()]
-    } else {
-        ctx.ifml_frameworks.clone()
-    };
-    for fw in &ifml_frameworks {
-        // Issue #468 W1b: integrated mode — when the SAME plan builds the
-        // entity ui app (`ui_scaffold`/`ui_page`) AND the IFML route
-        // generator for svelte, the IFML artifacts land INSIDE the ui tree
-        // (`ui/`) so one app and one playwright run cover entity CRUD and
-        // the modeled views. Standalone plans (ifml-only profiles, plan-less
-        // runs, non-svelte frameworks) keep the disjoint `{fw}/` tree.
-        let integrated = ifml_integrated(ctx, fw);
-        let fw_output = if integrated {
-            output_dir.join("ui")
-        } else {
-            output_dir.join(fw)
-        };
-        if ctx.build_plan.is_none() || ctx.plan_has_global(&format!("ifml_skeleton_{}", fw)) {
-            // If-absent emission: inside an existing ui tree every skeleton
-            // file is already scaffolded, so this is a no-op; in an ifml-only
-            // plan it still builds the standalone SvelteKit skeleton.
-            let mut skeleton = ifml::skeleton::IfmlSkeletonGenerator::new(&fw_output, fw);
-            if integrated {
-                // The hydration layout is group-scoped: a ROOT layout inside
-                // the entity ui tree would wrap the `(app)` routes.
-                skeleton = skeleton.with_route_root(ifml::route_generator::ROUTE_GROUP);
-            }
-            global_gens.push(Box::new(skeleton) as Box<dyn GlobalGenerator>);
-        }
-        if ctx.build_plan.is_none() || ctx.plan_has_global(&format!("ifml_route_{}", fw)) {
-            let mut route_gen = ifml::route_generator::IfmlRouteGenerator::new(&fw_output, fw)
-                .with_mappings(ctx.ifml_components.cloned());
-            if integrated {
-                // Route group: sibling of the entity `(app)`/`(auth)` groups,
-                // so the entity auth-guard layout does not wrap views — views
-                // gate themselves via their +page.ts guards.
-                route_gen = route_gen.with_route_root(ifml::route_generator::ROUTE_GROUP);
-            }
-            global_gens.push(Box::new(route_gen) as Box<dyn GlobalGenerator>);
-        }
-        if ctx.build_plan.is_none() || ctx.plan_has_global(&format!("ifml_navigation_{}", fw)) {
-            global_gens.push(
-                Box::new(ifml::navigation_generator::IfmlNavigationGenerator::new(
-                    &fw_output, fw,
-                )) as Box<dyn GlobalGenerator>,
-            );
-        }
-        if ctx.build_plan.is_none() || ctx.plan_has_global(&format!("ifml_e2e_test_{}", fw)) {
-            let mut e2e_gen = ifml::e2e_test::IfmlE2eTestGenerator::new(&fw_output, fw)
-                .with_mappings(ctx.ifml_components.cloned())
-                .with_dto_casing(match ctx.build_plan {
-                    // The fixture POST bodies must match the DTOs' serde
-                    // key contract (deny_unknown_fields, #539).
-                    Some(plan) => {
-                        crate::project_config::DtoKeyCasing::from_config(&plan.dto_key_casing)
-                    }
-                    None => crate::project_config::DtoKeyCasing::default(),
-                })
-                .with_api_key_authz(
-                    ctx.build_plan
-                        .map(|plan| plan.api_key_authz)
-                        .unwrap_or_default(),
-                );
-            if integrated {
-                // Specs/journeys/bootstrap move under ui/tests/ifml (support
-                // under ui/tests/ifml/support) so they never collide with the
-                // entity suite's tests/e2e tree.
-                e2e_gen = e2e_gen.with_integration();
-            }
-            global_gens.push(Box::new(e2e_gen) as Box<dyn GlobalGenerator>);
-        }
-    }
-
-    if let Some(ext) = ctx.ext_points {
-        // Under workers topology each covered domain's worker crate gets a
-        // local copy of the dispatcher module (the covered-domain set is the
-        // one derived at the top of this function — issue #553).
-        let worker_domains: Vec<String> = if ctx.workers_topology {
-            let mut domains: Vec<String> = push_covered_domains.iter().cloned().collect();
-            domains.sort();
-            domains
-        } else {
-            Vec::new()
-        };
-        let integration_gens: [Box<dyn GlobalGenerator>; 4] = [
-            Box::new(
-                integration::tables::IntegrationTablesGenerator::new(output_dir, ext.clone())
-                    .with_manifests(ctx.integration_manifests),
-            ),
-            Box::new(integration::config::IntegrationConfigGenerator::new(
-                output_dir,
-                ext.clone(),
-            )),
-            Box::new(
-                integration::dispatch::IntegrationDispatchGenerator::new(output_dir)
-                    .with_worker_domains(worker_domains),
-            ),
-            Box::new(integration::catalog::IntegrationCatalogGenerator::new(
-                output_dir,
-            )),
-        ];
-        for generator in integration_gens {
-            if ctx.plan_has_global(generator.name()) {
-                global_gens.push(generator);
-            }
-        }
-    }
-
     global_gens
+}
+
+/// The IFML generators of one framework.
+fn ifml_generators(ctx: &GeneratorContext<'_>, fw: &str) -> Vec<Box<dyn GlobalGenerator>> {
+    let mut generators: Vec<Box<dyn GlobalGenerator>> = Vec::new();
+    let runs =
+        |family: &str| ctx.build_plan.is_none() || ctx.plan_has_global(&format!("{family}_{fw}"));
+    // Issue #468 W1b: integrated mode — when the SAME plan builds the
+    // entity ui app (`ui_scaffold`/`ui_page`) AND the IFML route
+    // generator for svelte, the IFML artifacts land INSIDE the ui tree
+    // (`ui/`) so one app and one playwright run cover entity CRUD and
+    // the modeled views. Standalone plans (ifml-only profiles, plan-less
+    // runs, non-svelte frameworks) keep the disjoint `{fw}/` tree.
+    let integrated = ifml_integrated(ctx, fw);
+    let fw_output = if integrated {
+        ctx.output_dir.join("ui")
+    } else {
+        ctx.output_dir.join(fw)
+    };
+    if runs("ifml_skeleton") {
+        // If-absent emission: inside an existing ui tree every skeleton
+        // file is already scaffolded, so this is a no-op; in an ifml-only
+        // plan it still builds the standalone SvelteKit skeleton.
+        let mut skeleton = ifml::skeleton::IfmlSkeletonGenerator::new(&fw_output, fw);
+        if integrated {
+            // The hydration layout is group-scoped: a ROOT layout inside
+            // the entity ui tree would wrap the `(app)` routes.
+            skeleton = skeleton.with_route_root(ifml::route_generator::ROUTE_GROUP);
+        }
+        generators.push(Box::new(skeleton) as Box<dyn GlobalGenerator>);
+    }
+    if runs("ifml_route") {
+        let mut route_gen = ifml::route_generator::IfmlRouteGenerator::new(&fw_output, fw)
+            .with_mappings(ctx.ifml_components.cloned());
+        if integrated {
+            // Route group: sibling of the entity `(app)`/`(auth)` groups,
+            // so the entity auth-guard layout does not wrap views — views
+            // gate themselves via their +page.ts guards.
+            route_gen = route_gen.with_route_root(ifml::route_generator::ROUTE_GROUP);
+        }
+        generators.push(Box::new(route_gen) as Box<dyn GlobalGenerator>);
+    }
+    if runs("ifml_navigation") {
+        generators.push(
+            Box::new(ifml::navigation_generator::IfmlNavigationGenerator::new(
+                &fw_output, fw,
+            )) as Box<dyn GlobalGenerator>,
+        );
+    }
+    if runs("ifml_e2e_test") {
+        let mut e2e_gen = ifml::e2e_test::IfmlE2eTestGenerator::new(&fw_output, fw)
+            .with_mappings(ctx.ifml_components.cloned())
+            .with_dto_casing(match ctx.build_plan {
+                // The fixture POST bodies must match the DTOs' serde
+                // key contract (deny_unknown_fields, #539).
+                Some(plan) => {
+                    crate::project_config::DtoKeyCasing::from_config(&plan.dto_key_casing)
+                }
+                None => crate::project_config::DtoKeyCasing::default(),
+            })
+            .with_api_key_authz(
+                ctx.build_plan
+                    .map(|plan| plan.api_key_authz)
+                    .unwrap_or_default(),
+            );
+        if integrated {
+            // Specs/journeys/bootstrap move under ui/tests/ifml (support
+            // under ui/tests/ifml/support) so they never collide with the
+            // entity suite's tests/e2e tree.
+            e2e_gen = e2e_gen.with_integration();
+        }
+        generators.push(Box::new(e2e_gen) as Box<dyn GlobalGenerator>);
+    }
+    generators
+}
+
+/// The extension-point generators the plan lists; none without parsed
+/// extension points.
+fn integration_generators(
+    ctx: &GeneratorContext<'_>,
+    push_covered_domains: &std::collections::HashSet<String>,
+) -> Vec<Box<dyn GlobalGenerator>> {
+    let output_dir = ctx.output_dir;
+    let Some(ext) = ctx.ext_points else {
+        return Vec::new();
+    };
+    // Under workers topology each covered domain's worker crate gets a
+    // local copy of the dispatcher module (issue #553).
+    let worker_domains: Vec<String> = if ctx.workers_topology {
+        let mut domains: Vec<String> = push_covered_domains.iter().cloned().collect();
+        domains.sort();
+        domains
+    } else {
+        Vec::new()
+    };
+    let integration_gens: [Box<dyn GlobalGenerator>; 4] = [
+        Box::new(
+            integration::tables::IntegrationTablesGenerator::new(output_dir, ext.clone())
+                .with_manifests(ctx.integration_manifests),
+        ),
+        Box::new(integration::config::IntegrationConfigGenerator::new(
+            output_dir,
+            ext.clone(),
+        )),
+        Box::new(
+            integration::dispatch::IntegrationDispatchGenerator::new(output_dir)
+                .with_worker_domains(worker_domains),
+        ),
+        Box::new(integration::catalog::IntegrationCatalogGenerator::new(
+            output_dir,
+        )),
+    ];
+    integration_gens
+        .into_iter()
+        .filter(|generator| ctx.plan_has_global(generator.name()))
+        .collect()
 }
 
 /// Integrated IFML mode (issue #468 W1b): the build plan carries BOTH the

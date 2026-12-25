@@ -5,6 +5,11 @@
 use serde::Serialize;
 
 use super::{DECLARED_NOT_FOUND_NOTE, MANUAL_NOTE, derive_fold};
+use crate::ddd::service_ops::{
+    ApiKeyGate, ChildAction, CompositePlan, CompositeStep, ExecutionKind, FreshFixtureGuard,
+    ProjectionReadPlan, ServiceOpRoute, ServiceOpTransition, SqlReadPlan,
+};
+
 /// One service-op action leg in the actions contract (issue #590).
 #[derive(Serialize, Default, Clone)]
 pub(super) struct OpLeg {
@@ -60,6 +65,33 @@ pub(super) struct OpLeg {
 }
 
 impl OpLeg {
+    /// The op's own action leg expecting `status`.
+    fn expecting(op: &ServiceOpRoute, status: u16) -> Self {
+        Self {
+            op_name: op.op_name.clone(),
+            service: op.service.clone(),
+            snake: op.snake.clone(),
+            expect: status,
+            ..Default::default()
+        }
+    }
+
+    /// The 200 leg of a wired op, without a body.
+    fn wired(op: &ServiceOpRoute) -> Self {
+        Self {
+            seam_reason: "wired".to_string(),
+            ..Self::expecting(op, 200)
+        }
+    }
+
+    /// The 404 leg of an item action on a record that cannot exist.
+    fn unknown_record(op: &ServiceOpRoute) -> Self {
+        Self {
+            url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
+            ..Self::expecting(op, 404)
+        }
+    }
+
     /// A hand-written entry between the action legs.
     pub(super) fn raw(entry: String) -> Self {
         Self {
@@ -182,490 +214,406 @@ pub(super) fn op_body_json(route: &crate::ddd::service_ops::ServiceOpRoute) -> S
 /// aggregate child `add` posts the create body and a child `save` posts the
 /// update body (issue #661) — the same wire shapes the entity contract
 /// exercises, so a DTO change cannot desync the action contract.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) fn state_aware_legs(
-    ops: &[crate::ddd::service_ops::ServiceOpRoute],
+    ops: &[ServiceOpRoute],
     child_bodies: (&str, &str),
     item_url_base: &str,
     capture_ref: &str,
 ) -> Vec<OpLeg> {
-    use crate::ddd::service_ops::{ExecutionKind, ServiceOpTransition};
-
-    let mut current: Option<String> = ops
-        .iter()
-        .find_map(|op| op.execution.transition_state())
-        .map(|state| state.initial.as_str().to_string());
-
-    let mut legs = Vec::with_capacity(ops.len() + 1);
     // Delete legs run LAST: a delete removes the captured row, so any
     // read/transition after it would 404. The contract still exercises the
     // route; only the order is moved.
     let mut delete_legs = Vec::new();
-    let mut exercised: Vec<(String, String, ServiceOpTransition)> = Vec::new();
+    let mut legs = Vec::with_capacity(ops.len() + 1);
+    let mut machine = MachineWalk::start(ops);
     for op in ops {
-        // API-key authorization modes (issue #635): the contract's
-        // requests carry `{{api_key}}`, so under `api_key_mode = "agent"`
-        // the key arm's verdict decides the leg BEFORE any execution leg —
-        // a provable denial pins 403 (the row and the machine stream do
-        // not move); a permit reachable only through grant `when`s is
-        // undecidable on a fresh fixture and the leg is omitted (never a
-        // guessed status). `Unaffected` (bypass, the default) changes
-        // nothing.
-        match &op.api_key {
-            crate::ddd::service_ops::ApiKeyGate::Unaffected
-            | crate::ddd::service_ops::ApiKeyGate::Admitted => {}
-            crate::ddd::service_ops::ApiKeyGate::Denied { reason } => {
-                legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 403,
-                    seam: false,
-                    seam_reason: String::new(),
-                    wrong_state: false,
-                    body: String::new(),
-                    note: format!(
-                        "api_key_mode = \"agent\": the contract's API key is an agent \
-                         session and the policy denies it ({reason})"
-                    ),
-                    ..Default::default()
-                });
+        match api_key_verdict(op) {
+            GateVerdict::Open => {}
+            GateVerdict::Denied(leg) => {
+                legs.push(*leg);
                 continue;
             }
-            crate::ddd::service_ops::ApiKeyGate::Conditional => continue,
+            GateVerdict::Undecided => continue,
         }
-        if matches!(op.execution, ExecutionKind::Delete) {
-            delete_legs.push(OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 200,
-                seam: false,
-                seam_reason: "wired".to_string(),
-                wrong_state: false,
-                body: String::new(),
-                ..Default::default()
-            });
-            // A declared `throws NotFound` vocabulary gets its
-            // deterministic 404 leg (DD7, issue #665) alongside — the
-            // zero uuid never resolves, so the load-or-404 contract is
-            // provable without guessing.
-            if op.throws.iter().any(|name| name == "NotFound") {
-                delete_legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 404,
-                    seam: false,
-                    seam_reason: String::new(),
-                    wrong_state: false,
-                    body: String::new(),
-                    url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
-                    note: DECLARED_NOT_FOUND_NOTE.to_string(),
-                    ..Default::default()
-                });
-            }
-            continue;
-        }
-        // Aggregate child operations (issue #661). `add` appends a NEW
-        // element (its own capture + read-back) and pins the create DTO's
-        // unknown-field 422 as the failure leg; `save` patches the captured
-        // element and pins an unknown id's 404; `remove` DELETES the
-        // captured element, so it is deferred to the end like every delete.
-        if let ExecutionKind::ChildOp {
-            action, read_back, ..
-        } = &op.execution
-        {
-            let child_legs =
-                child_action_legs(op, *action, *read_back, child_bodies, item_url_base);
-            match action {
-                crate::ddd::service_ops::ChildAction::Remove => delete_legs.extend(child_legs),
-                _ => legs.extend(child_legs),
-            }
-            continue;
-        }
-        // An injected-scope `when` guard (issue #663): the fresh-fixture
-        // verdict decides the leg, never a guess — a mis-pinned status
-        // fails the suite as hard in either direction.
-        // - Denied: the fresh row PROVABLY fails the guard (an optional FK
-        //   is NULL — the create body omits nullable props — so the gate
-        //   denies before evaluating, or a machine-decided comparison
-        //   fails on the initial state) → pin 403, machine stream NOT
-        //   advanced.
-        // - Unverifiable: some comparison the planner cannot decide → the
-        //   leg is OMITTED with the documented header (the
-        //   `Body { may_refuse }` precedent).
-        // - Satisfied: the guard provably holds → the normal legs below.
-        if let Some(guard) = &op.injected_guard {
-            match guard.fresh_fixture {
-                crate::ddd::service_ops::FreshFixtureGuard::Satisfied => {}
-                crate::ddd::service_ops::FreshFixtureGuard::Denied => {
-                    legs.push(OpLeg {
-                        op_name: op.op_name.clone(),
-                        service: op.service.clone(),
-                        snake: op.snake.clone(),
-                        expect: 403,
-                        seam: false,
-                        seam_reason: String::new(),
-                        wrong_state: false,
-                        body: String::new(),
-                        note: format!(
-                            "injected-scope `when` guard ({}): the fresh fixture row \
-                             provably fails the guard (an optional related-reference FK \
-                             is left NULL by the create body, or a machine-decided \
-                             comparison fails on the related record's initial state), \
-                             so the contract pins the denial",
-                            guard.condition
-                        ),
-                        ..Default::default()
-                    });
-                    continue;
+        match &op.execution {
+            ExecutionKind::Delete => {
+                delete_legs.push(OpLeg::wired(op));
+                if declares_not_found(op) {
+                    delete_legs.push(declared_not_found_leg(op));
                 }
-                crate::ddd::service_ops::FreshFixtureGuard::Unverifiable => {
-                    continue;
-                }
-            }
-        }
-        // A bodied op that may answer a declared 4xx has NO deterministic
-        // expected status (it depends on the fixture row the contract just
-        // created) — the leg is omitted rather than mis-pinned. The live
-        // gate drives those with a hand-authored probe carrying the real
-        // parameter values.
-        if let ExecutionKind::Body { plan } = &op.execution
-            && plan.may_refuse
-        {
-            continue;
-        }
-        // A projection read (issue #768): the read model is CONSTRUCTED in
-        // the handler, so the contract can prove the derived members
-        // COMPUTE — each derive expression folds over the contract's own
-        // create body (the same seeded values the row carries) and the leg
-        // asserts the computed value on the response. An expression that
-        // names a value the create body does not seed (an optional column,
-        // a non-numeric leaf) omits that one assert; the 200 leg still
-        // covers the route. The item read adds the deterministic zero-uuid
-        // 404 (the load-or-404 contract).
-        if let ExecutionKind::ProjectionRead { plan } = &op.execution {
-            let seeded: serde_json::Value =
-                serde_json::from_str(child_bodies.0).unwrap_or(serde_json::Value::Null);
-            let asserts: Vec<String> = plan
-                .derived
-                .iter()
-                .filter_map(|member| {
-                    // The contract's create body IS the request object (the
-                    // `{ "data": … }` envelope is the RESPONSE wrapper) — the
-                    // seeded values sit at the top level.
-                    let value = derive_fold::fold_derive(&member.expression, &seeded)?;
-                    Some(match (plan.collection, &value) {
-                        (true, folded) => format!(
-                            "jsonpath \"$.data[?(@.id == '{capture_ref}')].{}\" == {}",
-                            member.wire_key, folded
-                        ),
-                        (false, folded) => {
-                            format!("jsonpath \"$.data.{}\" == {}", member.wire_key, folded)
-                        }
-                    })
-                })
-                .collect();
-            legs.push(OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 200,
-                seam: false,
-                seam_reason: if plan.collection {
-                    "collection projection read".to_string()
-                } else {
-                    "projection read".to_string()
-                },
-                wrong_state: false,
-                body: String::new(),
-                collection: plan.collection,
-                asserts,
-                note: "the projection's derived members are asserted against the seeded row"
-                    .to_string(),
-                ..Default::default()
-            });
-            if !plan.collection {
-                legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 404,
-                    seam: false,
-                    seam_reason: String::new(),
-                    wrong_state: false,
-                    body: String::new(),
-                    url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
-                    ..Default::default()
-                });
-            }
-            continue;
-        }
-        // A checked-SQL read (issue #977): a collection-level `QUERY`. A
-        // `Dto[]` read answers 200 with a collection whatever the data; a
-        // single-row read's status depends on the rows (200 or 404), so only
-        // its deterministic failure leg is pinned — a body missing a
-        // parameter answers 422 naming it.
-        if let ExecutionKind::SqlRead { plan } = &op.execution {
-            if plan.returns_many {
-                legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 200,
-                    method: "QUERY".to_string(),
-                    collection: true,
-                    body: sql_read_sample_body(plan),
-                    asserts: vec!["jsonpath \"$.data\" isCollection".to_string()],
-                    note: format!(
-                        "checked SQL read `{}.{}` (QUERY)",
-                        plan.repository, plan.operation
-                    ),
-                    ..Default::default()
-                });
-            }
-            if let Some(first) = plan.params.first() {
-                legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 422,
-                    method: "QUERY".to_string(),
-                    collection: true,
-                    body: "{}".to_string(),
-                    asserts: vec![format!(
-                        "jsonpath \"$.error.details[0].field\" == \"{}\"",
-                        first.wire
-                    )],
-                    note: "a missing query parameter is refused by name".to_string(),
-                    ..Default::default()
-                });
-            }
-            continue;
-        }
-        // A decision evaluation (issue #980): whether the decisions succeed
-        // depends on the seeded row, so no 200 is guessed — the load-or-404
-        // is the route's deterministic contract.
-        if let ExecutionKind::Evaluate { .. } = &op.execution {
-            legs.push(OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 404,
-                method: "QUERY".to_string(),
-                url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
-                body: "{}".to_string(),
-                note: "decision evaluation (QUERY): an unknown record answers 404".to_string(),
-                ..Default::default()
-            });
-            continue;
-        }
-        // Issue #1104: a composite is COLLECTION-level and answers 201 with one
-        // record per step; a body missing a later step's input answers 422
-        // once the earlier steps ran — the unit rolls them back. A step whose
-        // unbound required entity reference the contract cannot seed omits
-        // both legs (the #767 rule).
-        if let ExecutionKind::Composite { plan } = &op.execution {
-            if plan
-                .steps
-                .iter()
-                .any(|step| !step.required_class_refs.is_empty())
-            {
                 continue;
             }
-            let body = |steps: &[crate::ddd::service_ops::CompositeStep]| {
-                serde_json::Value::Object(
-                    steps
-                        .iter()
-                        .map(|step| (step.key.clone(), step.sample.clone()))
-                        .collect(),
-                )
-                .to_string()
-            };
-            legs.push(OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 201,
-                seam_reason: "composite".to_string(),
-                collection: true,
-                body: body(&plan.steps),
-                ..Default::default()
-            });
-            if let Some((last, earlier)) = plan.steps.split_last()
-                && !earlier.is_empty()
-            {
-                legs.push(OpLeg {
-                    op_name: op.op_name.clone(),
-                    service: op.service.clone(),
-                    snake: op.snake.clone(),
-                    expect: 422,
-                    collection: true,
-                    body: body(earlier),
-                    note: format!(
-                        "composite without step `{}`: the earlier steps run, then the \
-                             request fails and the unit rolls them back",
-                        last.key
-                    ),
-                    ..Default::default()
-                });
-            }
-            continue;
-        }
-        // Issue #1115: a hand-written body's outcome is the consumer's.
-        if matches!(op.execution, ExecutionKind::Manual { .. }) {
-            legs.push(manual_leg(op));
-            continue;
-        }
-        let leg = match &op.execution {
-            ExecutionKind::Seam { reason } => OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 501,
-                seam: true,
-                seam_reason: reason.clone(),
-                wrong_state: false,
-                body: String::new(),
-                ..Default::default()
-            },
-            ExecutionKind::Update { .. } | ExecutionKind::Body { .. }
-                if op
-                    .execution
-                    .transition_state()
-                    .is_some_and(|state| !state.op.is_empty()) =>
-            {
-                let state = op
-                    .execution
-                    .transition_state()
-                    .expect("guarded by the match arm");
-                let body = op_body_json(op);
-                let from = current
-                    .clone()
-                    .unwrap_or_else(|| state.initial.as_str().to_string());
-                match state.op.iter().find(|t| t.from.as_str() == from) {
-                    Some(transition) => {
-                        exercised.push((
-                            op.op_name.clone(),
-                            op.service.clone(),
-                            transition.clone(),
-                        ));
-                        current = Some(transition.to.as_str().to_string());
-                        OpLeg {
-                            op_name: op.op_name.clone(),
-                            service: op.service.clone(),
-                            snake: op.snake.clone(),
-                            expect: 200,
-                            seam: false,
-                            seam_reason: "wired".to_string(),
-                            wrong_state: false,
-                            body,
-                            ..Default::default()
-                        }
-                    }
-                    None => OpLeg {
-                        op_name: op.op_name.clone(),
-                        service: op.service.clone(),
-                        snake: op.snake.clone(),
-                        expect: 409,
-                        seam: false,
-                        seam_reason: format!("no transition from the current state `{from}`"),
-                        wrong_state: true,
-                        body,
-                        ..Default::default()
-                    },
+            // Aggregate child operations (issue #661). `add` appends a NEW
+            // element (its own capture + read-back) and pins the create DTO's
+            // unknown-field 422 as the failure leg; `save` patches the captured
+            // element and pins an unknown id's 404; `remove` DELETES the
+            // captured element, so it is deferred to the end like every delete.
+            ExecutionKind::ChildOp {
+                action, read_back, ..
+            } => {
+                let child_legs =
+                    child_action_legs(op, *action, *read_back, child_bodies, item_url_base);
+                match action {
+                    ChildAction::Remove => delete_legs.extend(child_legs),
+                    _ => legs.extend(child_legs),
                 }
+                continue;
             }
+            _ => {}
+        }
+        match injected_guard_verdict(op) {
+            GateVerdict::Open => {}
+            GateVerdict::Denied(leg) => {
+                legs.push(*leg);
+                continue;
+            }
+            GateVerdict::Undecided => continue,
+        }
+        match &op.execution {
+            // A bodied op that may answer a declared 4xx has NO deterministic
+            // expected status (it depends on the fixture row the contract just
+            // created) — the leg is omitted rather than mis-pinned. The live
+            // gate drives those with a hand-authored probe carrying the real
+            // parameter values.
+            ExecutionKind::Body { plan } if plan.may_refuse => {}
             // Issue #767: a payload carrying a REQUIRED entity reference
             // cannot be seeded by a generated contract (the target row is not
             // created here), so the leg would post the nil uuid and 500 —
             // omit it and record the omission in the contract header.
-            ExecutionKind::Create { plan } if !plan.required_class_refs.is_empty() => continue,
+            ExecutionKind::Create { plan } if !plan.required_class_refs.is_empty() => {}
+            ExecutionKind::ProjectionRead { plan } => {
+                legs.extend(projection_read_legs(op, plan, child_bodies.0, capture_ref));
+            }
+            ExecutionKind::SqlRead { plan } => legs.extend(sql_read_legs(op, plan)),
+            ExecutionKind::Evaluate { .. } => legs.push(evaluation_leg(op)),
+            ExecutionKind::Composite { plan } => legs.extend(composite_legs(op, plan)),
+            // Issue #1115: a hand-written body's outcome is the consumer's.
+            ExecutionKind::Manual { .. } => legs.push(manual_leg(op)),
+            // Bodied ops, creates and seams get no declared-404 leg: a body
+            // with 4xx raises already emits no leg, a create loads no record
+            // and a seam 501s regardless.
+            ExecutionKind::Seam { reason } => legs.push(OpLeg {
+                seam: true,
+                seam_reason: reason.clone(),
+                ..OpLeg::expecting(op, 501)
+            }),
             // Issue #767: a create-shaped op is COLLECTION-level and answers
             // 201 with the created record (the entity create's own contract).
-            ExecutionKind::Create { .. } => OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 201,
-                seam: false,
+            ExecutionKind::Create { .. } => legs.push(OpLeg {
                 seam_reason: "collection-level create".to_string(),
-                wrong_state: false,
                 collection: true,
                 body: op_body_json(op),
-                ..Default::default()
-            },
-            _ => OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 200,
-                seam: false,
-                seam_reason: "wired".to_string(),
-                wrong_state: false,
-                body: op_body_json(op),
-                ..Default::default()
-            },
-        };
-        legs.push(leg);
-        // A declared `throws NotFound` vocabulary gets a deterministic 404
-        // leg (DD7, issue #665): the action on the zero uuid always 404s
-        // (the load-or-404 is the route's existence contract), so the
-        // declared-error path is pinned without guessing. Body ops with
-        // 4xx raises already emit no leg (the may_refuse rule above); a
-        // seam 501s regardless; child actions carry their own failure
-        // legs.
-        if op.throws.iter().any(|name| name == "NotFound")
-            && !matches!(
-                op.execution,
-                ExecutionKind::Seam { .. }
-                    | ExecutionKind::Body { .. }
-                    | ExecutionKind::Create { .. }
-                    | ExecutionKind::ChildOp { .. }
-            )
-        {
-            legs.push(OpLeg {
-                op_name: op.op_name.clone(),
-                service: op.service.clone(),
-                snake: op.snake.clone(),
-                expect: 404,
-                seam: false,
-                seam_reason: String::new(),
-                wrong_state: false,
-                body: String::new(),
-                url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
-                note: DECLARED_NOT_FOUND_NOTE.to_string(),
-                ..Default::default()
-            });
+                ..OpLeg::expecting(op, 201)
+            }),
+            ExecutionKind::Body { .. } => legs.push(machine.record_leg(op)),
+            _ => {
+                legs.push(machine.record_leg(op));
+                if declares_not_found(op) {
+                    legs.push(declared_not_found_leg(op));
+                }
+            }
         }
     }
 
-    // Guarantee the wrong-state edge is exercised. Replaying an already
-    // exercised transition from the final state is a 409 unless the
-    // transition is a self-edge (which leaves the state addressable again).
-    if let Some(current) = current.as_deref()
-        && let Some((op_name, service, transition)) = exercised
+    legs.extend(machine.wrong_state_replay());
+    legs.extend(delete_legs);
+    legs
+}
+
+/// What a gate in front of an op decides about its leg.
+enum GateVerdict {
+    /// The request passes; the execution decides the leg.
+    Open,
+    /// The gate provably refuses: pin this leg and leave the machine stream
+    /// where it is.
+    Denied(Box<OpLeg>),
+    /// Undecidable on a fresh fixture: omit the leg, never guess a status.
+    Undecided,
+}
+
+/// API-key authorization modes (issue #635): the contract's requests carry
+/// `{{api_key}}`, so under `api_key_mode = "agent"` the key arm's verdict
+/// decides the leg BEFORE any execution leg. A permit reachable only through
+/// grant `when`s is undecidable. `Unaffected` (bypass, the default) changes
+/// nothing.
+fn api_key_verdict(op: &ServiceOpRoute) -> GateVerdict {
+    match &op.api_key {
+        ApiKeyGate::Unaffected | ApiKeyGate::Admitted => GateVerdict::Open,
+        ApiKeyGate::Denied { reason } => GateVerdict::Denied(Box::new(OpLeg {
+            note: format!(
+                "api_key_mode = \"agent\": the contract's API key is an agent \
+                 session and the policy denies it ({reason})"
+            ),
+            ..OpLeg::expecting(op, 403)
+        })),
+        ApiKeyGate::Conditional => GateVerdict::Undecided,
+    }
+}
+
+/// An injected-scope `when` guard (issue #663): the fresh-fixture verdict
+/// decides the leg, never a guess — a mis-pinned status fails the suite as
+/// hard in either direction.
+///
+/// - Denied: the fresh row PROVABLY fails the guard (an optional FK is NULL —
+///   the create body omits nullable props — so the gate denies before
+///   evaluating, or a machine-decided comparison fails on the initial state).
+/// - Undecided: some comparison the planner cannot decide; the omission is
+///   documented in the contract header.
+/// - Open: no guard, or one that provably holds.
+fn injected_guard_verdict(op: &ServiceOpRoute) -> GateVerdict {
+    let Some(guard) = &op.injected_guard else {
+        return GateVerdict::Open;
+    };
+    match guard.fresh_fixture {
+        FreshFixtureGuard::Satisfied => GateVerdict::Open,
+        FreshFixtureGuard::Denied => GateVerdict::Denied(Box::new(OpLeg {
+            note: format!(
+                "injected-scope `when` guard ({}): the fresh fixture row \
+                 provably fails the guard (an optional related-reference FK \
+                 is left NULL by the create body, or a machine-decided \
+                 comparison fails on the related record's initial state), \
+                 so the contract pins the denial",
+                guard.condition
+            ),
+            ..OpLeg::expecting(op, 403)
+        })),
+        FreshFixtureGuard::Unverifiable => GateVerdict::Undecided,
+    }
+}
+
+/// Whether the op's declared vocabulary carries `NotFound` (DD7, issue #665).
+fn declares_not_found(op: &ServiceOpRoute) -> bool {
+    op.throws.iter().any(|name| name == "NotFound")
+}
+
+/// The deterministic 404 leg of a declared `throws NotFound`: the zero uuid
+/// never resolves, so the load-or-404 contract is provable without guessing.
+fn declared_not_found_leg(op: &ServiceOpRoute) -> OpLeg {
+    OpLeg {
+        note: DECLARED_NOT_FOUND_NOTE.to_string(),
+        ..OpLeg::unknown_record(op)
+    }
+}
+
+/// The machine state the contract's record is in, simulated op by op.
+struct MachineWalk {
+    current: Option<String>,
+    /// The transitions taken: operation, service, edge.
+    exercised: Vec<(String, String, ServiceOpTransition)>,
+}
+
+impl MachineWalk {
+    /// The fresh record: the machine's initial state, when any op moves one.
+    fn start(ops: &[ServiceOpRoute]) -> Self {
+        Self {
+            current: ops
+                .iter()
+                .find_map(|op| op.execution.transition_state())
+                .map(|state| state.initial.as_str().to_string()),
+            exercised: Vec::new(),
+        }
+    }
+
+    /// The leg of an op on the contract's own record: 200, or 409 when it is
+    /// a transition the current state does not offer.
+    fn record_leg(&mut self, op: &ServiceOpRoute) -> OpLeg {
+        let wired = OpLeg {
+            body: op_body_json(op),
+            ..OpLeg::wired(op)
+        };
+        let Some(state) = op
+            .execution
+            .transition_state()
+            .filter(|state| !state.op.is_empty())
+        else {
+            return wired;
+        };
+        let from = self
+            .current
+            .clone()
+            .unwrap_or_else(|| state.initial.as_str().to_string());
+        match state.op.iter().find(|t| t.from.as_str() == from) {
+            Some(transition) => {
+                self.exercised
+                    .push((op.op_name.clone(), op.service.clone(), transition.clone()));
+                self.current = Some(transition.to.as_str().to_string());
+                wired
+            }
+            None => OpLeg {
+                expect: 409,
+                seam_reason: format!("no transition from the current state `{from}`"),
+                wrong_state: true,
+                ..wired
+            },
+        }
+    }
+
+    /// Guarantees the wrong-state edge is exercised. Replaying an already
+    /// exercised transition from the final state is a 409 unless the
+    /// transition is a self-edge (which leaves the state addressable again).
+    fn wrong_state_replay(&self) -> Option<OpLeg> {
+        let current = self.current.as_deref()?;
+        let (op_name, service, transition) = self
+            .exercised
             .iter()
             .rev()
-            .find(|(_, _, t)| t.to.as_str() == current && t.from != t.to)
-    {
-        legs.push(OpLeg {
+            .find(|(_, _, t)| t.to.as_str() == current && t.from != t.to)?;
+        Some(OpLeg {
             op_name: op_name.clone(),
             service: service.clone(),
             snake: codegraph_naming::to_snake_case(op_name),
             expect: 409,
-            seam: false,
             seam_reason: format!(
                 "wrong-state replay: `{}` has no transition from `{current}`",
                 transition.from
             ),
             wrong_state: true,
-            body: String::new(),
             ..Default::default()
+        })
+    }
+}
+
+/// A projection read (issue #768): the read model is CONSTRUCTED in the
+/// handler, so the contract can prove the derived members COMPUTE — each
+/// derive expression folds over the contract's own create body (the same
+/// seeded values the row carries) and the leg asserts the computed value on
+/// the response. An expression that names a value the create body does not
+/// seed (an optional column, a non-numeric leaf) omits that one assert; the
+/// 200 leg still covers the route. The item read adds the deterministic
+/// zero-uuid 404 (the load-or-404 contract).
+fn projection_read_legs(
+    op: &ServiceOpRoute,
+    plan: &ProjectionReadPlan,
+    create_body: &str,
+    capture_ref: &str,
+) -> Vec<OpLeg> {
+    let seeded: serde_json::Value =
+        serde_json::from_str(create_body).unwrap_or(serde_json::Value::Null);
+    let asserts: Vec<String> = plan
+        .derived
+        .iter()
+        .filter_map(|member| {
+            // The contract's create body IS the request object (the
+            // `{ "data": … }` envelope is the RESPONSE wrapper) — the
+            // seeded values sit at the top level.
+            let value = derive_fold::fold_derive(&member.expression, &seeded)?;
+            Some(match (plan.collection, &value) {
+                (true, folded) => format!(
+                    "jsonpath \"$.data[?(@.id == '{capture_ref}')].{}\" == {}",
+                    member.wire_key, folded
+                ),
+                (false, folded) => {
+                    format!("jsonpath \"$.data.{}\" == {}", member.wire_key, folded)
+                }
+            })
+        })
+        .collect();
+    let mut legs = vec![OpLeg {
+        seam_reason: if plan.collection {
+            "collection projection read".to_string()
+        } else {
+            "projection read".to_string()
+        },
+        collection: plan.collection,
+        asserts,
+        note: "the projection's derived members are asserted against the seeded row".to_string(),
+        ..OpLeg::expecting(op, 200)
+    }];
+    if !plan.collection {
+        legs.push(OpLeg::unknown_record(op));
+    }
+    legs
+}
+
+/// A checked-SQL read (issue #977): a collection-level `QUERY`. A `Dto[]`
+/// read answers 200 with a collection whatever the data; a single-row read's
+/// status depends on the rows (200 or 404), so only its deterministic failure
+/// leg is pinned — a body missing a parameter answers 422 naming it.
+fn sql_read_legs(op: &ServiceOpRoute, plan: &SqlReadPlan) -> Vec<OpLeg> {
+    let mut legs = Vec::new();
+    if plan.returns_many {
+        legs.push(OpLeg {
+            method: "QUERY".to_string(),
+            collection: true,
+            body: sql_read_sample_body(plan),
+            asserts: vec!["jsonpath \"$.data\" isCollection".to_string()],
+            note: format!(
+                "checked SQL read `{}.{}` (QUERY)",
+                plan.repository, plan.operation
+            ),
+            ..OpLeg::expecting(op, 200)
         });
     }
-    legs.extend(delete_legs);
+    if let Some(first) = plan.params.first() {
+        legs.push(OpLeg {
+            method: "QUERY".to_string(),
+            collection: true,
+            body: "{}".to_string(),
+            asserts: vec![format!(
+                "jsonpath \"$.error.details[0].field\" == \"{}\"",
+                first.wire
+            )],
+            note: "a missing query parameter is refused by name".to_string(),
+            ..OpLeg::expecting(op, 422)
+        });
+    }
+    legs
+}
+
+/// A decision evaluation (issue #980): whether the decisions succeed depends
+/// on the seeded row, so no 200 is guessed — the load-or-404 is the route's
+/// deterministic contract.
+fn evaluation_leg(op: &ServiceOpRoute) -> OpLeg {
+    OpLeg {
+        method: "QUERY".to_string(),
+        body: "{}".to_string(),
+        note: "decision evaluation (QUERY): an unknown record answers 404".to_string(),
+        ..OpLeg::unknown_record(op)
+    }
+}
+
+/// Issue #1104: a composite is COLLECTION-level and answers 201 with one
+/// record per step; a body missing a later step's input answers 422 once the
+/// earlier steps ran — the unit rolls them back. A step whose unbound
+/// required entity reference the contract cannot seed omits both legs (the
+/// #767 rule).
+fn composite_legs(op: &ServiceOpRoute, plan: &CompositePlan) -> Vec<OpLeg> {
+    if plan
+        .steps
+        .iter()
+        .any(|step| !step.required_class_refs.is_empty())
+    {
+        return Vec::new();
+    }
+    let body = |steps: &[CompositeStep]| {
+        serde_json::Value::Object(
+            steps
+                .iter()
+                .map(|step| (step.key.clone(), step.sample.clone()))
+                .collect(),
+        )
+        .to_string()
+    };
+    let mut legs = vec![OpLeg {
+        seam_reason: "composite".to_string(),
+        collection: true,
+        body: body(&plan.steps),
+        ..OpLeg::expecting(op, 201)
+    }];
+    if let Some((last, earlier)) = plan.steps.split_last()
+        && !earlier.is_empty()
+    {
+        legs.push(OpLeg {
+            collection: true,
+            body: body(earlier),
+            note: format!(
+                "composite without step `{}`: the earlier steps run, then the \
+                     request fails and the unit rolls them back",
+                last.key
+            ),
+            ..OpLeg::expecting(op, 422)
+        });
+    }
     legs
 }
 
@@ -895,16 +843,7 @@ pub(super) fn child_failure_leg(op: &crate::ddd::service_ops::ServiceOpRoute) ->
 /// generator owns answers 404 for an unknown id (zero uuid).
 fn manual_leg(op: &crate::ddd::service_ops::ServiceOpRoute) -> OpLeg {
     OpLeg {
-        op_name: op.op_name.clone(),
-        service: op.service.clone(),
-        snake: op.snake.clone(),
-        expect: 404,
-        seam: false,
-        seam_reason: String::new(),
-        wrong_state: false,
-        body: String::new(),
-        url: format!("/00000000-0000-0000-0000-000000000000/actions/{}", op.snake),
         note: MANUAL_NOTE.to_string(),
-        ..Default::default()
+        ..OpLeg::unknown_record(op)
     }
 }

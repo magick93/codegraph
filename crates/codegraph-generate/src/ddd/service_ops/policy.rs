@@ -8,6 +8,10 @@ use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped, rust_strin
 
 // ── Policy surface ─────────────────────────────────────────────────────
 
+/// One role's held capabilities → the grant `when` sources that admit it
+/// (None = unconditional).
+type RolePermits = BTreeMap<String, Vec<Option<String>>>;
+
 /// The actor policy flattened for server-side enforcement: BaseJump role →
 /// capability → grant `when` sources (None = unconditional), plus the
 /// `never_both` groups. Role mapping mirrors the IFML hydration convention
@@ -24,7 +28,7 @@ use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped, rust_strin
 /// grant `when`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PolicySurface {
-    pub roles: BTreeMap<String, BTreeMap<String, Vec<Option<String>>>>,
+    pub roles: BTreeMap<String, RolePermits>,
     pub never_both: Vec<Vec<String>>,
     /// The `[rbac.separation_of_duties]` pairs (issue #968): decided per
     /// person and record at run time, so they are not in `never_both`.
@@ -370,7 +374,6 @@ fn render_direct_load(scope: &InjectedScope, load: &DirectLoad, message: &str) -
 /// Empty `injected` renders byte-identically to
 /// [`render_authorize_fn_with_states`].
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(crate) fn render_authorize_fn_with_injected(
     snake: &str,
     op_name: &str,
@@ -385,20 +388,7 @@ pub(crate) fn render_authorize_fn_with_injected(
     machine_states: &[String],
     injected: &[InjectedScope],
 ) -> Result<Option<String>, String> {
-    // The enum-literal namespace is module-global upstream: the injected
-    // machines' declared states bind as bare names exactly like the
-    // op entity's own (`TimecardRepository.timecardStatus == Approved`
-    // lowers `Approved` as the Timecard machine's literal).
-    let mut all_states: Vec<String> = machine_states.to_vec();
-    for scope in injected {
-        if let Some(machine) = &scope.machine {
-            for state in &machine.states {
-                if !all_states.contains(state) {
-                    all_states.push(state.clone());
-                }
-            }
-        }
-    }
+    let all_states = states_in_scope(machine_states, injected);
     let lowered_condition = condition
         .map(|source| {
             let lowered =
@@ -419,21 +409,7 @@ pub(crate) fn render_authorize_fn_with_injected(
         Some(policy) => &policy.roles,
         None => &empty_roles,
     };
-    // Does the rendered gate read the loaded record? The op-level `when`
-    // always does; a per-grant `when` does whenever a held permit carries
-    // one without an unconditional (None) override. (Over-approximates
-    // only when a when-guarded permit also lands on a `never_both`
-    // conflict — the conflict arm never reads the record — failing
-    // closed there.)
-    let needs_record = lowered_condition.is_some()
-        || roles.values().any(|permits| {
-            permits.iter().any(|(capability, whens)| {
-                capabilities.contains(capability)
-                    && !whens.is_empty()
-                    && !whens.iter().any(Option::is_none)
-                    && whens.iter().any(Option::is_some)
-            })
-        });
+    let needs_record = lowered_condition.is_some() || grants_read_the_record(roles, capabilities);
     if needs_record && !record_available {
         return Err(format!(
             "service op `{op_name}` carries `when` conditions, but its bound \
@@ -455,144 +431,43 @@ pub(crate) fn render_authorize_fn_with_injected(
     }
     let agent_mode = surface.is_some_and(|policy| policy.agent_mode);
     let key_bypass = surface.is_none_or(|policy| policy.key_bypass);
-    let key_note = if agent_mode {
-        "/// API-key sessions are agent principals (`api_key_mode = \"agent\"`,\n\
-         /// issue #635): they hold the permits granted to agent sessions and\n\
-         /// are gated like a role (RLS scopes still apply).\n"
-    } else if !key_bypass {
-        "/// API-key sessions act as the user who minted them\n\
-         /// (`api_key_mode = \"delegated\"`, issue #857): they arrive with the\n\
-         /// creator's org role and are gated by its arm.\n"
+    let key_note = api_key_note(agent_mode, key_bypass);
+    let mut out = if injected.is_empty() {
+        let response_type = record_available.then_some(response_type_path);
+        sync_gate_head(snake, op_name, service, key_note, response_type)
     } else {
-        "/// API-key sessions bypass the policy gates (RLS scopes still\n\
-         /// apply) so contract suites and service callers keep working.\n"
+        let direct = injected.iter().any(|scope| scope.direct_load.is_some());
+        async_gate_head(
+            snake,
+            op_name,
+            service,
+            key_note,
+            response_type_path,
+            direct,
+        )
     };
-    let mut out = String::new();
-    let mut body = String::new();
-    let direct = injected.iter().any(|scope| scope.direct_load.is_some());
-    if injected.is_empty() {
-        // Without a record the gate is capability membership only: no
-        // response parameter to evaluate `when`s over (there are none —
-        // `needs_record` refused those above).
-        let response_param = if record_available {
-            format!("    response: &{response_type_path},\n")
-        } else {
-            String::new()
-        };
-        out.push_str(&format!(
-            "/// Authorization gate for `{op_name}` (service `{service}`, issue #590).\n\
-             ///\n\
-             /// Encodes the actor policy at generation time: capability\n\
-             /// membership{membership_note}\n\
-             {key_note}\
-             #[allow(clippy::result_large_err)]\n\
-             fn service_op_{snake}_authorize(\n    \
-                 role: &str,\n{response_param}\
-             ) -> Result<(), String> {{\n",
-            membership_note = if record_available {
-                ", `never_both` separation-of-duties conflicts, and\n\
-                 /// per-grant `when` conditions evaluated over the loaded record."
-            } else {
-                " and\n\
-                 /// `never_both` separation-of-duties conflicts (no record load — \
-                 the bound\n\
-                 /// entity exposes no `read`, so `when` conditions cannot be \
-                 evaluated; the\n\
-                 /// op body is a 501 seam regardless)."
-            },
-            response_param = response_param,
-            key_note = key_note,
-        ));
-    } else {
-        out.push_str(&format!(
-            "/// Authorization gate for `{op_name}` (service `{service}`, issue #590).\n\
-             ///\n\
-             /// Encodes the actor policy at generation time: capability\n\
-             /// membership, `never_both` separation-of-duties conflicts, and\n\
-             /// per-grant `when` conditions evaluated over the loaded record —\n\
-             /// plus the injected-scope `when` guard (issue #663): every\n\
-             /// injected scope loads through the repository plane's own query\n\
-             /// (RLS-scoped by the session context) before the guard evaluates.\n\
-             {key_note}\
-             #[allow(clippy::result_large_err)]\n\
-             async fn service_op_{snake}_authorize(\n    \
-                 {state_param}: &AppState,\n    \
-                 api_key_info: &ApiKeyInfo,\n    \
-                 response: &{response_type_path},\n\
-             {unit_param}) -> Result<(), String> {{\n    \
-                 let role = api_key_info.role.as_str();\n",
-            // Issue #1113: a Workers guard reads its related rows on the
-            // request's unit; the query slots are not used.
-            state_param = if direct { "_state" } else { "state" },
-            unit_param = if direct {
-                "    unit: &crate::uow::Tx<'_>,\n"
-            } else {
-                ""
-            },
-        ));
-        for scope in injected {
-            let message = condition_message.as_deref().unwrap_or("\"guard denied\"");
-            // The own-record FK carries the injected id; an optional `refers`
-            // with no related row cannot satisfy the guard — the denial IS
-            // the guard's answer.
-            if scope.fk_optional {
-                body.push_str(&format!(
-                    "    let Some({local}_id) = response.{fk} else {{\n        \
-                         return Err({message}.to_string());\n    \
-                     }};\n",
-                    local = scope.local,
-                    fk = scope.fk_field,
-                    message = message,
-                ));
-            } else {
-                body.push_str(&format!(
-                    "    let {local}_id = response.{fk};\n",
-                    local = scope.local,
-                    fk = scope.fk_field,
-                ));
-            }
-            if let Some(load) = &scope.direct_load {
-                body.push_str(&render_direct_load(scope, load, message));
-                continue;
-            }
-            let auditable_clause = if scope.auditable { " false," } else { "" };
-            body.push_str(&format!(
-                "    // The guard reads `{root}.*` — load the related record through\n    \
-                     // the repository plane's own query (issue #663).\n    \
-                     let {local} = state.{slot}_queries\n        \
-                     .find_by_id({local}_id,{aud} api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n        \
-                     .await\n        \
-                     .map_err(|e| e.to_string())?;\n    \
-                     let Some({local}) = {local} else {{\n        \
-                         return Err({message}.to_string());\n    \
-                     }};\n",
-                root = scope.root,
-                local = scope.local,
-                slot = scope.slot,
-                aud = auditable_clause,
-                message = message,
-            ));
-        }
+    for scope in injected {
+        let message = condition_message.as_deref().unwrap_or("\"guard denied\"");
+        out.push_str(&render_injected_load(scope, message));
     }
     if let (Some((lowered, _)), Some(message)) = (&lowered_condition, &condition_message) {
-        body.push_str(&format!(
+        out.push_str(&format!(
             "    // op-level `when` transition guard — business semantics apply \
              to every session\n\
              if !({lowered}) {{\n                \
                  return Err({message}.to_string());\n            }}\n"
         ));
     }
-    if !key_bypass {
-        body.push_str("    match role {\n");
-    } else {
-        body.push_str(
+    if key_bypass {
+        out.push_str(
             "    if role == \"api_key\" {\n                \
                  return Ok(());\n            \
              }\n\
              match role {\n",
         );
+    } else {
+        out.push_str("    match role {\n");
     }
-    out.push_str(&body);
     let conflicts = surface
         .map(|policy| policy.sod_conflicts(capabilities))
         .unwrap_or_default();
@@ -614,88 +489,19 @@ pub(crate) fn render_authorize_fn_with_injected(
             }
             continue;
         }
-        out.push_str(&format!(
-            "        {role_quoted} => {{\n",
-            role_quoted = rust_string_literal(role)
-        ));
-        let role_conflicts: Vec<&String> = conflicts
+        let role_conflicts: Vec<&str> = conflicts
             .iter()
             .filter(|c| permits.contains_key(*c))
+            .map(|c| c.as_str())
             .collect();
-        if !role_conflicts.is_empty() {
-            out.push_str(&format!(
-                "            // separation of duties: `never_both` conflicts\n\
-                 // with `{}`\n\
-                 Err({}.to_string())\n        }}\n",
-                role_conflicts
-                    .iter()
-                    .map(|c| c.as_str())
-                    .collect::<Vec<_>>()
-                    .join("`, `"),
-                rust_string_literal(&format!(
-                    "separation of duties: role `{role}` holds `{}`, which is \
-                     `never_both` with `{}`",
-                    role_conflicts
-                        .iter()
-                        .map(|c| c.as_str())
-                        .collect::<Vec<_>>()
-                        .join("`, `"),
-                    capabilities.join("`, `")
-                ))
-            ));
-            continue;
-        }
-        // Conditional permits over the held capabilities; an unconditional
-        // permit clears the guard.
-        let mut conditions: Vec<String> = Vec::new();
-        let mut unconditional = false;
-        for capability in &held {
-            if let Some(whens) = permits.get(*capability) {
-                if whens.iter().any(Option::is_none) {
-                    unconditional = true;
-                    break;
-                }
-                for when in whens.iter().flatten() {
-                    let lowered = lower_when_scoped(
-                        when,
-                        capability,
-                        entity,
-                        fields,
-                        machine_states,
-                        injected,
-                    )?;
-                    conditions.push(lowered);
-                }
-            }
-        }
-        if !unconditional && !conditions.is_empty() {
-            // Conditions are fully parenthesized by the lowering.
-            let joined = conditions.join(" || ");
-            let sources = held
-                .iter()
-                .filter_map(|c| permits.get(*c))
-                .flat_map(|whens| whens.iter().flatten())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("` / `");
-            out.push_str(&format!(
-                "            // `when` guard{plural} on {}\n\
-                 if !({joined}) {{\n                \
-                     return Err({}.to_string());\n            }}\n\
-                 Ok(())\n        }}\n",
-                sources,
-                rust_string_literal(&format!(
-                    "capability `{}`: `when` condition not met ({sources})",
-                    held.iter()
-                        .map(|c| c.as_str())
-                        .collect::<Vec<_>>()
-                        .join("`, `")
-                )),
-                plural = if conditions.len() == 1 { "" } else { "s" },
-            ));
+        out.push_str(&if role_conflicts.is_empty() {
+            let lower = |when: &str, capability: &str| {
+                lower_when_scoped(when, capability, entity, fields, machine_states, injected)
+            };
+            render_permit_arm(role, permits, &held, lower)?
         } else {
-            out.push_str("            Ok(())\n        }\n");
-        }
+            render_conflict_arm(role, &role_conflicts, capabilities)
+        });
     }
     out.push_str(&format!(
         "        _ => Err({}.to_string()),\n    }}\n}}\n",
@@ -705,6 +511,247 @@ pub(crate) fn render_authorize_fn_with_injected(
         ))
     ));
     Ok(Some(spell_unread_response(out)))
+}
+
+/// The machine states bound as bare names in a guard. The enum-literal
+/// namespace is module-global upstream: the injected machines' declared
+/// states bind exactly like the op entity's own
+/// (`TimecardRepository.timecardStatus == Approved` lowers `Approved` as the
+/// Timecard machine's literal).
+fn states_in_scope(machine_states: &[String], injected: &[InjectedScope]) -> Vec<String> {
+    let mut all_states: Vec<String> = machine_states.to_vec();
+    for scope in injected {
+        if let Some(machine) = &scope.machine {
+            for state in &machine.states {
+                if !all_states.contains(state) {
+                    all_states.push(state.clone());
+                }
+            }
+        }
+    }
+    all_states
+}
+
+/// Whether some role's arm reads the loaded record: a per-grant `when` does
+/// whenever a held permit carries one without an unconditional (None)
+/// override. (Over-approximates only when a when-guarded permit also lands on
+/// a `never_both` conflict — the conflict arm never reads the record —
+/// failing closed there.)
+fn grants_read_the_record(roles: &BTreeMap<String, RolePermits>, capabilities: &[String]) -> bool {
+    roles.values().any(|permits| {
+        permits.iter().any(|(capability, whens)| {
+            capabilities.contains(capability)
+                && !whens.is_empty()
+                && !whens.iter().any(Option::is_none)
+                && whens.iter().any(Option::is_some)
+        })
+    })
+}
+
+/// The gate's doc lines on what an API-key session is.
+fn api_key_note(agent_mode: bool, key_bypass: bool) -> &'static str {
+    if agent_mode {
+        "/// API-key sessions are agent principals (`api_key_mode = \"agent\"`,\n\
+         /// issue #635): they hold the permits granted to agent sessions and\n\
+         /// are gated like a role (RLS scopes still apply).\n"
+    } else if !key_bypass {
+        "/// API-key sessions act as the user who minted them\n\
+         /// (`api_key_mode = \"delegated\"`, issue #857): they arrive with the\n\
+         /// creator's org role and are gated by its arm.\n"
+    } else {
+        "/// API-key sessions bypass the policy gates (RLS scopes still\n\
+         /// apply) so contract suites and service callers keep working.\n"
+    }
+}
+
+/// The head of a gate that reads at most the loaded record. Without a
+/// `response_type` the gate is capability membership only: there are no
+/// `when`s to evaluate (the caller refused those).
+fn sync_gate_head(
+    snake: &str,
+    op_name: &str,
+    service: &str,
+    key_note: &str,
+    response_type: Option<&str>,
+) -> String {
+    let response_param = response_type
+        .map(|path| format!("    response: &{path},\n"))
+        .unwrap_or_default();
+    format!(
+        "/// Authorization gate for `{op_name}` (service `{service}`, issue #590).\n\
+         ///\n\
+         /// Encodes the actor policy at generation time: capability\n\
+         /// membership{membership_note}\n\
+         {key_note}\
+         #[allow(clippy::result_large_err)]\n\
+         fn service_op_{snake}_authorize(\n    \
+             role: &str,\n{response_param}\
+         ) -> Result<(), String> {{\n",
+        membership_note = if response_type.is_some() {
+            ", `never_both` separation-of-duties conflicts, and\n\
+             /// per-grant `when` conditions evaluated over the loaded record."
+        } else {
+            " and\n\
+             /// `never_both` separation-of-duties conflicts (no record load — \
+             the bound\n\
+             /// entity exposes no `read`, so `when` conditions cannot be \
+             evaluated; the\n\
+             /// op body is a 501 seam regardless)."
+        },
+        response_param = response_param,
+        key_note = key_note,
+    )
+}
+
+/// The head of a gate with an injected-scope guard (issue #663). `direct`
+/// scopes (issue #1113, a Workers guard) read their related rows on the
+/// request's unit; the query slots are not used.
+fn async_gate_head(
+    snake: &str,
+    op_name: &str,
+    service: &str,
+    key_note: &str,
+    response_type_path: &str,
+    direct: bool,
+) -> String {
+    format!(
+        "/// Authorization gate for `{op_name}` (service `{service}`, issue #590).\n\
+         ///\n\
+         /// Encodes the actor policy at generation time: capability\n\
+         /// membership, `never_both` separation-of-duties conflicts, and\n\
+         /// per-grant `when` conditions evaluated over the loaded record —\n\
+         /// plus the injected-scope `when` guard (issue #663): every\n\
+         /// injected scope loads through the repository plane's own query\n\
+         /// (RLS-scoped by the session context) before the guard evaluates.\n\
+         {key_note}\
+         #[allow(clippy::result_large_err)]\n\
+         async fn service_op_{snake}_authorize(\n    \
+             {state_param}: &AppState,\n    \
+             api_key_info: &ApiKeyInfo,\n    \
+             response: &{response_type_path},\n\
+         {unit_param}) -> Result<(), String> {{\n    \
+             let role = api_key_info.role.as_str();\n",
+        state_param = if direct { "_state" } else { "state" },
+        unit_param = if direct {
+            "    unit: &crate::uow::Tx<'_>,\n"
+        } else {
+            ""
+        },
+    )
+}
+
+/// Loads one injected scope's related record, or denies with `message`.
+fn render_injected_load(scope: &InjectedScope, message: &str) -> String {
+    // The own-record FK carries the injected id; an optional `refers`
+    // with no related row cannot satisfy the guard — the denial IS
+    // the guard's answer.
+    let mut out = if scope.fk_optional {
+        format!(
+            "    let Some({local}_id) = response.{fk} else {{\n        \
+                 return Err({message}.to_string());\n    \
+             }};\n",
+            local = scope.local,
+            fk = scope.fk_field,
+            message = message,
+        )
+    } else {
+        format!(
+            "    let {local}_id = response.{fk};\n",
+            local = scope.local,
+            fk = scope.fk_field,
+        )
+    };
+    if let Some(load) = &scope.direct_load {
+        out.push_str(&render_direct_load(scope, load, message));
+        return out;
+    }
+    let auditable_clause = if scope.auditable { " false," } else { "" };
+    out.push_str(&format!(
+        "    // The guard reads `{root}.*` — load the related record through\n    \
+             // the repository plane's own query (issue #663).\n    \
+             let {local} = state.{slot}_queries\n        \
+             .find_by_id({local}_id,{aud} api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n        \
+             .await\n        \
+             .map_err(|e| e.to_string())?;\n    \
+             let Some({local}) = {local} else {{\n        \
+                 return Err({message}.to_string());\n    \
+             }};\n",
+        root = scope.root,
+        local = scope.local,
+        slot = scope.slot,
+        aud = auditable_clause,
+        message = message,
+    ));
+    out
+}
+
+/// The arm of a role holding both sides of a `never_both`: always a denial.
+fn render_conflict_arm(role: &str, conflicts: &[&str], capabilities: &[String]) -> String {
+    let held = conflicts.join("`, `");
+    format!(
+        "        {role_quoted} => {{\n            // separation of duties: `never_both` conflicts\n\
+             // with `{held}`\n\
+             Err({denial}.to_string())\n        }}\n",
+        role_quoted = rust_string_literal(role),
+        denial = rust_string_literal(&format!(
+            "separation of duties: role `{role}` holds `{held}`, which is \
+             `never_both` with `{}`",
+            capabilities.join("`, `")
+        )),
+    )
+}
+
+/// The arm of a role holding `held`: `Ok`, behind the grants' `when`
+/// conditions unless one permit is unconditional.
+fn render_permit_arm(
+    role: &str,
+    permits: &RolePermits,
+    held: &[&String],
+    lower: impl Fn(&str, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut out = format!("        {} => {{\n", rust_string_literal(role));
+    let mut conditions: Vec<String> = Vec::new();
+    let mut unconditional = false;
+    for capability in held {
+        if let Some(whens) = permits.get(*capability) {
+            if whens.iter().any(Option::is_none) {
+                unconditional = true;
+                break;
+            }
+            for when in whens.iter().flatten() {
+                conditions.push(lower(when, capability)?);
+            }
+        }
+    }
+    if unconditional || conditions.is_empty() {
+        out.push_str("            Ok(())\n        }\n");
+        return Ok(out);
+    }
+    // Conditions are fully parenthesized by the lowering.
+    let joined = conditions.join(" || ");
+    let sources = held
+        .iter()
+        .filter_map(|c| permits.get(*c))
+        .flat_map(|whens| whens.iter().flatten())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("` / `");
+    out.push_str(&format!(
+        "            // `when` guard{plural} on {}\n\
+         if !({joined}) {{\n                \
+             return Err({}.to_string());\n            }}\n\
+         Ok(())\n        }}\n",
+        sources,
+        rust_string_literal(&format!(
+            "capability `{}`: `when` condition not met ({sources})",
+            held.iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join("`, `")
+        )),
+        plural = if conditions.len() == 1 { "" } else { "s" },
+    ));
+    Ok(out)
 }
 
 /// The record parameter of a sync gate is read only by `when` lowerings; a

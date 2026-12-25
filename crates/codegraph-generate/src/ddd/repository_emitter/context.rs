@@ -351,7 +351,6 @@ async fn build_child_table_info(
     })
 }
 
-/// Classify properties into direct columns and child tables.
 /// Bundles the context needed by `build_columns_and_children` to classify properties.
 pub(crate) struct ClassificationContext<'a> {
     pub(crate) schema_title: &'a str,
@@ -363,7 +362,6 @@ pub(crate) struct ClassificationContext<'a> {
     /// [`crate::composite_range::range_bounds`].
     pub(crate) range_bounds: &'a Option<crate::composite_range::RangeBounds>,
     pub(crate) consumed_fields: &'a std::collections::HashSet<String>,
-    pub(crate) all_field_names: &'a std::collections::HashSet<String>,
     pub(crate) entity_titles: &'a std::collections::HashSet<String>,
     pub(crate) workflow_managed: &'a std::collections::HashSet<String>,
     /// Media fields of THIS entity the APP writes the row for (issue #707)
@@ -374,374 +372,339 @@ pub(crate) struct ClassificationContext<'a> {
     pub(crate) suffix: &'a str,
 }
 
+/// Classifies an entity's properties into columns, child tables and junctions.
 ///
-/// This is the core property-classification loop extracted from `query_entity_tree`.
 /// It walks each property and, based on its `RefClassificationKind`, decides whether
 /// to emit a direct column (TreeColumn) or a child table (ChildTableInfo).
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(crate) async fn build_columns_and_children(
     db: &dyn GraphQuerier,
     props: &[codegraph_core::types::PropertyNode],
     ctx: &ClassificationContext<'_>,
 ) -> Result<(Vec<TreeColumn>, Vec<ChildTableInfo>, Vec<JunctionTableInfo>)> {
-    let schema_title = ctx.schema_title;
-    let module_name = ctx.module_name;
-    let schema_name = ctx.schema_name;
-    let entity_name = ctx.entity_name;
-    let consumed_fields = ctx.consumed_fields;
-    let _all_field_names = ctx.all_field_names;
-    let entity_titles = ctx.entity_titles;
-    let workflow_managed = ctx.workflow_managed;
-
-    let mut direct_columns = Vec::new();
-
-    // Add the composite range column (if present). It is not a DTO field:
-    // when its bounds resolve, the write paths build it from the modeled
-    // start/end fields and the read paths split it back (issue #1053);
-    // otherwise create/update/response skip it.
+    let mut tree = PropertyProjection::default();
     if let Some(range) = ctx.composite_range {
-        direct_columns.push(TreeColumn {
-            field_name: range.pg_column_name.clone(),
-            pg_column_name: range.pg_column_name.clone(),
-            dto_field_name: None,
-            rust_type: "String".to_string(),
-            is_nullable: true,
-            is_entity_ref: false,
-            dto_rust_type: None,
-            is_workflow_managed: false,
-            is_array: false,
-            pg_cast: pg_cast_for_type(&range.pg_type),
-            is_composite_range: true,
-            range_bounds: ctx.range_bounds.clone(),
-            is_structured_wrapper: false,
-            is_media: false,
-            collection: Default::default(),
-        });
+        tree.columns.push(composite_range_column(range, ctx));
     }
-    let mut child_tables = Vec::new();
-    let mut junction_tables = Vec::new();
-    let mut seen_child_structs = std::collections::HashSet::new();
 
     for prop in props {
-        if prop.rust_field_name() == "id" {
+        if prop.rust_field_name() == "id" || ctx.consumed_fields.contains(&prop.name) {
             continue;
         }
-        if consumed_fields.contains(&prop.name) {
-            continue;
-        }
-        let is_workflow_field = workflow_managed.contains(&prop.rust_field_name());
-        let field_def = codegraph_core::types::resolve_field(prop);
-        if matches!(
-            prop.effective_kind(),
-            Some(RefClassificationKind::CompositeWrapper)
-                | Some(RefClassificationKind::MediaWrapper)
-        ) {
-            let is_media = prop.effective_kind() == Some(RefClassificationKind::MediaWrapper);
-            if let Ok(comp_cols) = db.get_composite_columns(&prop.name, schema_title).await {
-                for col in &comp_cols {
-                    let dto_rust_type = col
-                        .dto_rust_type
-                        .as_ref()
-                        .filter(|dt| *dt != &col.rust_type)
-                        .cloned();
-                    let suffix_name = format!("{}{}", field_def.rust_field_name, col.suffix);
-                    let suffix_pg = format!("{}{}", field_def.column_name, col.suffix);
-                    direct_columns.push(TreeColumn {
-                        field_name: suffix_name,
-                        pg_column_name: suffix_pg,
-                        dto_field_name: None,
-                        rust_type: col.rust_type.clone(),
-                        is_nullable: !prop.is_required,
-                        is_entity_ref: false,
-                        dto_rust_type,
-                        is_workflow_managed: is_workflow_field,
-                        is_array: false,
-                        pg_cast: None,
-                        is_composite_range: false,
-                        range_bounds: None,
-                        is_structured_wrapper: false,
-                        is_media,
-                        collection: Default::default(),
-                    });
-                }
+        match prop.effective_kind() {
+            Some(RefClassificationKind::CompositeWrapper | RefClassificationKind::MediaWrapper) => {
+                tree.columns
+                    .extend(composite_wrapper_columns(db, prop, ctx).await);
             }
-        } else if matches!(
-            prop.effective_kind(),
-            Some(RefClassificationKind::PrimitiveWrapper)
-                | Some(RefClassificationKind::ArrayWrapper)
-                | Some(RefClassificationKind::RangeWrapper)
-                | Some(RefClassificationKind::InlineEnum)
-        ) {
-            let pg_cast = if prop.effective_kind() == Some(RefClassificationKind::RangeWrapper) {
-                pg_cast_for_type(&prop.pg_column_type())
-            } else {
-                None
-            };
-            direct_columns.push(TreeColumn {
-                field_name: field_def.rust_field_name.clone(),
-                pg_column_name: field_def.column_name.clone(),
-                dto_field_name: None,
-                rust_type: prop.rust_field_type().clone(),
-                is_nullable: !prop.is_required,
-                is_entity_ref: false,
-                dto_rust_type: None,
-                is_workflow_managed: is_workflow_field,
-                is_array: prop.is_array,
-                pg_cast,
-                is_composite_range: false,
-                range_bounds: None,
-                is_structured_wrapper: false,
-                is_media: false,
-                collection: if prop.is_array {
-                    prop.collection
+            Some(
+                RefClassificationKind::PrimitiveWrapper
+                | RefClassificationKind::ArrayWrapper
+                | RefClassificationKind::RangeWrapper
+                | RefClassificationKind::InlineEnum,
+            ) => tree.columns.push(primitive_column(prop, ctx)),
+            Some(
+                RefClassificationKind::CodelistCheck | RefClassificationKind::CodelistReference,
+            ) => {
+                if prop.is_array {
+                    tree.push_child(codelist_child_table(prop, ctx));
                 } else {
-                    codegraph_core::types::CollectionKind::List
-                },
-            });
-        } else if matches!(
-            prop.effective_kind(),
-            Some(RefClassificationKind::CodelistCheck)
-                | Some(RefClassificationKind::CodelistReference)
-        ) {
-            if prop.is_array {
-                let enum_name = crate::ddd::dto::codelist_enum_name_from_ref(&prop.ref_target);
-                let child_table_name =
-                    codegraph_naming::child_table_name(module_name, &prop.pg_column_name());
-                let child_struct = format!(
-                    "{}{}",
-                    entity_name,
-                    codegraph_naming::to_pascal_case(&prop.rust_field_name())
-                );
-                if seen_child_structs.insert(child_struct.clone()) {
-                    child_tables.push(ChildTableInfo {
-                        field_name: field_def.rust_field_name.clone(),
-                        struct_name: child_struct,
-                        sql_table_name: child_table_name,
-                        sql_schema_name: schema_name.to_string(),
-                        parent_fk_column: codegraph_naming::child_parent_fk_column(module_name),
-                        is_array: true,
-                        columns: vec![ChildColumn {
-                            field_name: "code".to_string(),
-                            pg_column_name: "code".to_string(),
-                            rust_type: "String".to_string(),
-                            is_nullable: false,
-                            dto_rust_type: enum_name,
-                            pg_cast: None,
-                            range_bounds: None,
-                        }],
-                        child_tables: vec![],
-                        is_back_ref: false,
-                        live_filter: None,
-                        is_media: false,
-                        collection: prop.collection,
+                    tree.columns.push(TreeColumn {
+                        dto_rust_type: crate::ddd::dto::codelist_enum_name_from_ref(
+                            &prop.ref_target,
+                        ),
+                        ..scalar_column(prop, ctx, "String")
                     });
                 }
-            } else {
-                let codelist_type = crate::ddd::dto::codelist_enum_name_from_ref(&prop.ref_target);
-                direct_columns.push(TreeColumn {
-                    field_name: field_def.rust_field_name.clone(),
-                    pg_column_name: field_def.column_name.clone(),
-                    dto_field_name: None,
-                    rust_type: "String".to_string(),
-                    is_nullable: !prop.is_required,
-                    is_entity_ref: false,
-                    dto_rust_type: codelist_type,
-                    is_workflow_managed: is_workflow_field,
-                    is_array: false,
-                    pg_cast: None,
-                    is_composite_range: false,
-                    range_bounds: None,
-                    is_structured_wrapper: false,
-                    is_media: false,
-                    collection: Default::default(),
-                });
             }
-        } else if prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper) {
-            direct_columns.push(TreeColumn {
-                field_name: field_def.rust_field_name.clone(),
-                pg_column_name: field_def.column_name.clone(),
-                dto_field_name: None,
-                rust_type: "serde_json::Value".to_string(),
-                is_nullable: !prop.is_required,
-                is_entity_ref: false,
+            Some(RefClassificationKind::StructuredWrapper) => tree.columns.push(TreeColumn {
                 dto_rust_type: Some(prop.rust_field_type().clone()),
-                is_workflow_managed: is_workflow_field,
                 is_array: prop.is_array,
-                pg_cast: None,
-                is_composite_range: false,
-                range_bounds: None,
                 is_structured_wrapper: true,
-                is_media: false,
-                collection: Default::default(),
-            });
-        } else if prop.effective_kind() == Some(RefClassificationKind::EntityReference) {
-            // Array entity refs: junction table (no back-ref on target) or
-            // FK-on-child (target has <parent>_id). Either way the parent model
-            // has no column for this property.
-            if prop.is_array {
-                let target = db
-                    .get_array_item_schema(&prop.name, schema_title)
-                    .await
-                    .ok()
-                    .flatten();
-                let has_back_ref = match &target {
-                    Some(t) => db
-                        .get_properties(&t.title)
-                        .await
-                        .map(|ps| {
-                            ps.iter().any(|p| {
-                                codegraph_naming::is_back_ref_column(
-                                    &p.pg_column_name(),
-                                    module_name,
-                                    schema_title,
-                                )
-                            })
-                        })
-                        .unwrap_or(false),
-                    None => false,
-                };
-                if !has_back_ref && let Some(t) = target {
-                    junction_tables.push(JunctionTableInfo {
-                        field_name: field_def.rust_field_name.clone(),
-                        sql_table_name: codegraph_naming::child_table_name(
-                            module_name,
-                            &field_def.column_name,
-                        ),
-                        sql_schema_name: schema_name.to_string(),
-                        parent_fk_column: codegraph_naming::child_parent_fk_column(module_name),
-                        child_fk_column: codegraph_naming::child_parent_fk_column(
-                            &t.pg_table_name(),
-                        ),
-                        is_required: prop.is_required,
-                        collection: prop.collection,
+                ..scalar_column(prop, ctx, "serde_json::Value")
+            }),
+            Some(RefClassificationKind::EntityReference) => {
+                // Array entity refs: junction table (no back-ref on target) or
+                // FK-on-child (target has <parent>_id). Either way the parent model
+                // has no column for this property.
+                if prop.is_array {
+                    tree.junctions.extend(entity_junction(db, prop, ctx).await);
+                } else {
+                    // Nullability honors the schema's `required` (JSON schema is the source
+                    // of truth): required refs emit Set(v) against a Uuid model column,
+                    // optional refs emit Set(Some(v)) against Option<Uuid>.
+                    tree.columns.push(TreeColumn {
+                        is_entity_ref: true,
+                        ..scalar_column(prop, ctx, "Uuid")
                     });
                 }
-                continue;
             }
-            // Nullability honors the schema's `required` (JSON schema is the source
-            // of truth): required refs emit Set(v) against a Uuid model column,
-            // optional refs emit Set(Some(v)) against Option<Uuid>.
-            let is_nullable = !prop.is_required;
-            direct_columns.push(TreeColumn {
-                field_name: field_def.rust_field_name,
-                pg_column_name: field_def.column_name,
-                dto_field_name: None,
-                rust_type: "Uuid".to_string(),
-                is_nullable,
-                is_entity_ref: true,
-                dto_rust_type: None,
-                is_workflow_managed: is_workflow_field,
-                is_array: false,
-                pg_cast: None,
-                is_composite_range: false,
-                range_bounds: None,
-                is_structured_wrapper: false,
-                is_media: false,
-                collection: Default::default(),
-            });
-        } else if prop.effective_kind() == Some(RefClassificationKind::ValueObject) {
-            let is_entity_fk = if !prop.is_array {
-                db.get_property_ref_target(&prop.name, schema_title)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|t| entity_titles.contains(&t.title))
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if is_entity_fk {
-                direct_columns.push(TreeColumn {
-                    field_name: format!("{}_id", field_def.rust_field_name),
-                    pg_column_name: format!("{}_id", field_def.column_name),
-                    dto_field_name: None,
-                    rust_type: "Uuid".to_string(),
-                    is_nullable: true,
-                    is_entity_ref: true,
-                    dto_rust_type: None,
-                    is_workflow_managed: is_workflow_field,
-                    is_array: false,
-                    pg_cast: None,
-                    is_composite_range: false,
-                    range_bounds: None,
-                    is_structured_wrapper: false,
-                    is_media: false,
-                    collection: Default::default(),
-                });
-            } else if prop.is_array
-                && let Some(target) = db
-                    .get_array_item_schema(&prop.name, schema_title)
-                    .await
-                    .ok()
-                    .flatten()
-                && entity_titles.contains(&target.title)
-                && !target.pg_table_name().is_empty()
-            {
-                // Issue #460: the contains-target is an entity ("refers
-                // wins"), so the containment edge projects as the synthetic
-                // back-ref FK on the target's OWN table — the same shape the
-                // DDL plane emits (add_parent_fk via the ArrayItems parent
-                // candidate). A `{parent}_{feature}` child table here would
-                // reference a table the DDL never creates.
-                let target_domain = target
-                    .domain
-                    .clone()
-                    .unwrap_or_else(|| schema_name.to_string());
-                let mut visited = std::collections::HashSet::new();
-                visited.insert(schema_title.to_string());
-                if let Some(child_info) = Box::pin(build_child_table_info(
-                    db,
-                    prop,
-                    schema_title,
-                    module_name,
-                    &target_domain,
-                    entity_name,
-                    &mut visited,
-                    0,
-                    ctx.suffix,
-                    Some(&target.pg_table_name()),
-                ))
-                .await
-                    && seen_child_structs.insert(child_info.struct_name.clone())
-                {
-                    child_tables.push(child_info);
-                }
-            } else {
-                let mut visited = std::collections::HashSet::new();
-                visited.insert(schema_title.to_string());
-                if let Some(mut child_info) = Box::pin(build_child_table_info(
-                    db,
-                    prop,
-                    schema_title,
-                    module_name,
-                    schema_name,
-                    entity_name,
-                    &mut visited,
-                    0,
-                    ctx.suffix,
-                    None,
-                ))
-                .await
-                {
-                    // Issue #707: the RESOLVED media plan marks this child as
-                    // upload-handler-owned. It stays in the tree (the read
-                    // path hydrates it) but every write path skips it.
-                    child_info.is_media = ctx.media_fields.contains(&child_info.field_name)
-                        || ctx.media_fields.contains(&prop.rust_field_name());
-                    if seen_child_structs.insert(child_info.struct_name.clone()) {
-                        child_tables.push(child_info);
-                    }
-                }
+            Some(RefClassificationKind::ValueObject) => {
+                project_value_object(db, prop, ctx, &mut tree).await;
             }
+            None => {}
         }
     }
 
     // Deduplicate direct_columns by field_name — composite wrappers and allOf
     // composition can produce duplicate column names. Keep the first occurrence.
-    {
-        let mut seen_fields = std::collections::HashSet::new();
-        direct_columns.retain(|c| seen_fields.insert(c.field_name.clone()));
+    let mut seen_fields = std::collections::HashSet::new();
+    tree.columns
+        .retain(|c| seen_fields.insert(c.field_name.clone()));
+
+    Ok((tree.columns, tree.children, tree.junctions))
+}
+
+/// What the property walk collects: the entity's own columns and the tables
+/// its many-valued and contained properties live in.
+#[derive(Default)]
+struct PropertyProjection {
+    columns: Vec<TreeColumn>,
+    children: Vec<ChildTableInfo>,
+    junctions: Vec<JunctionTableInfo>,
+    seen_child_structs: std::collections::HashSet<String>,
+}
+
+impl PropertyProjection {
+    /// Adds a child table unless one with the same struct name is present.
+    fn push_child(&mut self, child: ChildTableInfo) {
+        if self.seen_child_structs.insert(child.struct_name.clone()) {
+            self.children.push(child);
+        }
+    }
+}
+
+/// A property's single-valued column under its own resolved names, with no
+/// special role. The caller overrides what its kind adds.
+fn scalar_column(
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+    rust_type: &str,
+) -> TreeColumn {
+    let field_def = codegraph_core::types::resolve_field(prop);
+    TreeColumn {
+        field_name: field_def.rust_field_name,
+        pg_column_name: field_def.column_name,
+        dto_field_name: None,
+        rust_type: rust_type.to_string(),
+        is_nullable: !prop.is_required,
+        is_entity_ref: false,
+        dto_rust_type: None,
+        is_workflow_managed: ctx.workflow_managed.contains(&prop.rust_field_name()),
+        is_array: false,
+        pg_cast: None,
+        is_composite_range: false,
+        range_bounds: None,
+        is_structured_wrapper: false,
+        is_media: false,
+        collection: Default::default(),
+    }
+}
+
+/// The composite range column. It is not a DTO field: when its bounds
+/// resolve, the write paths build it from the modeled start/end fields and
+/// the read paths split it back (issue #1053); otherwise
+/// create/update/response skip it.
+fn composite_range_column(
+    range: &codegraph_core::types::CompositeRange,
+    ctx: &ClassificationContext<'_>,
+) -> TreeColumn {
+    TreeColumn {
+        field_name: range.pg_column_name.clone(),
+        pg_column_name: range.pg_column_name.clone(),
+        dto_field_name: None,
+        rust_type: "String".to_string(),
+        is_nullable: true,
+        is_entity_ref: false,
+        dto_rust_type: None,
+        is_workflow_managed: false,
+        is_array: false,
+        pg_cast: pg_cast_for_type(&range.pg_type),
+        is_composite_range: true,
+        range_bounds: ctx.range_bounds.clone(),
+        is_structured_wrapper: false,
+        is_media: false,
+        collection: Default::default(),
+    }
+}
+
+/// A composite or media wrapper's columns: one per stored part, named by the
+/// property plus the part's suffix.
+async fn composite_wrapper_columns(
+    db: &dyn GraphQuerier,
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+) -> Vec<TreeColumn> {
+    let Ok(parts) = db.get_composite_columns(&prop.name, ctx.schema_title).await else {
+        return Vec::new();
+    };
+    parts
+        .iter()
+        .map(|part| {
+            let base = scalar_column(prop, ctx, &part.rust_type);
+            TreeColumn {
+                field_name: format!("{}{}", base.field_name, part.suffix),
+                pg_column_name: format!("{}{}", base.pg_column_name, part.suffix),
+                dto_rust_type: part
+                    .dto_rust_type
+                    .as_ref()
+                    .filter(|dt| *dt != &part.rust_type)
+                    .cloned(),
+                is_media: prop.effective_kind() == Some(RefClassificationKind::MediaWrapper),
+                ..base
+            }
+        })
+        .collect()
+}
+
+/// A primitive, array, range or inline-enum property's column.
+fn primitive_column(
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+) -> TreeColumn {
+    let is_range = prop.effective_kind() == Some(RefClassificationKind::RangeWrapper);
+    TreeColumn {
+        is_array: prop.is_array,
+        pg_cast: is_range
+            .then(|| pg_cast_for_type(&prop.pg_column_type()))
+            .flatten(),
+        collection: if prop.is_array {
+            prop.collection
+        } else {
+            Default::default()
+        },
+        ..scalar_column(prop, ctx, &prop.rust_field_type())
+    }
+}
+
+/// The `code` child table of a many-valued codelist property.
+fn codelist_child_table(
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+) -> ChildTableInfo {
+    ChildTableInfo {
+        field_name: codegraph_core::types::resolve_field(prop).rust_field_name,
+        struct_name: format!(
+            "{}{}",
+            ctx.entity_name,
+            codegraph_naming::to_pascal_case(&prop.rust_field_name())
+        ),
+        sql_table_name: codegraph_naming::child_table_name(ctx.module_name, &prop.pg_column_name()),
+        sql_schema_name: ctx.schema_name.to_string(),
+        parent_fk_column: codegraph_naming::child_parent_fk_column(ctx.module_name),
+        is_array: true,
+        columns: vec![ChildColumn {
+            field_name: "code".to_string(),
+            pg_column_name: "code".to_string(),
+            rust_type: "String".to_string(),
+            is_nullable: false,
+            dto_rust_type: crate::ddd::dto::codelist_enum_name_from_ref(&prop.ref_target),
+            pg_cast: None,
+            range_bounds: None,
+        }],
+        child_tables: vec![],
+        is_back_ref: false,
+        live_filter: None,
+        is_media: false,
+        collection: prop.collection,
+    }
+}
+
+/// The junction table of a many-valued entity reference. `None` when the
+/// target does not resolve or carries the back-reference column itself.
+async fn entity_junction(
+    db: &dyn GraphQuerier,
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+) -> Option<JunctionTableInfo> {
+    let target = db
+        .get_array_item_schema(&prop.name, ctx.schema_title)
+        .await
+        .ok()
+        .flatten()?;
+    let target_props = db.get_properties(&target.title).await.unwrap_or_default();
+    let has_back_ref = target_props.iter().any(|p| {
+        codegraph_naming::is_back_ref_column(&p.pg_column_name(), ctx.module_name, ctx.schema_title)
+    });
+    if has_back_ref {
+        return None;
+    }
+    let field_def = codegraph_core::types::resolve_field(prop);
+    Some(JunctionTableInfo {
+        sql_table_name: codegraph_naming::child_table_name(ctx.module_name, &field_def.column_name),
+        field_name: field_def.rust_field_name,
+        sql_schema_name: ctx.schema_name.to_string(),
+        parent_fk_column: codegraph_naming::child_parent_fk_column(ctx.module_name),
+        child_fk_column: codegraph_naming::child_parent_fk_column(&target.pg_table_name()),
+        is_required: prop.is_required,
+        collection: prop.collection,
+    })
+}
+
+/// A value-object property: an FK column when its single target is an entity,
+/// else a child table (the target's own table when that is an entity).
+async fn project_value_object(
+    db: &dyn GraphQuerier,
+    prop: &codegraph_core::types::PropertyNode,
+    ctx: &ClassificationContext<'_>,
+    tree: &mut PropertyProjection,
+) {
+    let target = if prop.is_array {
+        db.get_array_item_schema(&prop.name, ctx.schema_title).await
+    } else {
+        db.get_property_ref_target(&prop.name, ctx.schema_title)
+            .await
+    };
+    let entity_target = target
+        .ok()
+        .flatten()
+        .filter(|t| ctx.entity_titles.contains(&t.title));
+
+    if !prop.is_array && entity_target.is_some() {
+        let base = scalar_column(prop, ctx, "Uuid");
+        tree.columns.push(TreeColumn {
+            field_name: format!("{}_id", base.field_name),
+            pg_column_name: format!("{}_id", base.pg_column_name),
+            is_nullable: true,
+            is_entity_ref: true,
+            ..base
+        });
+        return;
     }
 
-    Ok((direct_columns, child_tables, junction_tables))
+    // Issue #460: the contains-target is an entity ("refers
+    // wins"), so the containment edge projects as the synthetic
+    // back-ref FK on the target's OWN table — the same shape the
+    // DDL plane emits (add_parent_fk via the ArrayItems parent
+    // candidate). A `{parent}_{feature}` child table here would
+    // reference a table the DDL never creates.
+    let own_table = entity_target.filter(|t| !t.pg_table_name().is_empty());
+    let child_schema = own_table
+        .as_ref()
+        .and_then(|t| t.domain.clone())
+        .unwrap_or_else(|| ctx.schema_name.to_string());
+    let own_table_name = own_table.as_ref().map(|t| t.pg_table_name());
+    let mut visited = std::collections::HashSet::from([ctx.schema_title.to_string()]);
+    let child = Box::pin(build_child_table_info(
+        db,
+        prop,
+        ctx.schema_title,
+        ctx.module_name,
+        &child_schema,
+        ctx.entity_name,
+        &mut visited,
+        0,
+        ctx.suffix,
+        own_table_name.as_deref(),
+    ))
+    .await;
+    let Some(mut child) = child else {
+        return;
+    };
+    if own_table.is_none() {
+        // Issue #707: the RESOLVED media plan marks this child as
+        // upload-handler-owned. It stays in the tree (the read path hydrates
+        // it) but every write path skips it.
+        child.is_media = ctx.media_fields.contains(&child.field_name)
+            || ctx.media_fields.contains(&prop.rust_field_name());
+    }
+    tree.push_child(child);
 }

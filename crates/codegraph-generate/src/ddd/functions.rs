@@ -27,7 +27,7 @@
 //! Gated behind the `rosetta_backend` profile feature via the capability
 //! registry — OFF ⇒ the generator never runs and output is byte-identical.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -37,13 +37,14 @@ use codegraph_naming::{escape_rust_keyword, to_snake_case};
 
 use crate::ProjectConfig;
 use crate::code_writer::{CodeWriter, wln};
-use crate::ddd::functions_api::{request_struct, resolve_api_type, response_struct};
+use crate::ddd::functions_api::{request_struct, response_struct};
 use crate::error::Result;
 use crate::rosetta_expr::{ExprContext, RuneExpr, transpile_scoped_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::{DomainConfig, FunctionExposure, FunctionImplementation};
 
 mod manual_plane;
+mod signatures;
 use manual_plane::{
     emit_function_context, emit_manual_provide, emit_manual_stub, manual_signature,
 };
@@ -121,7 +122,6 @@ impl DomainGenerator for FunctionsGenerator {
         DomainGeneratorKind::Functions
     }
 
-    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -154,18 +154,11 @@ impl DomainGenerator for FunctionsGenerator {
         // for a domain only when a NON-DEFAULT binding is present — the
         // absent table (and all-default entries) keep today's single-file
         // emission byte-identical.
-        let is_manual = |s: &FunctionSurface| {
-            config
-                .functions
-                .get(&s.node.name)
-                .is_some_and(|b| b.implementation == FunctionImplementation::Manual)
-        };
-        let any_non_default = surfaces.iter().any(|s| {
-            config.functions.get(&s.node.name).is_some_and(|b| {
-                b.implementation != FunctionImplementation::Dsl
-                    || b.exposure != FunctionExposure::Internal
-            })
-        });
+        let implementation = |s: &FunctionSurface| binding_of(config, s).0;
+        let is_http = |s: &FunctionSurface| binding_of(config, s).1 == FunctionExposure::Http;
+        let any_non_default = surfaces
+            .iter()
+            .any(|s| binding_of(config, s) != Default::default());
 
         let module_dir = self.output_dir.join("src").join("domain").join(domain);
 
@@ -192,134 +185,10 @@ impl DomainGenerator for FunctionsGenerator {
             let _ = std::fs::remove_file(&stale_file);
         }
 
-        // Issue #337 B1: resolve the API-plane types for every HTTP-exposed
-        // function so the emitted DTOs, handler calls, and signatures agree
-        // and compile. Issue #450 slice C: `implementation = "external"`
-        // resolves the same way — its typed req/resp structs ride the same
-        // serde surface. Everything else keeps today's verbatim
-        // signatures. Unresolvable types are a hard generation error
-        // naming the function and the input — never a bare name (the #517
-        // contract).
-        let suffix = &config.defaults.type_suffix;
-        let mut imports_by_fn: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for surface in &mut surfaces {
-            let Some(binding) = config.functions.get(&surface.node.name) else {
-                continue;
-            };
-            if binding.exposure != FunctionExposure::Http
-                && binding.implementation != FunctionImplementation::External
-            {
-                continue;
-            }
-            let mut imports = BTreeSet::new();
-            let fail = |function: &str, reason: String| {
-                codegraph_core::error::Error::Config(format!(
-                    "function '{function}': {reason} — exposed and manual functions need \
-                     primitive, codelist, or entity-typed signatures",
-                ))
-            };
-            for (slot, input) in surface.args.iter_mut().zip(&surface.node.inputs) {
-                let resolved = resolve_api_type(db, domain, &input.type_ref, suffix).await;
-                match resolved {
-                    Ok(arg) => {
-                        if let Some(path) = arg.import {
-                            imports.insert(path);
-                        }
-                        slot.1 = arg.rust_type;
-                    }
-                    Err(reason) => return Err(fail(&surface.node.name, reason)),
-                }
-            }
-            if let (Some(out_slot), Some(out_node)) = (&surface.output, &surface.node.output) {
-                let resolved = resolve_api_type(db, domain, &out_node.type_ref, suffix).await;
-                match resolved {
-                    Ok(arg) => {
-                        if let Some(path) = arg.import {
-                            imports.insert(path);
-                        }
-                        surface.output = Some((out_slot.0.clone(), arg.rust_type));
-                    }
-                    Err(reason) => return Err(fail(&surface.node.name, reason)),
-                }
-            }
-            imports_by_fn.insert(surface.node.name.clone(), imports);
-        }
+        let imports_by_fn =
+            signatures::resolve_api_signatures(db, domain, config, &mut surfaces).await?;
+        let sql_plans = signatures::plan_sql_functions(db, domain, config, &mut surfaces).await?;
 
-        let is_http = |s: &FunctionSurface| {
-            config
-                .functions
-                .get(&s.node.name)
-                .is_some_and(|b| b.exposure == FunctionExposure::Http)
-        };
-
-        // Issue #450 slice B: `implementation = "sql"` resolves the
-        // signature on the sql plane (primitives, dates-as-text, codelists
-        // — hard error naming the function otherwise) and plans the
-        // Postgres body. The migration itself is the global
-        // `functions_sql` generator; this plane emits the call side
-        // (`SqlFnImpls` trait + `DefaultSqlImpls`).
-        let is_sql = |s: &FunctionSurface| {
-            config
-                .functions
-                .get(&s.node.name)
-                .is_some_and(|b| b.implementation == FunctionImplementation::Sql)
-        };
-        let mut sql_plans: Vec<crate::ddd::functions_sql::SqlFnPlan> = Vec::new();
-        if surfaces.iter().any(is_sql) {
-            let codelists: HashSet<String> = db
-                .list_codelists()
-                .await?
-                .into_iter()
-                .map(|c| c.name)
-                .collect();
-            // Existence gate only: the schema passed to `plan_sql_function`
-            // below is the domain key itself (issue #702) — the declared
-            // `postgres_schema` is validated equal to it by the consistency
-            // gate.
-            if !config.domains.contains_key(domain) {
-                return Err(codegraph_core::error::Error::Config(format!(
-                    "domain '{domain}' is not configured in domains.toml"
-                )));
-            }
-            for surface in &mut surfaces {
-                if !is_sql(surface) {
-                    continue;
-                }
-                for (slot, input) in surface.args.iter_mut().zip(&surface.node.inputs) {
-                    let (rust, _pg) = crate::ddd::functions_sql::resolve_sql_type(
-                        &surface.node.name,
-                        &format!("input '{}'", input.name),
-                        &input.type_ref,
-                        &codelists,
-                    )
-                    .map_err(codegraph_core::error::Error::Config)?;
-                    slot.1 = rust;
-                }
-                if let (Some(out_slot), Some(out_node)) = (&surface.output, &surface.node.output) {
-                    let (rust, _pg) = crate::ddd::functions_sql::resolve_sql_type(
-                        &surface.node.name,
-                        &format!("output '{}'", out_node.name),
-                        &out_node.type_ref,
-                        &codelists,
-                    )
-                    .map_err(codegraph_core::error::Error::Config)?;
-                    surface.output = Some((out_slot.0.clone(), rust));
-                }
-                sql_plans.push(
-                    crate::ddd::functions_sql::plan_sql_function(
-                        &surface.node,
-                        // Issue #702: the DOMAIN key is the Postgres schema
-                        // source of truth — the schema the `functions_sql`
-                        // migration created the function in. The declared
-                        // `postgres_schema` is validated equal to it (the
-                        // consistency gate).
-                        domain,
-                        &codelists,
-                    )
-                    .map_err(codegraph_core::error::Error::Config)?,
-                );
-            }
-        }
         let sql_gapped: HashSet<String> = sql_plans
             .iter()
             .filter(|p| p.body.is_err())
@@ -329,34 +198,27 @@ impl DomainGenerator for FunctionsGenerator {
         let partial: HashSet<String> = surfaces
             .iter()
             .filter(|s| {
-                !is_manual(s)
-                    && !is_sql(s)
+                implementation(s) != FunctionImplementation::Manual
+                    && implementation(s) != FunctionImplementation::Sql
                     && is_http(s)
                     && surface_is_partial(s, &surfaces, project)
             })
             .map(|s| s.node.name.clone())
             .collect();
-        let manual_names: HashSet<String> = surfaces
-            .iter()
-            .filter(|s| is_manual(s))
-            .map(|s| s.node.name.clone())
-            .collect();
 
-        let is_external = |s: &FunctionSurface| {
-            config
-                .functions
-                .get(&s.node.name)
-                .is_some_and(|b| b.implementation == FunctionImplementation::External)
+        let (mut generated, mut manual, mut sql_bound, mut external) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for surface in surfaces {
+            match implementation(&surface) {
+                FunctionImplementation::Dsl => generated.push(surface),
+                FunctionImplementation::Manual => manual.push(surface),
+                FunctionImplementation::Sql => sql_bound.push(surface),
+                FunctionImplementation::External => external.push(surface),
+            }
+        }
+        let names = |surfaces: &[FunctionSurface]| -> HashSet<String> {
+            surfaces.iter().map(|s| s.node.name.clone()).collect()
         };
-        let (manual, rest): (Vec<FunctionSurface>, Vec<FunctionSurface>) =
-            surfaces.into_iter().partition(is_manual);
-        let (sql_bound, rest2): (Vec<FunctionSurface>, Vec<FunctionSurface>) =
-            rest.into_iter().partition(is_sql);
-        let (external, generated): (Vec<FunctionSurface>, Vec<FunctionSurface>) =
-            rest2.into_iter().partition(is_external);
-        let sql_names: HashSet<String> = sql_bound.iter().map(|s| s.node.name.clone()).collect();
-        let external_names: HashSet<String> =
-            external.iter().map(|s| s.node.name.clone()).collect();
 
         let fn_imports = |names: &[&FunctionSurface]| {
             names
@@ -460,10 +322,10 @@ impl DomainGenerator for FunctionsGenerator {
                     domain,
                     &http,
                     &partial,
-                    &manual_names,
-                    &sql_names,
+                    &names(&manual),
+                    &names(&sql_bound),
                     &sql_gapped,
-                    &external_names,
+                    &names(&external),
                     &api_imports,
                     &project.identity.api_version,
                     project,
@@ -472,6 +334,19 @@ impl DomainGenerator for FunctionsGenerator {
         }
         Ok(files)
     }
+}
+
+/// Where a function's body lives and how it is exposed; the defaults without
+/// a binding.
+fn binding_of(
+    config: &DomainConfig,
+    surface: &FunctionSurface,
+) -> (FunctionImplementation, FunctionExposure) {
+    config
+        .functions
+        .get(&surface.node.name)
+        .map(|b| (b.implementation, b.exposure))
+        .unwrap_or_default()
 }
 
 /// Resolve one node against its domain's function-name universe.

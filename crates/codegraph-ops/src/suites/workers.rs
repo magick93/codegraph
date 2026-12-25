@@ -521,7 +521,6 @@ async fn run_workers_inner(config: &OpsConfig, args: &WorkersArgs) -> OpsResult<
 /// everything down afterwards (both success and failure paths). `reused_ports`
 /// (`--reuse`) lists ports served by registry-known prior processes — those
 /// are NOT spawned, but the gateway still routes to them.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 async fn run_boot_and_tests(
     config: &OpsConfig,
     counters: &mut TestCounters,
@@ -531,16 +530,68 @@ async fn run_boot_and_tests(
     plan: &WorkerPlan,
 ) -> OpsResult<()> {
     let gateway_port = plan.gateway_port;
-    let worker_base_port = plan.worker_base_port;
-    let worker_domains = &plan.domains;
-    let binary_prefix = &plan.binary_prefix;
     // ---- 5. Boot workers + gateway ----
     output::section("5. Boot workers + gateway");
     config.metrics.begin("Boot workers + gateway");
 
+    let upstreams = boot_workers(config, bin_dir, reused_ports, supervisor, plan)?;
+    if reused_ports.contains(&gateway_port) {
+        output::warn(format!(
+            "--reuse: gateway already running on port {gateway_port} — not booting a new one"
+        ));
+    } else {
+        boot_gateway(config, bin_dir, supervisor, plan, &upstreams)?;
+    }
+    check_gateway_health(counters, gateway_port, &upstreams).await?;
+    config.metrics.end();
+
+    // ---- 6. Gateway smoke ----
+    output::section("6. Gateway smoke");
+    config.metrics.begin("Gateway smoke");
+
+    let keys = provision_gateway_keys(config, counters).await?;
+
+    match http_status(&format!("http://127.0.0.1:{gateway_port}/version"), &[]).await {
+        Ok(200) => counters.pass("gateway /version -> 200"),
+        Ok(status) => counters.fail_test(format!("gateway /version -> {status} (want 200)")),
+        Err(e) => counters.fail_test(format!("gateway /version: {e}")),
+    }
+
+    if let Some(smoke) = &config.manifest.smoke {
+        smoke_entity_routes(config, counters, gateway_port, smoke, &keys.main).await;
+    } else {
+        output::warn("no smoke entity configured — skipping curl smoke");
+    }
+    config.metrics.end();
+
+    // ---- 7. Hurl contract tests (via gateway) ----
+    output::section("7. Hurl contract tests (via gateway)");
+    config.metrics.begin("Hurl (gateway)");
+
+    if let Some(hurl) = &config.manifest.hurl {
+        run_gateway_hurl(config, counters, gateway_port, hurl, &keys)?;
+    } else {
+        output::info("no hurl config — skipping hurl tests");
+    }
+    config.metrics.end();
+
+    Ok(())
+}
+
+/// Spawns every domain worker that `--reuse` does not already serve, and
+/// returns each domain's port.
+fn boot_workers(
+    config: &OpsConfig,
+    bin_dir: &Path,
+    reused_ports: &HashSet<u16>,
+    supervisor: &mut Supervisor,
+    plan: &WorkerPlan,
+) -> OpsResult<Vec<(String, u16)>> {
+    let worker_domains = &plan.domains;
+    let binary_prefix = &plan.binary_prefix;
     let mut upstreams: Vec<(String, u16)> = Vec::with_capacity(worker_domains.len());
     for (i, domain) in worker_domains.iter().enumerate() {
-        let port = worker_base_port + i as u16;
+        let port = plan.worker_base_port + i as u16;
         if reused_ports.contains(&port) {
             output::warn(format!(
                 "--reuse: worker {domain} already running on port {port} — not booting a new one"
@@ -571,38 +622,51 @@ async fn run_boot_and_tests(
             "worker {binary_prefix}-{domain} -> 127.0.0.1:{port}"
         ));
     }
+    Ok(upstreams)
+}
 
-    if reused_ports.contains(&gateway_port) {
-        output::warn(format!(
-            "--reuse: gateway already running on port {gateway_port} — not booting a new one"
-        ));
-    } else {
-        let gateway_bin = bin_dir.join(format!("{binary_prefix}-gateway"));
-        let mut gw_cmd = Command::new(&gateway_bin);
-        gw_cmd.env("BIND_ADDR", format!("127.0.0.1:{gateway_port}"));
-        // The gateway serves the routes no domain owns itself — the
-        // integration catalog (issue #521) and `/auth/*`, `/api-keys`
-        // (issue #1094) — so it authenticates and reads the platform
-        // database like the workers do.
-        gw_cmd
-            .env("DATABASE_URL", config.api_db.url())
-            .env("SUPABASE_JWT_SECRET", config.jwt_secret.clone());
-        for (domain, port) in &upstreams {
-            gw_cmd.env(gateway_env_name(domain), format!("http://127.0.0.1:{port}"));
-        }
-        // The UI is cross-origin (vite preview :5173 -> gateway :8787);
-        // without the allowlist every browser write fails "Failed to
-        // fetch" (issue #468; mirrors the e2e suite's Axum path).
-        gw_cmd.env("CORS_ALLOWED_ORIGINS", config.ui_url());
-        gw_cmd.current_dir(&config.root_dir);
-        let gateway = ManagedProcess::spawn(
-            gw_cmd,
-            "gateway",
-            Path::new("/tmp/codegraph-ops-gateway.log"),
-        )?;
-        supervisor.add(gateway);
+/// Spawns the gateway, routed to `upstreams`.
+fn boot_gateway(
+    config: &OpsConfig,
+    bin_dir: &Path,
+    supervisor: &mut Supervisor,
+    plan: &WorkerPlan,
+    upstreams: &[(String, u16)],
+) -> OpsResult<()> {
+    let gateway_bin = bin_dir.join(format!("{}-gateway", plan.binary_prefix));
+    let mut gw_cmd = Command::new(&gateway_bin);
+    gw_cmd.env("BIND_ADDR", format!("127.0.0.1:{}", plan.gateway_port));
+    // The gateway serves the routes no domain owns itself — the
+    // integration catalog (issue #521) and `/auth/*`, `/api-keys`
+    // (issue #1094) — so it authenticates and reads the platform
+    // database like the workers do.
+    gw_cmd
+        .env("DATABASE_URL", config.api_db.url())
+        .env("SUPABASE_JWT_SECRET", config.jwt_secret.clone());
+    for (domain, port) in upstreams {
+        gw_cmd.env(gateway_env_name(domain), format!("http://127.0.0.1:{port}"));
     }
+    // The UI is cross-origin (vite preview :5173 -> gateway :8787);
+    // without the allowlist every browser write fails "Failed to
+    // fetch" (issue #468; mirrors the e2e suite's Axum path).
+    gw_cmd.env("CORS_ALLOWED_ORIGINS", config.ui_url());
+    gw_cmd.current_dir(&config.root_dir);
+    let gateway = ManagedProcess::spawn(
+        gw_cmd,
+        "gateway",
+        Path::new("/tmp/codegraph-ops-gateway.log"),
+    )?;
+    supervisor.add(gateway);
+    Ok(())
+}
 
+/// Waits for the gateway, then checks that `/health/all` reports exactly the
+/// booted workers.
+async fn check_gateway_health(
+    counters: &mut TestCounters,
+    gateway_port: u16,
+    upstreams: &[(String, u16)],
+) -> OpsResult<()> {
     if let Err(e) = wait_for_url(
         &format!("http://127.0.0.1:{gateway_port}/health"),
         GATEWAY_WAIT_SECS,
@@ -641,14 +705,32 @@ async fn run_boot_and_tests(
         Ok((status, _)) => counters.fail_test(format!("/health/all -> {status}")),
         Err(e) => counters.fail_test(format!("/health/all: {e}")),
     }
-    config.metrics.end();
+    Ok(())
+}
 
-    // ---- 6. Gateway smoke ----
-    output::section("6. Gateway smoke");
-    config.metrics.begin("Gateway smoke");
+/// The API keys the gateway smoke and the hurl contracts authenticate with.
+struct GatewayKeys {
+    main: String,
+    /// A key of the second organization (the cross-tenant contract).
+    org_b: Option<String>,
+    /// A read-only key (the scope-denial contract).
+    limited: Option<String>,
+}
 
+/// Provisions the keys. Only the main one is required.
+///
+/// Issue #828: the workers slice must exercise the scope-denial and
+/// cross-tenant contracts, not skip them. They need the same two extra
+/// keys the monolith api suite provisions (`api_key_limited` — a
+/// read-only key, the P0403 `INSUFFICIENT_SCOPE` path that codegraph#810
+/// mis-reported as a machine defect — and `api_key_b` under the second
+/// org). Opt-in: `hurl.limited_key = true` + `hurl.org_id_b`.
+async fn provision_gateway_keys(
+    config: &OpsConfig,
+    counters: &mut TestCounters,
+) -> OpsResult<GatewayKeys> {
     let org_a = hurl_org_id(config, "org_id_a", DEFAULT_ORG_A);
-    let api_key = match provision_api_key(config, &org_a, "ops-workers-key").await {
+    let main = match provision_api_key(config, &org_a, "ops-workers-key").await {
         Ok(key) => {
             counters.pass(format!(
                 "API key provisioned (prefix: {})",
@@ -664,20 +746,9 @@ async fn run_boot_and_tests(
         }
     };
 
-    // Issue #828: the workers slice must exercise the scope-denial and
-    // cross-tenant contracts, not skip them. They need the same two extra
-    // keys the monolith api suite provisions (`api_key_limited` — a
-    // read-only key, the P0403 `INSUFFICIENT_SCOPE` path that codegraph#810
-    // mis-reported as a machine defect — and `api_key_b` under the second
-    // org). Opt-in: `hurl.limited_key = true` + `hurl.org_id_b`.
-    let mut api_key_b: Option<String> = None;
-    let mut api_key_limited: Option<String> = None;
-    if config
-        .manifest
-        .hurl
-        .as_ref()
-        .and_then(|h| h.org_id_b.as_deref())
-        .is_some()
+    let hurl = config.manifest.hurl.as_ref();
+    let mut org_b = None;
+    if hurl.is_some_and(|h| h.org_id_b.is_some())
         && let Ok(key) = provision_api_key(
             config,
             &hurl_org_id(config, "org_id_b", DEFAULT_ORG_B),
@@ -686,199 +757,218 @@ async fn run_boot_and_tests(
         .await
     {
         counters.pass("Org B API key provisioned");
-        api_key_b = Some(key);
+        org_b = Some(key);
     }
-    if config
-        .manifest
-        .hurl
-        .as_ref()
-        .map(|h| h.limited_key)
-        .unwrap_or(false)
-    {
+    let mut limited = None;
+    if hurl.is_some_and(|h| h.limited_key) {
         if let Ok(key) =
             provision_read_only_api_key(config, &org_a, "ops-workers-key-limited").await
         {
             counters.pass("Read-only (limited) API key provisioned");
-            api_key_limited = Some(key);
+            limited = Some(key);
         } else {
             counters.fail_test("could not provision read-only API key");
         }
     }
+    Ok(GatewayKeys {
+        main,
+        org_b,
+        limited,
+    })
+}
 
-    match http_status(&format!("http://127.0.0.1:{gateway_port}/version"), &[]).await {
-        Ok(200) => counters.pass("gateway /version -> 200"),
-        Ok(status) => counters.fail_test(format!("gateway /version -> {status} (want 200)")),
-        Err(e) => counters.fail_test(format!("gateway /version: {e}")),
+/// The smoke entity's routes through the gateway: authentication, routing,
+/// create, and repeated creates.
+async fn smoke_entity_routes(
+    config: &OpsConfig,
+    counters: &mut TestCounters,
+    gateway_port: u16,
+    smoke: &codegraph_config::ops_manifest::OpsSmoke,
+    api_key: &str,
+) {
+    let route = smoke
+        .route
+        .clone()
+        .unwrap_or_else(|| pluralize_entity_route(&smoke.entity));
+    let base = format!(
+        "http://127.0.0.1:{gateway_port}/api/{}",
+        config.manifest.api_version
+    );
+    // Unauthenticated list must be rejected.
+    match http_status(&format!("{base}/{route}"), &[]).await {
+        Ok(401) => counters.pass("unauth list -> 401"),
+        Ok(status) => counters.fail_test(format!("unauth list -> {status} (want 401)")),
+        Err(e) => counters.fail_test(format!("unauth list: {e}")),
+    }
+    // An unknown domain is a gateway-level 404 (no upstream configured).
+    match http_status(&format!("{base}/nonexistent/thing"), &[]).await {
+        Ok(404) => counters.pass("unknown domain -> 404"),
+        Ok(status) => counters.fail_test(format!("unknown domain -> {status} (want 404)")),
+        Err(e) => counters.fail_test(format!("unknown domain: {e}")),
+    }
+    // Authenticated create through the gateway.
+    let bearer = format!("Bearer {api_key}");
+    let headers = vec![
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    match http_post_body(&format!("{base}/{route}"), &smoke.create_body, &headers).await {
+        Ok((status, _)) if status == "201" => {
+            counters.pass(format!("POST /{route} -> 201"));
+        }
+        Ok((status, body)) => counters.fail_test(format!(
+            "POST /{route} -> {status} (want 201): {}",
+            body.lines().next().unwrap_or("")
+        )),
+        Err(e) => counters.fail_test(format!("POST /{route}: {e}")),
     }
 
-    if let Some(smoke) = &config.manifest.smoke {
-        let route = smoke
-            .route
-            .clone()
-            .unwrap_or_else(|| pluralize_entity_route(&smoke.entity));
-        let base = format!(
-            "http://127.0.0.1:{gateway_port}/api/{}",
-            config.manifest.api_version
-        );
-        // Unauthenticated list must be rejected.
-        match http_status(&format!("{base}/{route}"), &[]).await {
-            Ok(401) => counters.pass("unauth list -> 401"),
-            Ok(status) => counters.fail_test(format!("unauth list -> {status} (want 401)")),
-            Err(e) => counters.fail_test(format!("unauth list: {e}")),
-        }
-        // An unknown domain is a gateway-level 404 (no upstream configured).
-        match http_status(&format!("{base}/nonexistent/thing"), &[]).await {
-            Ok(404) => counters.pass("unknown domain -> 404"),
-            Ok(status) => counters.fail_test(format!("unknown domain -> {status} (want 404)")),
-            Err(e) => counters.fail_test(format!("unknown domain: {e}")),
-        }
-        // Authenticated create through the gateway.
-        let bearer = format!("Bearer {api_key}");
-        let headers = vec![
-            ("Authorization", bearer.as_str()),
-            ("Content-Type", "application/json"),
-        ];
-        match http_post_body(&format!("{base}/{route}"), &smoke.create_body, &headers).await {
-            Ok((status, _)) if status == "201" => {
-                counters.pass(format!("POST /{route} -> 201"));
-            }
-            Ok((status, body)) => counters.fail_test(format!(
-                "POST /{route} -> {status} (want 201): {}",
-                body.lines().next().unwrap_or("")
-            )),
-            Err(e) => counters.fail_test(format!("POST /{route}: {e}")),
-        }
-
-        // Issue #810: the create path failed INTERMITTENTLY (a scope-less
-        // probe key answered 500 "db error" on some calls, 201 on others —
-        // codegraph#828), so one create proves nothing. Loop and fail on ANY
-        // 5xx or transport error; a duplicate (409) is tolerated because a
-        // consumer's smoke body may carry a unique value.
-        const REPEAT_CREATES: usize = 50;
-        let mut repeat_failure: Option<String> = None;
-        for attempt in 1..=REPEAT_CREATES {
-            match http_post_body(&format!("{base}/{route}"), &smoke.create_body, &headers).await {
-                Ok((status, body)) => {
-                    let code: u16 = status.parse().unwrap_or(0);
-                    if code >= 500 || code == 0 {
-                        repeat_failure = Some(format!(
-                            "repeat create {attempt}/{REPEAT_CREATES} -> {status} (5xx): {}",
-                            body.lines().next().unwrap_or("")
-                        ));
-                        break;
-                    }
-                }
-                Err(e) => {
-                    repeat_failure = Some(format!("repeat create {attempt}/{REPEAT_CREATES}: {e}"));
-                    break;
-                }
-            }
-        }
-        match repeat_failure {
-            Some(failure) => counters.fail_test(failure),
-            None => counters.pass(format!("repeat create x{REPEAT_CREATES} -> no 5xx")),
-        }
-    } else {
-        output::warn("no smoke entity configured — skipping curl smoke");
+    // Issue #810: the create path failed INTERMITTENTLY (a scope-less
+    // probe key answered 500 "db error" on some calls, 201 on others —
+    // codegraph#828), so one create proves nothing. Loop and fail on ANY
+    // 5xx or transport error; a duplicate (409) is tolerated because a
+    // consumer's smoke body may carry a unique value.
+    const REPEAT_CREATES: usize = 50;
+    match repeat_create_failure(
+        &format!("{base}/{route}"),
+        &smoke.create_body,
+        &headers,
+        REPEAT_CREATES,
+    )
+    .await
+    {
+        Some(failure) => counters.fail_test(failure),
+        None => counters.pass(format!("repeat create x{REPEAT_CREATES} -> no 5xx")),
     }
-    config.metrics.end();
+}
 
-    // ---- 7. Hurl contract tests (via gateway) ----
-    output::section("7. Hurl contract tests (via gateway)");
-    config.metrics.begin("Hurl (gateway)");
-
-    if let Some(hurl) = &config.manifest.hurl {
-        let hurl_dir = config.root_dir.join(&hurl.dir);
-        if hurl_dir.is_dir() {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&hurl_dir)
-                .map_err(OpsError::Io)?
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().is_some_and(|x| x == "hurl"))
-                .map(|e| e.path())
-                .collect();
-            files.sort();
-            // Issue #899: a manifest skip entry naming no file is stale.
-            let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
-            for entry in hurl.unmatched_skips(&names) {
-                output::warn(format!(
-                    "hurl skip entry {entry:?} matches no file in {} — stale [hurl].skip entry",
-                    hurl_dir.display()
-                ));
-            }
-            let mut passed = 0usize;
-            let mut failed = 0usize;
-            for f in files {
-                let name = file_name(&f);
-                if let Some(reason) = skip_reason(&name, &hurl.skip) {
-                    output::info(format!("skip {name} ({reason})"));
-                    continue;
-                }
-                let mut cmd = Command::new("hurl");
-                cmd.arg("--test");
-                // Issues #828 + #846: the scope-denial (P0403 → 403) and
-                // cross-tenant (404) contracts run here too, so the variable
-                // set is shared with the monolith api suite's vocabulary
-                // (`api_key`/`api_key_a`/`api_key_b`/`api_key_limited`).
-                for variable in gateway_hurl_variables(
-                    &format!("http://127.0.0.1:{gateway_port}"),
-                    &api_key,
-                    api_key_b.as_deref(),
-                    api_key_limited.as_deref(),
-                ) {
-                    cmd.arg("--variable").arg(variable);
-                }
-                cmd.arg(&f);
-                let (ok, requests, output_text) = match cmd.output() {
-                    Ok(out) => {
-                        let text = format!(
-                            "{}{}",
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr)
-                        );
-                        let log_path = hurl_log_path(config, &name);
-                        if let Err(e) = write_hurl_log(&log_path, &text) {
-                            output::warn(format!(
-                                "could not write hurl log {}: {e}",
-                                log_path.display()
-                            ));
-                        }
-                        if hurl_suite_passed(&text) {
-                            (true, parse_requests(&text), String::new())
-                        } else {
-                            (false, 0, text)
-                        }
-                    }
-                    Err(e) => (false, 0, e.to_string()),
-                };
-                if ok {
-                    passed += 1;
-                    counters.pass(format!("{name} ({requests} request(s))"));
-                } else {
-                    failed += 1;
-                    counters.fail_test(format!(
-                        "{name} — full output: {}",
-                        hurl_log_path(config, &name).display()
+/// The first 5xx or transport error over `attempts` identical creates.
+async fn repeat_create_failure(
+    url: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+    attempts: usize,
+) -> Option<String> {
+    for attempt in 1..=attempts {
+        match http_post_body(url, body, headers).await {
+            Ok((status, response)) => {
+                let code: u16 = status.parse().unwrap_or(0);
+                if code >= 500 || code == 0 {
+                    return Some(format!(
+                        "repeat create {attempt}/{attempts} -> {status} (5xx): {}",
+                        response.lines().next().unwrap_or("")
                     ));
-                    for line in hurl_error_excerpt(&output_text) {
-                        println!("    {line}");
-                    }
                 }
             }
-            output::info(format!(
-                "hurl via gateway: {passed} passed, {failed} failed"
-            ));
-        } else {
-            output::warn(format!(
-                "hurl dir {} missing — skipping",
-                hurl_dir.display()
-            ));
+            Err(e) => return Some(format!("repeat create {attempt}/{attempts}: {e}")),
         }
-    } else {
-        output::info("no hurl config — skipping hurl tests");
     }
-    config.metrics.end();
+    None
+}
 
+/// Runs every hurl contract the manifest does not skip against the gateway.
+fn run_gateway_hurl(
+    config: &OpsConfig,
+    counters: &mut TestCounters,
+    gateway_port: u16,
+    hurl: &codegraph_config::ops_manifest::OpsHurl,
+    keys: &GatewayKeys,
+) -> OpsResult<()> {
+    let hurl_dir = config.root_dir.join(&hurl.dir);
+    if !hurl_dir.is_dir() {
+        output::warn(format!(
+            "hurl dir {} missing — skipping",
+            hurl_dir.display()
+        ));
+        return Ok(());
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&hurl_dir)
+        .map_err(OpsError::Io)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "hurl"))
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    // Issue #899: a manifest skip entry naming no file is stale.
+    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+    for entry in hurl.unmatched_skips(&names) {
+        output::warn(format!(
+            "hurl skip entry {entry:?} matches no file in {} — stale [hurl].skip entry",
+            hurl_dir.display()
+        ));
+    }
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for f in files {
+        let name = file_name(&f);
+        if let Some(reason) = skip_reason(&name, &hurl.skip) {
+            output::info(format!("skip {name} ({reason})"));
+            continue;
+        }
+        match run_hurl_file(config, gateway_port, keys, &f) {
+            Ok(requests) => {
+                passed += 1;
+                counters.pass(format!("{name} ({requests} request(s))"));
+            }
+            Err(output_text) => {
+                failed += 1;
+                counters.fail_test(format!(
+                    "{name} — full output: {}",
+                    hurl_log_path(config, &name).display()
+                ));
+                for line in hurl_error_excerpt(&output_text) {
+                    println!("    {line}");
+                }
+            }
+        }
+    }
+    output::info(format!(
+        "hurl via gateway: {passed} passed, {failed} failed"
+    ));
     Ok(())
+}
+
+/// Runs one contract and logs its output. `Ok` carries the request count,
+/// `Err` the output (or the spawn error).
+fn run_hurl_file(
+    config: &OpsConfig,
+    gateway_port: u16,
+    keys: &GatewayKeys,
+    file: &Path,
+) -> Result<usize, String> {
+    let mut cmd = Command::new("hurl");
+    cmd.arg("--test");
+    // Issues #828 + #846: the scope-denial (P0403 → 403) and
+    // cross-tenant (404) contracts run here too, so the variable
+    // set is shared with the monolith api suite's vocabulary
+    // (`api_key`/`api_key_a`/`api_key_b`/`api_key_limited`).
+    for variable in gateway_hurl_variables(
+        &format!("http://127.0.0.1:{gateway_port}"),
+        &keys.main,
+        keys.org_b.as_deref(),
+        keys.limited.as_deref(),
+    ) {
+        cmd.arg("--variable").arg(variable);
+    }
+    cmd.arg(file);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log_path = hurl_log_path(config, &file_name(file));
+    if let Err(e) = write_hurl_log(&log_path, &text) {
+        output::warn(format!(
+            "could not write hurl log {}: {e}",
+            log_path.display()
+        ));
+    }
+    if hurl_suite_passed(&text) {
+        Ok(parse_requests(&text))
+    } else {
+        Err(text)
+    }
 }
 
 /// Worker ports in domain order (3001 .. 3001+N-1). Also used by `clean`'s
