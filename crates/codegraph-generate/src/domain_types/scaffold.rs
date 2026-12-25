@@ -1,6 +1,6 @@
 use crate::ProjectConfig;
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
@@ -84,7 +84,6 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
         GlobalGeneratorKind::DomainTypesScaffold
     }
 
-    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -93,144 +92,43 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        // Group generation_order entries by domain, deduplicating by (domain, module_name).
-        // The tuple carries the entry's schema_title so the per-entity mod.rs
-        // loop can apply the same DDD-design operation override the dto
-        // generator applies (below) — otherwise mod.rs declares dto_create/
-        // dto_update modules the dto generator intentionally skipped.
-        let mut domain_entity_map: std::collections::HashMap<
-            String,
-            Vec<(String, String, String)>,
-        > = std::collections::HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut domain_order = Vec::new();
-        let mut seen_domains = std::collections::HashSet::new();
-
-        for entry in generation_order {
-            let stripped = config.defaults.strip_suffix(&entry.schema_title);
-            // Sanitize to a PascalCase Rust identifier matching rust_type_name.
-            // Naively pascal-casing the title is NOT enough for titles with
-            // acronyms/hyphens (e.g. "...LER-RSType" -> "...Lerrs..." vs the
-            // graph's canonical "...LERRS..."), which made this mod.rs re-export
-            // disagree with the trait emitted by the query_service generator.
-            // Prefer the graph's canonical name and fall back to the sanitized
-            // title when the schema is absent (tests).
-            let entity_name = db
-                .get_schema_in_domain(&entry.schema_title, &entry.domain)
-                .await
-                .ok()
-                .flatten()
-                .map(|s| s.rust_type_name())
-                .unwrap_or_else(|| codegraph_naming::to_pascal_case(&stripped));
-            let module_name = codegraph_naming::to_snake_case(&stripped);
-
-            if seen_domains.insert(entry.domain.clone()) {
-                domain_order.push(entry.domain.clone());
-            }
-
-            // Dedup by (domain, module_name)
-            if !seen.insert((entry.domain.clone(), module_name.clone())) {
-                continue;
-            }
-
-            domain_entity_map
-                .entry(entry.domain.clone())
-                .or_default()
-                .push((entity_name, module_name, entry.schema_title.clone()));
-        }
-
-        let src_dir = &self.src_dir;
-        let mut files = Vec::new();
-        let mut uses_patch = false;
-
+        let domains = entities_by_domain(db, config, generation_order).await;
         // DDD design surface (issue #449), loaded once: designs override the
         // per-entity operation set below in lockstep with the dto generator.
         let design_surface = crate::ddd::design::DddDesignSurface::from_graph(db).await?;
+        let src_dir = &self.src_dir;
+        remove_stale_entity_dirs(src_dir, &domains);
 
-        // Clean stale entity directories that no longer appear in the
-        // generation order.  Previous pipeline runs may have written
-        // directories for entities that are now classified differently
-        // (e.g. demoted to value objects).  If left on disk they cause
-        // the domain mod.rs to be out of sync with the actual entity set.
-        {
-            let mut valid_modules_by_domain: HashMap<String, std::collections::HashSet<String>> =
-                HashMap::new();
-            for entry in generation_order {
-                let stripped = config.defaults.strip_suffix(&entry.schema_title);
-                let module_name = codegraph_naming::to_snake_case(&stripped);
-                valid_modules_by_domain
-                    .entry(entry.domain.clone())
-                    .or_default()
-                    .insert(module_name);
-            }
-
-            for domain_name in &domain_order {
-                let domain_dir = src_dir.join(domain_name);
-                if !domain_dir.is_dir() {
-                    continue;
-                }
-                let valid_for_domain = valid_modules_by_domain.get(domain_name);
-                if let Ok(entries) = std::fs::read_dir(&domain_dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if !path.is_dir() {
-                            continue;
-                        }
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        let is_valid = valid_for_domain.map(|s| s.contains(&name)).unwrap_or(false);
-                        if !is_valid {
-                            tracing::debug!(
-                                domain = %domain_name,
-                                module = %name,
-                                path = %path.display(),
-                                "removing stale entity directory"
-                            );
-                            if let Err(e) = std::fs::remove_dir_all(&path) {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    "failed to remove stale entity directory: {e}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let mut files = Vec::new();
+        let mut uses_patch = false;
 
         // Mox surface per domain (issue #508): classes carrying operations
         // or derived features own a `mox_types` module (mirrors + the real
         // `Resource` arena).
         let mox_ops = db.get_mox_operations().await.unwrap_or_default();
         let mox_derived = db.get_mox_derived_features().await.unwrap_or_default();
-        let suffix = &config.defaults.type_suffix;
 
-        // 1. Generate per-domain mod.rs
-        for domain_name in &domain_order {
-            let entities = match domain_entity_map.get(domain_name) {
-                Some(e) => e,
-                None => continue,
-            };
-
-            let has_mox_types = entities.iter().any(|(_name, _module, title)| {
+        for (domain_name, entities) in &domains {
+            let has_mox_types = entities.iter().any(|entity| {
+                let title = &entity.schema_title;
                 let matches = |class: &str| {
                     class == title.as_str()
-                        || codegraph_naming::strip_suffix(title, suffix) == class
+                        || codegraph_naming::strip_suffix(title, &config.defaults.type_suffix)
+                            == class
                 };
                 mox_ops.iter().any(|o| matches(&o.class))
                     || mox_derived.iter().any(|d| matches(&d.class))
             });
-
             let domain_mod_ctx = DomainModContext {
                 domain: domain_name.clone(),
                 entities: entities
                     .iter()
-                    .map(|(_name, module, _title)| DomainModEntity {
-                        module_name: module.clone(),
+                    .map(|entity| DomainModEntity {
+                        module_name: entity.module_name.clone(),
                     })
                     .collect(),
                 has_mox_types,
             };
-
             let content = render_template_with_project(
                 tera,
                 "domain_types/domain_mod.tera",
@@ -242,8 +140,7 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                 content,
             });
 
-            // 2. Generate per-entity mod.rs
-            for (entity_name, module_name, schema_title) in entities {
+            for entity in entities {
                 // DDD design surface (issue #449): a design covering this
                 // title overrides the operation set exactly as
                 // `build_dto_context` does — a design without a repository
@@ -255,28 +152,26 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                     &design_surface,
                     config,
                     domain_name,
-                    schema_title,
+                    &entity.schema_title,
                 )
                 .await;
 
-                // `entity_name` is already the graph's canonical PascalCase
-                // identifier (rust_type_name, acronym-safe). Re-pascal-casing
-                // it here corrupts initialisms (LERRS -> Lerrs, US -> Us,
-                // W3C -> W3c), making this mod.rs re-export disagree with the
-                // query_service struct names (E0432).
-                let entity_name_pascal = entity_name;
                 // Issue #1056: an update DTO with a clearable field
                 // deserializes it through `crate::patch::some`.
                 if !uses_patch
                     && operations.iter().any(|op| op == "update")
-                    && let Ok(ctx) =
-                        crate::ddd::dto::build_dto_context(db, schema_title, domain_name, config)
-                            .await
+                    && let Ok(ctx) = crate::ddd::dto::build_dto_context(
+                        db,
+                        &entity.schema_title,
+                        domain_name,
+                        config,
+                    )
+                    .await
                 {
                     uses_patch = !ctx.clearable_update_fields.is_empty();
                 }
                 let entity_mod_ctx = EntityModContext {
-                    entity_name: entity_name_pascal.to_string(),
+                    entity_name: entity.rust_name.clone(),
                     has_create: operations.contains(&"create".to_string()),
                     has_update: operations.contains(&"update".to_string()),
                 };
@@ -288,193 +183,50 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
                     project,
                 )?;
                 files.push(GeneratedFile {
-                    path: src_dir.join(domain_name).join(module_name).join("mod.rs"),
+                    path: src_dir
+                        .join(domain_name)
+                        .join(&entity.module_name)
+                        .join("mod.rs"),
                     content,
                 });
             }
         }
 
-        // 3. Generate lib.rs with hand-written modules preserved and domain modules appended.
-        // `clippy::module_inception`: HR Open entity names sometimes match
-        // their domain (e.g. screening::screening).
         self.emit_support_modules(src_dir);
 
-        // Collect structured wrapper types used by generated entities so that
-        // lib.rs provides a local re-export (e.g. `pub use codegraph_type_contracts::IdentifierType;`).
-        // This allows generated DTOs to write `use crate::IdentifierType;` when
-        // `types_import_prefix = "crate"` in domains.toml, avoiding direct
-        // dependency on the codegraph crate name.
-        let mut structured_types: HashSet<String> = HashSet::new();
-        for entry in generation_order {
-            if let Ok(props) = db.get_properties(&entry.schema_title).await {
-                for prop in &props {
-                    if prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper)
-                        || prop.effective_kind() == Some(RefClassificationKind::PrimitiveWrapper)
-                    {
-                        let ty_owned = prop.rust_field_type();
-                        let mut ty = ty_owned.as_str();
-                        if let Some(s) = ty.strip_prefix("Vec<").and_then(|s| s.strip_suffix('>')) {
-                            ty = s;
-                        }
-                        if let Some(s) =
-                            ty.strip_prefix("Option<").and_then(|s| s.strip_suffix('>'))
-                        {
-                            ty = s;
-                        }
-                        if !ty.is_empty()
-                            && ty != "serde_json::Value"
-                            && ty != "String"
-                            && ty != "bool"
-                            && ty != "f64"
-                            && ty != "i64"
-                            && ty != "i32"
-                            && ty != "i16"
-                            && ty != "u64"
-                            && ty != "u32"
-                            && ty != "Decimal"
-                            && ty != "NaiveDate"
-                            && ty != "DateTime"
-                            && !ty.contains('<')
-                            && !ty.contains("::")
-                        {
-                            structured_types.insert(ty.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut sorted_domains = domain_order.clone();
-        sorted_domains.sort();
-        let domain_mods: String = sorted_domains
-            .iter()
-            .map(|d| format!("pub mod {};\n", d))
-            .collect();
-
-        // Modeled DTO boundaries (DD3, issue #667) live in `src/dto/`; the
-        // boundary generator writes the module files, this declares the index.
-        let has_dto_boundaries = db
-            .get_ddd_models()
-            .await
-            .map(|models| models.iter().any(|m| !m.dto_shapes.is_empty()))
-            .unwrap_or(false);
-        let dto_mod = if has_dto_boundaries {
-            "pub mod dto;\n"
-        } else {
-            ""
-        };
-
-        // Machine kernel (issue #815) lives in `src/machines/`; the kernel
-        // generator writes the module + data files, this declares the
-        // module and gates the restingstate-core dep in Cargo.toml. Effective
-        // presence (issue #818): the artifact IR of a referenced machine
-        // or the mirror of an inline one — the lowering is total.
-        let has_machines = db
-            .get_ddd_models()
-            .await
-            .map(|models| {
-                models
-                    .iter()
-                    .any(|m| m.designs.iter().any(crate::machines::design_has_machine))
-            })
-            .unwrap_or(false);
-        let machines_mod = if has_machines {
-            "pub mod machines;\n"
-        } else {
-            ""
-        };
-
-        // The guard seam (issue #816): any machine IR naming a guard needs
-        // the workflow crate in the domain-types Cargo.toml (the generated
-        // dispatch implements its `MachineGuards` trait).
-        let has_machine_guards = db
-            .get_ddd_models()
-            .await
-            .map(|models| {
-                models.iter().any(|m| {
-                    m.designs.iter().any(|d| {
-                        d.machine_ir_json
-                            .as_ref()
-                            .is_some_and(|ir| !crate::machines::machine_guard_names(ir).is_empty())
-                    })
-                })
-            })
-            .unwrap_or(false);
-
-        // The composite-range codec (issue #1053) lives in `src/pg_range.rs`:
-        // one copy the app and every worker crate import through this
-        // crate. Declared and emitted only when some entity stores a range.
-        let titles: Vec<String> = generation_order
-            .iter()
-            .map(|e| e.schema_title.clone())
-            .collect();
-        let has_ranges = crate::composite_range::any_range_bounds(db, &titles).await;
-        let range_mod = if has_ranges {
-            "pub mod pg_range;\n"
-        } else {
-            ""
-        };
-        if has_ranges {
+        let modules = SharedModules::resolve(db, generation_order, uses_patch).await;
+        if modules.ranges {
             files.push(GeneratedFile {
                 path: src_dir.join("pg_range.rs"),
                 content: crate::composite_range::codec_file(),
             });
         }
-
-        // The merge-patch helper (issue #1056) lives in `src/patch.rs`,
-        // declared only when some update DTO carries a clearable field.
-        let patch_mod = if uses_patch { "pub mod patch;\n" } else { "" };
-        if uses_patch {
+        if modules.patch {
             files.push(GeneratedFile {
                 path: src_dir.join("patch.rs"),
                 content: PATCH_FILE.to_string(),
             });
         }
-
-        let mut structured_re_exports = String::new();
-        let mut sorted_types: Vec<&String> = structured_types.iter().collect();
-        sorted_types.sort();
-        let prefix = &project.codegen.types_import_prefix;
-        for ty in &sorted_types {
-            structured_re_exports.push_str(&format!("pub use {}::{};\n", prefix, ty));
-        }
-        if !structured_re_exports.is_empty() {
-            structured_re_exports = format!(
-                "\n// --- STRUCTURED WRAPPER RE-EXPORTS ---\n{}",
-                structured_re_exports
-            );
-        }
-
-        let lib_content = format!(
-            "// Generated crate — do not edit.\n\
-             #![allow(clippy::module_inception)]\n\
-             \n\
-             pub mod codelist;\n\
-             pub mod context;\n\
-             pub mod query;\n\
-             {dto_mod}\
-             {machines_mod}\
-             {range_mod}\
-             {patch_mod}\
-             \n\
-             pub use context::{{SourceContext, SourceOrigin}};\n\
-             pub use query::{{ListParams, PagedResult, QueryError, SortOrder}};\n\
-             pub use serde_json;\
-             {structured_re_exports}\n\
-             \n\
-             // --- GENERATED DOMAIN MODULES ---\n\
-             {domain_mods}"
-        );
         files.push(GeneratedFile {
             path: src_dir.join("lib.rs"),
-            content: lib_content,
+            content: lib_file(
+                &modules,
+                &structured_re_exports(
+                    &structured_types(db, generation_order).await,
+                    &project.codegen.types_import_prefix,
+                ),
+                domains.iter().map(|(name, _)| name.as_str()).collect(),
+            ),
         });
 
-        // 4. Generate Cargo.toml at the crate root (parent of src/)
+        // The Cargo.toml sits at the crate root (parent of src/).
         let cargo_toml = render_template_with_project(
             tera,
             "domain_types/cargo_toml.tera",
-            &serde_json::json!({ "has_machines": has_machines, "has_machine_guards": has_machine_guards }),
+            &serde_json::json!({
+                "has_machines": modules.machines,
+                "has_machine_guards": modules.machine_guards,
+            }),
             project,
         )?;
         files.push(GeneratedFile {
@@ -484,6 +236,257 @@ impl GlobalGenerator for DomainTypesScaffoldGenerator {
 
         Ok(files)
     }
+}
+
+/// One generated entity of a domain.
+struct ScaffoldEntity {
+    /// The graph's canonical PascalCase identifier (`rust_type_name`,
+    /// acronym-safe). Never re-pascal-case it: that corrupts initialisms
+    /// (LERRS -> Lerrs, US -> Us, W3C -> W3c), and the mod.rs re-export would
+    /// disagree with the query_service struct names (E0432).
+    rust_name: String,
+    module_name: String,
+    /// The operation override of a DDD design is looked up by title, exactly
+    /// as the dto generator does it.
+    schema_title: String,
+}
+
+/// The generated entities per domain, both in generation order, one per
+/// module name.
+async fn entities_by_domain(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+) -> Vec<(String, Vec<ScaffoldEntity>)> {
+    let mut domains: Vec<(String, Vec<ScaffoldEntity>)> = Vec::new();
+    for entry in generation_order {
+        let stripped = config.defaults.strip_suffix(&entry.schema_title);
+        let module_name = codegraph_naming::to_snake_case(&stripped);
+        let index = match domains.iter().position(|(name, _)| *name == entry.domain) {
+            Some(index) => index,
+            None => {
+                domains.push((entry.domain.clone(), Vec::new()));
+                domains.len() - 1
+            }
+        };
+        let entities = &mut domains[index].1;
+        if entities.iter().any(|e| e.module_name == module_name) {
+            continue;
+        }
+
+        // Sanitize to a PascalCase Rust identifier matching rust_type_name.
+        // Naively pascal-casing the title is NOT enough for titles with
+        // acronyms/hyphens (e.g. "...LER-RSType" -> "...Lerrs..." vs the
+        // graph's canonical "...LERRS..."), which made this mod.rs re-export
+        // disagree with the trait emitted by the query_service generator.
+        // Prefer the graph's canonical name and fall back to the sanitized
+        // title when the schema is absent (tests).
+        let rust_name = db
+            .get_schema_in_domain(&entry.schema_title, &entry.domain)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.rust_type_name())
+            .unwrap_or_else(|| codegraph_naming::to_pascal_case(&stripped));
+        entities.push(ScaffoldEntity {
+            rust_name,
+            module_name,
+            schema_title: entry.schema_title.clone(),
+        });
+    }
+    domains
+}
+
+/// Removes entity directories that no longer appear in the generation order.
+/// Previous pipeline runs may have written directories for entities that are
+/// now classified differently (e.g. demoted to value objects). If left on
+/// disk they cause the domain mod.rs to be out of sync with the actual entity
+/// set.
+fn remove_stale_entity_dirs(src_dir: &Path, domains: &[(String, Vec<ScaffoldEntity>)]) {
+    for (domain_name, entities) in domains {
+        let Ok(entries) = std::fs::read_dir(src_dir.join(domain_name)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !path.is_dir() || entities.iter().any(|e| e.module_name == name) {
+                continue;
+            }
+            tracing::debug!(
+                domain = %domain_name,
+                module = %name,
+                path = %path.display(),
+                "removing stale entity directory"
+            );
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    "failed to remove stale entity directory: {e}"
+                );
+            }
+        }
+    }
+}
+
+/// The structured wrapper types used by generated entities. lib.rs re-exports
+/// them locally (e.g. `pub use codegraph_type_contracts::IdentifierType;`), so
+/// generated DTOs can write `use crate::IdentifierType;` when
+/// `types_import_prefix = "crate"` in domains.toml, avoiding a direct
+/// dependency on the codegraph crate name.
+async fn structured_types(
+    db: &dyn GraphQuerier,
+    generation_order: &[GenerationEntry],
+) -> BTreeSet<String> {
+    let mut types = BTreeSet::new();
+    for entry in generation_order {
+        let Ok(props) = db.get_properties(&entry.schema_title).await else {
+            continue;
+        };
+        for prop in &props {
+            if matches!(
+                prop.effective_kind(),
+                Some(
+                    RefClassificationKind::StructuredWrapper
+                        | RefClassificationKind::PrimitiveWrapper
+                )
+            ) {
+                types.extend(contract_type_name(&prop.rust_field_type()));
+            }
+        }
+    }
+    types
+}
+
+/// The type-contracts type a field's Rust type names, without its `Vec` or
+/// `Option`; `None` for builtins, generics and qualified paths.
+fn contract_type_name(rust_type: &str) -> Option<String> {
+    const BUILTINS: [&str; 12] = [
+        "serde_json::Value",
+        "String",
+        "bool",
+        "f64",
+        "i64",
+        "i32",
+        "i16",
+        "u64",
+        "u32",
+        "Decimal",
+        "NaiveDate",
+        "DateTime",
+    ];
+    let unwrap = |ty: &str, wrapper: &str| -> String {
+        ty.strip_prefix(wrapper)
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(ty)
+            .to_string()
+    };
+    let ty = unwrap(&unwrap(rust_type, "Vec<"), "Option<");
+    let is_contract = !ty.is_empty()
+        && !BUILTINS.contains(&ty.as_str())
+        && !ty.contains('<')
+        && !ty.contains("::");
+    is_contract.then_some(ty)
+}
+
+fn structured_re_exports(types: &BTreeSet<String>, prefix: &str) -> String {
+    if types.is_empty() {
+        return String::new();
+    }
+    let exports: String = types
+        .iter()
+        .map(|ty| format!("pub use {prefix}::{ty};\n"))
+        .collect();
+    format!("\n// --- STRUCTURED WRAPPER RE-EXPORTS ---\n{exports}")
+}
+
+/// Which optional modules of the crate this run needs.
+struct SharedModules {
+    /// Modeled DTO boundaries (DD3, issue #667) live in `src/dto/`; the
+    /// boundary generator writes the module files, lib.rs declares the index.
+    dto: bool,
+    /// Machine kernel (issue #815) lives in `src/machines/`; the kernel
+    /// generator writes the module + data files, lib.rs declares the
+    /// module and Cargo.toml gates the restingstate-core dep. Effective
+    /// presence (issue #818): the artifact IR of a referenced machine
+    /// or the mirror of an inline one — the lowering is total.
+    machines: bool,
+    /// The guard seam (issue #816): any machine IR naming a guard needs
+    /// the workflow crate in the domain-types Cargo.toml (the generated
+    /// dispatch implements its `MachineGuards` trait).
+    machine_guards: bool,
+    /// The composite-range codec (issue #1053) lives in `src/pg_range.rs`:
+    /// one copy the app and every worker crate import through this
+    /// crate. Declared and emitted only when some entity stores a range.
+    ranges: bool,
+    /// The merge-patch helper (issue #1056) lives in `src/patch.rs`,
+    /// declared only when some update DTO carries a clearable field.
+    patch: bool,
+}
+
+impl SharedModules {
+    async fn resolve(
+        db: &dyn GraphQuerier,
+        generation_order: &[GenerationEntry],
+        patch: bool,
+    ) -> Self {
+        let models = db.get_ddd_models().await.unwrap_or_default();
+        let mut designs = models.iter().flat_map(|m| &m.designs);
+        let titles: Vec<String> = generation_order
+            .iter()
+            .map(|e| e.schema_title.clone())
+            .collect();
+        Self {
+            dto: models.iter().any(|m| !m.dto_shapes.is_empty()),
+            machines: designs.clone().any(crate::machines::design_has_machine),
+            machine_guards: designs.any(|d| {
+                d.machine_ir_json
+                    .as_ref()
+                    .is_some_and(|ir| !crate::machines::machine_guard_names(ir).is_empty())
+            }),
+            ranges: crate::composite_range::any_range_bounds(db, &titles).await,
+            patch,
+        }
+    }
+}
+
+/// `lib.rs`: the hand-written modules, the optional ones this run needs and
+/// the domain modules, sorted. `clippy::module_inception`: HR Open entity
+/// names sometimes match their domain (e.g. screening::screening).
+fn lib_file(
+    modules: &SharedModules,
+    structured_re_exports: &str,
+    mut domains: Vec<&str>,
+) -> String {
+    let optional_mods: String = [
+        (modules.dto, "dto"),
+        (modules.machines, "machines"),
+        (modules.ranges, "pg_range"),
+        (modules.patch, "patch"),
+    ]
+    .iter()
+    .filter(|(needed, _)| *needed)
+    .map(|(_, name)| format!("pub mod {name};\n"))
+    .collect();
+    domains.sort();
+    let domain_mods: String = domains.iter().map(|d| format!("pub mod {d};\n")).collect();
+    format!(
+        "// Generated crate — do not edit.\n\
+         #![allow(clippy::module_inception)]\n\
+         \n\
+         pub mod codelist;\n\
+         pub mod context;\n\
+         pub mod query;\n\
+         {optional_mods}\
+        \n\
+        pub use context::{{SourceContext, SourceOrigin}};\n\
+        pub use query::{{ListParams, PagedResult, QueryError, SortOrder}};\n\
+        pub use serde_json;\
+        {structured_re_exports}\n\
+        \n\
+        // --- GENERATED DOMAIN MODULES ---\n\
+        {domain_mods}"
+    )
 }
 
 impl DomainTypesScaffoldGenerator {

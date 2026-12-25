@@ -7,11 +7,12 @@
 //! turn that into template-ready contexts mirroring the hand-written
 //! `packages/emdash-community-events` surface.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain_model::{EntityField, EntityOperations};
 use crate::emdash::config::{
-    EmdashEntityConfig, EmdashPluginConfig, PublicListConfig, SettingValue,
+    EmdashEntityConfig, EmdashPluginConfig, EntityActionConfig, PublicListConfig,
+    PublicSubmitConfig, SettingValue,
 };
 use codegraph_naming::{to_kebab_case, to_pascal_case};
 
@@ -446,7 +447,6 @@ fn auto_assign_line(field: &EntityField, control: FieldControl, module: &str) ->
 ///
 /// `fields` must already be VO-expanded (see `expand_vo_fields`); `codelists`
 /// maps a field name to its resolved `{value,label}[]` options.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub fn build_entity_context(
     entity_key: &str,
     domain: &str,
@@ -481,98 +481,20 @@ pub fn build_entity_context(
         .unwrap_or_else(|| humanize_key(&stripped));
     let page_icon = cfg.page.as_ref().and_then(|p| p.icon.clone());
 
-    let hidden: std::collections::BTreeSet<String> = DEFAULT_HIDDEN_FIELDS
+    let hidden: BTreeSet<String> = DEFAULT_HIDDEN_FIELDS
         .iter()
         .map(|s| s.to_string())
         .chain(cfg.hidden_fields.iter().cloned())
         .collect();
-
-    // Form fields: every non-hidden field, in model order.
-    let mut form_fields = Vec::new();
-    for field in fields {
-        if hidden.contains(&field.name) {
-            continue;
-        }
-        let options = codelists.get(&field.name).cloned().unwrap_or_default();
-        let override_multiline = cfg
-            .form_overrides
-            .get(&field.name)
-            .and_then(|o| o.multiline);
-        let control = control_for_field(field, &options, override_multiline);
-        let initial_default = match control {
-            FieldControl::Datetime if field.required => Some("new Date().toISOString()".into()),
-            FieldControl::Select if field.required => {
-                options.first().map(|o| format!("\"{}\"", o.value))
-            }
-            _ => None,
-        };
-        form_fields.push(FieldCtx {
-            name: field.name.clone(),
-            label: field.label.clone(),
-            control,
-            required: field.required,
-            multiline: matches!(control, FieldControl::Multiline | FieldControl::List),
-            options,
-            initial_default,
-        });
-    }
-
-    // Flattened value-object fields (e.g. personDid/personName/
-    // personRelationship from PersonReferenceType) inherit the VO's single
-    // label ("Person") — ambiguous in forms and validation messages. When a
-    // label collides, re-derive each colliding field's label from its full
-    // key ("Person Name", "Person Did", …).
-    {
-        let mut counts: std::collections::BTreeMap<String, usize> =
-            std::collections::BTreeMap::new();
-        for f in &form_fields {
-            *counts.entry(f.label.clone()).or_insert(0) += 1;
-        }
-        for f in &mut form_fields {
-            if counts.get(&f.label).copied().unwrap_or(0) > 1 {
-                f.label = humanize_key(&f.name);
-            }
-        }
-    }
+    let mut form_fields = visible_form_fields(cfg, fields, codelists, &hidden);
+    qualify_colliding_labels(&mut form_fields);
 
     let title_field = cfg
         .title_field
         .clone()
         .unwrap_or_else(|| default_title_field(&form_fields));
 
-    // Columns: explicit config wins; else first 4 visible scalar fields.
-    // Object keys in the generated row mapper are the labels, so dedupe:
-    // a repeated label (e.g. flattened person refs sharing "Person") gains
-    // a ` (key)` suffix to keep the generated object literal valid.
-    let dedupe_labels = |cols: &mut Vec<ColumnCtx>| {
-        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for c in cols.iter_mut() {
-            if !seen.insert(c.label.clone()) {
-                c.label = format!("{} ({})", c.label, c.key);
-            }
-        }
-    };
-    let mut columns: Vec<ColumnCtx> = match &cfg.columns {
-        Some(cols) => cols
-            .iter()
-            .map(|c| ColumnCtx {
-                key: c.key.clone(),
-                label: c.label.clone().unwrap_or_else(|| humanize_key(&c.key)),
-                format: c.format.clone(),
-            })
-            .collect(),
-        None => form_fields
-            .iter()
-            .filter(|f| f.control.is_scalar())
-            .take(4)
-            .map(|f| ColumnCtx {
-                key: f.name.clone(),
-                label: f.label.clone(),
-                format: column_format(f.control),
-            })
-            .collect(),
-    };
-    dedupe_labels(&mut columns);
+    let columns = list_columns(cfg, &form_fields);
 
     // Detail fields: every visible scalar field.
     let detail_fields: Vec<ColumnCtx> = form_fields
@@ -586,19 +508,8 @@ pub fn build_entity_context(
         .collect();
 
     // Auto-populated create fields: required but hidden.
-    let auto_fields: Vec<AutoFieldCtx> = if ops.create {
-        fields
-            .iter()
-            .filter(|f| f.required && hidden.contains(&f.name))
-            .map(|f| {
-                let options = codelists.get(&f.name).cloned().unwrap_or_default();
-                let control = control_for_field(f, &options, None);
-                AutoFieldCtx {
-                    name: f.name.clone(),
-                    assign_line: auto_assign_line(f, control, &module),
-                }
-            })
-            .collect()
+    let auto_fields = if ops.create {
+        auto_populated_fields(fields, codelists, &hidden, &module)
     } else {
         Vec::new()
     };
@@ -607,53 +518,7 @@ pub fn build_entity_context(
         .actions
         .iter()
         .flatten()
-        .map(|a| {
-            let confirm = a.confirm.as_ref().map(|text| ConfirmCtx {
-                title: a.label.clone(),
-                text: text.clone(),
-                confirm_label: a.label.clone(),
-                deny_label: "Cancel".to_string(),
-                style: a.style.clone(),
-            });
-            let mut button_props = String::new();
-            if let Some(ref style) = a.style {
-                button_props.push_str(&format!(", style: \"{style}\""));
-            }
-            if let Some(ref c) = confirm {
-                button_props.push_str(&confirm_props(c));
-            }
-            let set_fields: Vec<String> = a
-                .set
-                .iter()
-                .map(|(field, value)| format!("{}: {}", field, value.js_literal()))
-                .collect();
-            let update_call = if set_fields.is_empty() {
-                format!("{{ {id_param}: id }} as never")
-            } else {
-                format!("{{ {id_param}: id, {} }} as never", set_fields.join(", "))
-            };
-            ActionCtx {
-                id: a.id.clone(),
-                full_id: format!("{key}:{}", a.id),
-                label: a.label.clone(),
-                style: a.style.clone(),
-                confirm,
-                set: a
-                    .set
-                    .iter()
-                    .map(|(field, value)| SetFieldCtx {
-                        field: field.clone(),
-                        literal: value.js_literal(),
-                    })
-                    .collect(),
-                when: a.visible_when.as_ref().map(|w| WhenCtx {
-                    field: w.field.clone(),
-                    values_js: when_values_js(&w.r#in),
-                }),
-                button_props,
-                update_call,
-            }
-        })
+        .map(|a| action_context(a, &key, &id_param))
         .collect();
 
     let custom_actions: Vec<CustomActionCtx> = cfg
@@ -669,143 +534,26 @@ pub fn build_entity_context(
         })
         .collect();
 
-    let public_list: Option<PublicListCtx> =
-        cfg.public_list.as_ref().map(|p: &PublicListConfig| {
-            let (filter_field, filter_value) = match &p.filter {
-                Some(f) => (
-                    Some(f.field.clone()),
-                    Some(
-                        f.eq.as_ref()
-                            .map(js_literal)
-                            .unwrap_or_else(|| "true".into()),
-                    ),
-                ),
-                None => (None, None),
-            };
-            PublicListCtx {
-                route: p.route.clone(),
-                home: p.home.unwrap_or(false),
-                filter_field,
-                filter_value,
-            }
-        });
+    let public_list = cfg.public_list.as_ref().map(public_list_context);
 
     let public_detail = cfg.public_detail.as_ref().map(|p| PublicDetailCtx {
         route: p.route.clone(),
         param: p.param.clone().unwrap_or_else(|| "id".to_string()),
     });
 
-    let public_submit = cfg.public_submit.as_ref().map(|p| {
-        let fields = p
-            .fields
-            .iter()
-            .map(|name| {
-                let form_field = form_fields.iter().find(|f| &f.name == name);
-                let label = form_field
-                    .map(|f| f.label.clone())
-                    .unwrap_or_else(|| humanize_key(name));
-                let kind = match form_field.map(|f| f.control) {
-                    Some(FieldControl::Select) => "select",
-                    Some(FieldControl::Number) => "number",
-                    Some(FieldControl::Multiline) | Some(FieldControl::List) => "textarea",
-                    _ => {
-                        let lower = name.to_lowercase();
-                        if lower.contains("email") || lower == "persondid" {
-                            "email"
-                        } else {
-                            "text"
-                        }
-                    }
-                };
-                SubmitFieldCtx {
-                    name: name.clone(),
-                    label,
-                    kind: kind.to_string(),
-                    required: p.required.iter().any(|r| r == name),
-                    options: form_field.map(|f| f.options.clone()).unwrap_or_default(),
-                }
-            })
-            .collect();
-        PublicSubmitCtx {
-            route: p.route.clone(),
-            handler: p.handler.clone(),
-            success_message: p
-                .success_message
-                .clone()
-                .unwrap_or_else(|| "Thank you — your submission was received.".to_string()),
-            button_label: p
-                .button_label
-                .clone()
-                .unwrap_or_else(|| "Submit".to_string()),
-            fields,
-        }
-    });
+    let public_submit = cfg
+        .public_submit
+        .as_ref()
+        .map(|p| public_submit_context(p, &form_fields));
 
     let empty_text = format!("No {} yet.", page_label.to_lowercase());
 
-    // Minimal e2e create payload: required visible fields, then required
-    // hidden (auto-populated) fields, then the title field (so the created
-    // record is findable). Values are deterministic per control kind.
-    let e2e_value = |control: FieldControl, options: &[CodelistOption]| -> String {
-        match control {
-            FieldControl::Number => "1".to_string(),
-            FieldControl::Toggle => "true".to_string(),
-            FieldControl::Date | FieldControl::Datetime => "new Date().toISOString()".to_string(),
-            FieldControl::Select => options
-                .first()
-                .map(|o| format!("\"{}\"", o.value))
-                .unwrap_or_else(|| "`e2e-${UNIQUE}`".to_string()),
-            _ => "`e2e-${UNIQUE}`".to_string(),
-        }
+    let e2e_payload = if ops.create {
+        e2e_create_payload(&form_fields, &auto_fields, fields, codelists, &module)
+    } else {
+        Vec::new()
     };
-    let mut e2e_payload: Vec<E2ePayloadField> = Vec::new();
-    let mut e2e_seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    if ops.create {
-        for f in &form_fields {
-            if !f.required || e2e_seen.contains(&f.name) {
-                continue;
-            }
-            e2e_seen.insert(f.name.clone());
-            e2e_payload.push(E2ePayloadField {
-                name: f.name.clone(),
-                value: e2e_value(f.control, &f.options),
-            });
-        }
-        for af in &auto_fields {
-            if e2e_seen.contains(&af.name) {
-                continue;
-            }
-            e2e_seen.insert(af.name.clone());
-            // Auto fields: mirror the admin auto-population semantics.
-            let source = fields.iter().find(|f| f.name == af.name);
-            let control = source
-                .map(|f| {
-                    let options = codelists.get(&f.name).cloned().unwrap_or_default();
-                    control_for_field(f, &options, None)
-                })
-                .unwrap_or(FieldControl::Text);
-            e2e_payload.push(E2ePayloadField {
-                name: af.name.clone(),
-                value: if af.name == "did" {
-                    format!("`did:plc:{module}-e2e-${{UNIQUE}}`")
-                } else {
-                    e2e_value(control, &[])
-                },
-            });
-        }
-    }
-    if !e2e_seen.contains(&title_field) {
-        // Make the created record findable by its title field.
-        let control = form_fields
-            .iter()
-            .find(|f| f.name == title_field)
-            .map(|f| f.control)
-            .unwrap_or(FieldControl::Text);
-        e2e_payload.push(E2ePayloadField {
-            name: title_field.clone(),
-            value: e2e_value(control, &[]),
-        });
-    }
+    let e2e_payload = with_title_value(e2e_payload, &form_fields, &title_field);
     let e2e_title_expr = e2e_payload
         .iter()
         .find(|f| f.name == title_field)
@@ -854,6 +602,317 @@ pub fn build_entity_context(
         e2e_payload,
         e2e_title_expr,
     }
+}
+
+/// The form fields: every non-hidden field, in model order.
+fn visible_form_fields(
+    cfg: &EmdashEntityConfig,
+    fields: &[EntityField],
+    codelists: &BTreeMap<String, Vec<CodelistOption>>,
+    hidden: &BTreeSet<String>,
+) -> Vec<FieldCtx> {
+    let mut form_fields = Vec::new();
+    for field in fields {
+        if hidden.contains(&field.name) {
+            continue;
+        }
+        let options = codelists.get(&field.name).cloned().unwrap_or_default();
+        let override_multiline = cfg
+            .form_overrides
+            .get(&field.name)
+            .and_then(|o| o.multiline);
+        let control = control_for_field(field, &options, override_multiline);
+        let initial_default = match control {
+            FieldControl::Datetime if field.required => Some("new Date().toISOString()".into()),
+            FieldControl::Select if field.required => {
+                options.first().map(|o| format!("\"{}\"", o.value))
+            }
+            _ => None,
+        };
+        form_fields.push(FieldCtx {
+            name: field.name.clone(),
+            label: field.label.clone(),
+            control,
+            required: field.required,
+            multiline: matches!(control, FieldControl::Multiline | FieldControl::List),
+            options,
+            initial_default,
+        });
+    }
+    form_fields
+}
+
+/// Flattened value-object fields (e.g. personDid/personName/
+/// personRelationship from PersonReferenceType) inherit the VO's single
+/// label ("Person") — ambiguous in forms and validation messages. When a
+/// label collides, re-derive each colliding field's label from its full
+/// key ("Person Name", "Person Did", …).
+fn qualify_colliding_labels(form_fields: &mut [FieldCtx]) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for f in form_fields.iter() {
+        *counts.entry(f.label.clone()).or_insert(0) += 1;
+    }
+    for f in form_fields {
+        if counts.get(&f.label).copied().unwrap_or(0) > 1 {
+            f.label = humanize_key(&f.name);
+        }
+    }
+}
+
+/// The list columns: explicit config wins; else the first 4 visible scalar
+/// fields.
+fn list_columns(cfg: &EmdashEntityConfig, form_fields: &[FieldCtx]) -> Vec<ColumnCtx> {
+    let mut columns: Vec<ColumnCtx> = match &cfg.columns {
+        Some(cols) => cols
+            .iter()
+            .map(|c| ColumnCtx {
+                key: c.key.clone(),
+                label: c.label.clone().unwrap_or_else(|| humanize_key(&c.key)),
+                format: c.format.clone(),
+            })
+            .collect(),
+        None => form_fields
+            .iter()
+            .filter(|f| f.control.is_scalar())
+            .take(4)
+            .map(|f| ColumnCtx {
+                key: f.name.clone(),
+                label: f.label.clone(),
+                format: column_format(f.control),
+            })
+            .collect(),
+    };
+    // Object keys in the generated row mapper are the labels, so dedupe:
+    // a repeated label (e.g. flattened person refs sharing "Person") gains
+    // a ` (key)` suffix to keep the generated object literal valid.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for c in &mut columns {
+        if !seen.insert(c.label.clone()) {
+            c.label = format!("{} ({})", c.label, c.key);
+        }
+    }
+    columns
+}
+
+/// The create fields the form fills in by itself: required but hidden.
+fn auto_populated_fields(
+    fields: &[EntityField],
+    codelists: &BTreeMap<String, Vec<CodelistOption>>,
+    hidden: &BTreeSet<String>,
+    module: &str,
+) -> Vec<AutoFieldCtx> {
+    fields
+        .iter()
+        .filter(|f| f.required && hidden.contains(&f.name))
+        .map(|f| {
+            let options = codelists.get(&f.name).cloned().unwrap_or_default();
+            let control = control_for_field(f, &options, None);
+            AutoFieldCtx {
+                name: f.name.clone(),
+                assign_line: auto_assign_line(f, control, module),
+            }
+        })
+        .collect()
+}
+
+/// One configured row action: its confirmation, its field writes and the
+/// update call that applies them.
+fn action_context(a: &EntityActionConfig, key: &str, id_param: &str) -> ActionCtx {
+    let confirm = a.confirm.as_ref().map(|text| ConfirmCtx {
+        title: a.label.clone(),
+        text: text.clone(),
+        confirm_label: a.label.clone(),
+        deny_label: "Cancel".to_string(),
+        style: a.style.clone(),
+    });
+    let mut button_props = String::new();
+    if let Some(ref style) = a.style {
+        button_props.push_str(&format!(", style: \"{style}\""));
+    }
+    if let Some(ref c) = confirm {
+        button_props.push_str(&confirm_props(c));
+    }
+    let set_fields: Vec<String> = a
+        .set
+        .iter()
+        .map(|(field, value)| format!("{}: {}", field, value.js_literal()))
+        .collect();
+    let update_call = if set_fields.is_empty() {
+        format!("{{ {id_param}: id }} as never")
+    } else {
+        format!("{{ {id_param}: id, {} }} as never", set_fields.join(", "))
+    };
+    ActionCtx {
+        id: a.id.clone(),
+        full_id: format!("{key}:{}", a.id),
+        label: a.label.clone(),
+        style: a.style.clone(),
+        confirm,
+        set: a
+            .set
+            .iter()
+            .map(|(field, value)| SetFieldCtx {
+                field: field.clone(),
+                literal: value.js_literal(),
+            })
+            .collect(),
+        when: a.visible_when.as_ref().map(|w| WhenCtx {
+            field: w.field.clone(),
+            values_js: when_values_js(&w.r#in),
+        }),
+        button_props,
+        update_call,
+    }
+}
+
+fn public_list_context(p: &PublicListConfig) -> PublicListCtx {
+    let (filter_field, filter_value) = match &p.filter {
+        Some(f) => (
+            Some(f.field.clone()),
+            Some(
+                f.eq.as_ref()
+                    .map(js_literal)
+                    .unwrap_or_else(|| "true".into()),
+            ),
+        ),
+        None => (None, None),
+    };
+    PublicListCtx {
+        route: p.route.clone(),
+        home: p.home.unwrap_or(false),
+        filter_field,
+        filter_value,
+    }
+}
+
+/// The public submission form: each configured field takes its label, options
+/// and input kind from the admin form field of the same name.
+fn public_submit_context(p: &PublicSubmitConfig, form_fields: &[FieldCtx]) -> PublicSubmitCtx {
+    let fields = p
+        .fields
+        .iter()
+        .map(|name| {
+            let form_field = form_fields.iter().find(|f| &f.name == name);
+            let label = form_field
+                .map(|f| f.label.clone())
+                .unwrap_or_else(|| humanize_key(name));
+            let kind = match form_field.map(|f| f.control) {
+                Some(FieldControl::Select) => "select",
+                Some(FieldControl::Number) => "number",
+                Some(FieldControl::Multiline) | Some(FieldControl::List) => "textarea",
+                _ => {
+                    let lower = name.to_lowercase();
+                    if lower.contains("email") || lower == "persondid" {
+                        "email"
+                    } else {
+                        "text"
+                    }
+                }
+            };
+            SubmitFieldCtx {
+                name: name.clone(),
+                label,
+                kind: kind.to_string(),
+                required: p.required.iter().any(|r| r == name),
+                options: form_field.map(|f| f.options.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    PublicSubmitCtx {
+        route: p.route.clone(),
+        handler: p.handler.clone(),
+        success_message: p
+            .success_message
+            .clone()
+            .unwrap_or_else(|| "Thank you — your submission was received.".to_string()),
+        button_label: p
+            .button_label
+            .clone()
+            .unwrap_or_else(|| "Submit".to_string()),
+        fields,
+    }
+}
+
+/// The deterministic e2e value of a field, by control kind.
+fn e2e_value(control: FieldControl, options: &[CodelistOption]) -> String {
+    match control {
+        FieldControl::Number => "1".to_string(),
+        FieldControl::Toggle => "true".to_string(),
+        FieldControl::Date | FieldControl::Datetime => "new Date().toISOString()".to_string(),
+        FieldControl::Select => options
+            .first()
+            .map(|o| format!("\"{}\"", o.value))
+            .unwrap_or_else(|| "`e2e-${UNIQUE}`".to_string()),
+        _ => "`e2e-${UNIQUE}`".to_string(),
+    }
+}
+
+/// The minimal e2e create payload: required visible fields, then required
+/// hidden (auto-populated) fields.
+fn e2e_create_payload(
+    form_fields: &[FieldCtx],
+    auto_fields: &[AutoFieldCtx],
+    fields: &[EntityField],
+    codelists: &BTreeMap<String, Vec<CodelistOption>>,
+    module: &str,
+) -> Vec<E2ePayloadField> {
+    let mut payload: Vec<E2ePayloadField> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for f in form_fields {
+        if !f.required || seen.contains(&f.name) {
+            continue;
+        }
+        seen.insert(f.name.clone());
+        payload.push(E2ePayloadField {
+            name: f.name.clone(),
+            value: e2e_value(f.control, &f.options),
+        });
+    }
+    for af in auto_fields {
+        if seen.contains(&af.name) {
+            continue;
+        }
+        seen.insert(af.name.clone());
+        // Auto fields: mirror the admin auto-population semantics.
+        let source = fields.iter().find(|f| f.name == af.name);
+        let control = source
+            .map(|f| {
+                let options = codelists.get(&f.name).cloned().unwrap_or_default();
+                control_for_field(f, &options, None)
+            })
+            .unwrap_or(FieldControl::Text);
+        payload.push(E2ePayloadField {
+            name: af.name.clone(),
+            value: if af.name == "did" {
+                format!("`did:plc:{module}-e2e-${{UNIQUE}}`")
+            } else {
+                e2e_value(control, &[])
+            },
+        });
+    }
+    payload
+}
+
+/// Adds the title field when the payload lacks it, so the created record is
+/// findable by its title.
+fn with_title_value(
+    mut payload: Vec<E2ePayloadField>,
+    form_fields: &[FieldCtx],
+    title_field: &str,
+) -> Vec<E2ePayloadField> {
+    if payload.iter().any(|f| f.name == title_field) {
+        return payload;
+    }
+    let control = form_fields
+        .iter()
+        .find(|f| f.name == title_field)
+        .map(|f| f.control)
+        .unwrap_or(FieldControl::Text);
+    payload.push(E2ePayloadField {
+        name: title_field.to_string(),
+        value: e2e_value(control, &[]),
+    });
+    payload
 }
 
 fn subscription_const_name(topic: &str) -> String {

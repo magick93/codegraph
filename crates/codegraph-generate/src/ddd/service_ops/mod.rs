@@ -84,6 +84,7 @@ pub(crate) use composite::step_operation;
 pub mod contained;
 mod create_shape;
 mod direct_load;
+mod entity_facts;
 mod execution;
 mod injected_guard;
 pub(crate) mod policy;

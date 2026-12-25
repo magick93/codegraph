@@ -1,7 +1,10 @@
 use codegraph_config::DomainConfig;
 use codegraph_core::class_title::{leaf_class_name, names_title, schema_for_class};
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::PropertyNode;
+use codegraph_core::types::{
+    DddModelGraph, DddRepositoryNode, DddRepositoryOperation, DddServiceNode, DddServiceOperation,
+    PropertyNode,
+};
 use codegraph_naming::to_snake_case;
 
 use crate::ddd::design::DddDesignSurface;
@@ -10,13 +13,15 @@ use crate::resolved_entity::ResolvedEntity;
 
 use super::contained::is_nested_child_of;
 use super::create_shape::{create_execution, create_shape_candidate};
+use super::entity_facts::EntityRouteFacts;
 use super::execution::{RouteShape, execution_for, seam};
 use super::policy::{
     PolicySurface, render_authorize_fn_with_injected, render_authorize_fn_with_states,
 };
 use super::render::render_execution_block;
 use super::types::{
-    ChildAction, ChildParentLoad, ExecutionKind, ExecutionRenderFacts, ServiceOpRoute, fields_for,
+    ChildAction, ChildParentLoad, EvaluatePlan, ExecutionKind, ExecutionRenderFacts,
+    ServiceOpRoute, fields_for,
 };
 use super::when_lower::{InjectedMachine, InjectedScope};
 
@@ -138,107 +143,6 @@ impl BodyRenderContext {
         self.boundary_cache = Some(cache);
         self
     }
-}
-
-/// [`crate::db::statement_fns::ReturningWrites`] for one entity, decided
-/// over the same inputs the command generator reads (the effective
-/// operations, the parent reference, the lifecycle). Free when the flag is
-/// off.
-async fn returning_writes(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    entity_title: &str,
-    schema: &codegraph_core::types::SchemaNode,
-    body: &BodyRenderContext,
-) -> Result<
-    (
-        crate::db::statement_fns::ReturningWrites,
-        Option<crate::ddd::repository_emitter::EntityTree>,
-    ),
-    String,
-> {
-    if !body.statement_functions {
-        return Ok((crate::db::statement_fns::ReturningWrites::default(), None));
-    }
-    let entity = ResolvedEntity::resolve(db, config, domain, entity_title)
-        .await
-        .map_err(|e| e.to_string())?;
-    let entity_cfg = entity.config;
-    let parent_candidates = db
-        .get_parent_candidates()
-        .await
-        .map_err(|e| e.to_string())?;
-    let parent_ref = crate::fk::resolve_parent_fk_column_same_domain(
-        entity_title,
-        &parent_candidates,
-        entity_cfg,
-        domain,
-        config,
-        db,
-    )
-    .await;
-    let (served, tree) = crate::db::statement_fns::served_writes_tree(
-        db,
-        entity_title,
-        domain,
-        config,
-        parent_ref.as_deref(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    let lifecycle = &entity.lifecycle;
-    // The gather (issue #1091 Phase 3) runs the GET body: only where the
-    // query plane serves the GET, and never for an entity whose mox derived
-    // fields the expanded load populates.
-    let gather_tree = if body.gather && tree.query_loaders().find_by_id {
-        let derived = db
-            .get_mox_derived_features()
-            .await
-            .unwrap_or_default()
-            .iter()
-            .any(|d| d.class == entity_title || d.class == schema.rust_type_name());
-        (!derived).then_some(tree)
-    } else {
-        None
-    };
-    Ok((
-        crate::db::statement_fns::ReturningWrites::decide(
-            served,
-            &entity.operations,
-            lifecycle.optimistic_lock,
-        ),
-        gather_tree,
-    ))
-}
-
-/// The declared `{Domain}Error` variants a body raise may name (DD7).
-async fn raise_table(
-    db: &dyn GraphQuerier,
-    domain: &str,
-) -> Result<crate::ddd::body_lower::RaiseTable, String> {
-    let declared = crate::ddd::errors::declared_error_defs(db, domain)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut table = crate::ddd::body_lower::RaiseTable::default();
-    for error in declared {
-        table.declared.insert(
-            error.variant_name.clone(),
-            crate::ddd::body_lower::DeclaredError {
-                variant: error.variant_name,
-                code: error.code,
-                status: error.http_status.max(0) as u16,
-                fields: error
-                    .fields
-                    .iter()
-                    .map(|field| crate::ddd::body_lower::DeclaredErrorField {
-                        name: field.name.clone(),
-                    })
-                    .collect(),
-            },
-        );
-    }
-    Ok(table)
 }
 
 /// The declared statuses one action surface's utoipa base set already
@@ -470,29 +374,9 @@ async fn finish_route(route: &mut ServiceOpRoute, facts: FinishRoute<'_>) -> Res
     Ok(())
 }
 
-/// The entity's sole `id` business identity, as a statement body names it.
-fn body_identity(
-    props: &[codegraph_core::types::PropertyNode],
-) -> Option<crate::ddd::body_lower::IdentityKey> {
-    crate::db::ddl::sole_identity_column(props).and_then(|column| {
-        props
-            .iter()
-            .find(|p| p.is_id && (p.pg_column_name() == column || to_snake_case(&p.name) == column))
-            .map(|p| crate::ddd::body_lower::IdentityKey {
-                rust_name: if p.rust_field_name().is_empty() {
-                    column.clone()
-                } else {
-                    p.rust_field_name().clone()
-                },
-                uuid: p.rust_field_type().contains("Uuid"),
-            })
-    })
-}
-
 /// [`routes_for_entity`], with the composite routes (issue #1104) planned
 /// only when `with_composites` is set: a composite resolves its LATER steps
 /// through this function on their own entities, without their composites.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) async fn routes_for_entity_inner(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -510,173 +394,20 @@ pub(super) async fn routes_for_entity_inner(
     {
         return Ok(Vec::new());
     }
-    let type_suffix = config.defaults.type_suffix.clone();
-    // DD3 (issue #667): the body plane resolves a DTO-typed action parameter
-    // to the generated boundary type; one index for the whole pass.
-    let boundary_index = match &body.boundary_cache {
-        Some(cache) => cache.get(db, config).await.map_err(|e| e.to_string())?,
-        None => std::sync::Arc::new(
-            crate::ddd::dto_boundaries::DtoBoundaryIndex::from_graph(db, config)
-                .await
-                .map_err(|e| e.to_string())?,
-        ),
-    };
-    let props = db
-        .get_properties(entity_title)
-        .await
-        .map_err(|e| e.to_string())?;
-    let fields = fields_for(&props);
-    let manual_fns = crate::ddd::decisions::manual_functions(db, config, domain, &models).await?;
-    let surface = PolicySurface::from_graph(db, body.api_key_authz, config.rbac.as_ref())
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some(schema) = db
-        .get_schema(entity_title)
-        .await
-        .map_err(|e| e.to_string())?
+    let type_suffix = &config.defaults.type_suffix;
+    let Some(facts) =
+        EntityRouteFacts::read(db, config, domain, entity_title, body, &models).await?
     else {
         return Ok(Vec::new());
     };
-    let response_type = format!("{}Response", schema.rust_type_name());
-    let module_name = schema.pg_table_name().clone();
-    let entity_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|entry| entry.get_entity_config(entity_title));
-    // The handler's own names, derived from the SAME inputs the handler
-    // generator uses (`resolve_path_segment` + the path-segment→param-name
-    // rule) so a body plan's command/query calls line up with the route.
-    let id_param = crate::api::router::param_name_from_path_segment(
-        &crate::api::api_model::resolve_path_segment(entity_cfg, &schema),
-    );
-    // The route's parent anchor mirrors the ROUTER's Source-0/Source-1
-    // precedence (issue #666 slice 4b): an authored member nests under its
-    // authored root (authored wins over a config parent); a class PROVEN
-    // root by a member's authored declaration stays top-level even when
-    // config declares it a child. Undecided boundaries keep the config
-    // shape exactly.
-    let authored_routing =
-        crate::ddd::aggregate::authored_routing_parent(db, config, domain, entity_title).await;
-    let authored_proven_root = authored_routing.is_none()
-        && crate::ddd::aggregate::authored_root_proven(
-            db,
-            &config.defaults.type_suffix,
-            entity_title,
-        )
-        .await;
-    let scoped = if authored_proven_root {
-        None
-    } else if authored_routing.is_some() {
-        Some("parent_id")
-    } else {
-        (entity_cfg.and_then(|cfg| cfg.role.as_deref()) == Some("child")).then_some("parent_id")
-    };
-    let auditable = crate::api::handler::resolve_is_auditable(db, entity_title, config, domain)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // The design surface gates the execution legs: delegation targets must
-    // survive the #449 op-set mapping (delete → commands.delete, findById
-    // → queries.find_by_id) to lower. The same surface carries the machine
-    // (P0.5): `save`/`update` delegations bind a transition when the op
-    // matches one, and the op-level `when` lowering binds declared states.
-    let design_surface = DddDesignSurface::from_graph(db).await.ok();
-    let surface_ops = design_surface
-        .as_ref()
-        .and_then(|s| s.operations_for(entity_title))
-        .unwrap_or_default();
-    let machine = design_surface
-        .as_ref()
-        .and_then(|s| s.machine_for(entity_title));
-    // The machine's kernel registry id (issue #818) — the same derivation
-    // the kernel emitter uses, so the emitted embed and the rendered probe
-    // share one key.
-    let machine_id = design_surface
-        .as_ref()
-        .and_then(|s| s.machine_kernel_id_for(entity_title));
-    // Issue #306/#768: the collection projection read calls the entity's
-    // `list_filtered`, whose arity grows a `sort: Option<(String, bool)>`
-    // argument exactly when the QUERY plane took it — `list` plus a non-empty
-    // sort plan. Resolved through the query plane's own resolver
-    // (`resolve_ux_sort_plan` reads only `project.ux.ux`), so the two planes
-    // cannot drift; a ux-less project pays nothing.
-    let ux_sort_fields = match &body.ux {
-        Some(_) if surface_ops.iter().any(|op| op == "list") => {
-            let mut project = crate::ProjectConfig::default();
-            project.ux.ux = body.ux.clone();
-            !crate::ux::sort::resolve_ux_sort_plan(db, config, &project, entity_title, domain)
-                .await
-                .map_err(|e| e.to_string())?
-                .fields
-                .is_empty()
-        }
-        _ => false,
-    };
-    // Issue #778: the handler-template names (and judgements) a pre-rendered
-    // execution block splices are the handler generator's OWN inputs — the
-    // `id_param` comment above, plus the nested-child scoped reload and the
-    // auditable query arity, exactly as the handler's `role`/`is_auditable`
-    // decide them. So the `delete`/`update` arms render the same command
-    // slots, reload and prose the template would.
-    // Issue #1091: the `*_returning` methods the command plane emits for this
-    // entity — the command generator's own decision, so a returning call
-    // never names a method that was not generated.
-    let (returning, gather_tree) =
-        returning_writes(db, config, domain, entity_title, &schema, body).await?;
-    let render_facts = ExecutionRenderFacts {
-        domain: domain.to_string(),
-        entity_name: schema.rust_type_name().clone(),
-        entity_table: module_name.clone(),
-        id_param: id_param.clone(),
-        domain_types_crate: body.domain_types_crate.clone(),
-        nested_child: scoped.is_some(),
-        auditable,
-        ux_sort_fields,
-        pipelined_reads: body.pipelined_reads,
-        update_returning: returning.update,
-        create_returning: returning.create,
-        optimistic_lock: returning.optimistic_lock,
-    };
-    let machine_states: Vec<String> = machine
-        .as_ref()
-        .map(|m| m.states().into_iter().map(str::to_string).collect())
-        .unwrap_or_default();
-    // The declared raise vocabulary a statement body lowers against (issue
-    // #662). Read only when a bodied op exists OR any op (service or
-    // aggregate-child, issue #665) declares a `throws` vocabulary — a
-    // throws-only model still needs the declared-error table to resolve
-    // its vocabulary against. Otherwise the model pays no extra graph read.
-    let raises = if models.iter().any(|model| {
-        model.services.iter().any(|service| {
-            service
-                .operations
-                .iter()
-                .any(|op| !op.bodies.is_empty() || !op.throws.is_empty())
-        }) || model.designs.iter().any(|design| {
-            design
-                .child_operations
-                .iter()
-                .any(|op| !op.throws.is_empty())
-        })
-    }) {
-        raise_table(db, domain).await?
-    } else {
-        crate::ddd::body_lower::RaiseTable::default()
-    };
-
-    // Issues #912/#915: the body plane's identity key and the entity's
-    // routable mox operations (read only when a bodied op exists).
-    let any_body = models.iter().any(|model| {
-        model
-            .services
-            .iter()
-            .any(|s| s.operations.iter().any(|op| !op.bodies.is_empty()))
-    });
-    let identity = body_identity(&props);
-    let mox_ops = if any_body {
-        crate::api::handler::routable_mox_ops(db, entity_title, &schema.rust_type_name()).await
-    } else {
-        Vec::new()
+    let ctx = OpRouteCtx {
+        db,
+        config,
+        domain,
+        entity_title,
+        body,
+        models: &models,
+        facts: &facts,
     };
     let mut routes: Vec<ServiceOpRoute> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -689,229 +420,13 @@ pub(super) async fn routes_for_entity_inner(
                 if op.is_protected || op.is_composite() {
                     continue;
                 }
-                let Some(bound) = bind_entity(model, op, db, &type_suffix).await else {
+                let Some(bound) = bind_entity(model, op, db, type_suffix).await else {
                     continue;
                 };
                 if bound != entity_title || !seen.insert(op.name.clone()) {
                     continue;
                 }
-                let snake = to_snake_case(&op.name);
-                // The route's record load rides the #449 invariant: the
-                // entity's query plane carries `find_by_id` iff its design
-                // surface exposes `read`. Capability clauses can bind
-                // non-root entities (e.g. a PaySlip/`Coverage` noun), which
-                // expose no read — those routes render without the record
-                // load and with a response-less authorize fn (crewbase#71;
-                // #595 follow-up). `when`-conditioned ops on such entities
-                // are a generation error (fail closed).
-                // Issue #767: a create-shaped op (no body, no record load, a
-                // return slot resolving to the bound entity, one modeled INPUT
-                // boundary parameter) is COLLECTION-level — there is no record
-                // to load, so the route carries no id path and the gate takes
-                // no response.
-                // Issue #980: an abstract op that invokes decision services
-                // and returns an output DTO evaluates over the loaded record.
-                // Issue #1115: a hand-written body (lowered by `execution_for`)
-                // replaces every other lowering; the route stays item-addressed.
-                let manual = super::self_guard::manual_config(config, &service.name, &op.name);
-                let evaluate =
-                    (!manual).then(|| super::sql_read::evaluate_plan(op, model, body.dto_casing));
-                let evaluate = evaluate.flatten();
-                let create_shape = !manual
-                    && evaluate.is_none()
-                    && create_shape_candidate(op, model, entity_title, &surface_ops, scoped);
-                let projection_shape = if manual || evaluate.is_some() {
-                    None
-                } else {
-                    super::projection::projection_shape_candidate(
-                        op,
-                        model,
-                        entity_title,
-                        scoped,
-                        &boundary_index,
-                    )
-                };
-                // Issue #977: a delegation to a DD10 checked-SQL repository
-                // operation is a collection-level read — no record to load.
-                let sql_target = if manual || create_shape {
-                    None
-                } else {
-                    super::sql_read::sql_read_target(op, model, entity_title)
-                };
-                let record_load = !create_shape
-                    && sql_target.is_none()
-                    && !projection_shape.unwrap_or(false)
-                    && surface_ops.iter().any(|o| o == "read");
-                // Issue #663: resolve the op's injected-scope `when` paths
-                // into the per-scope plans the rendered gate loads (schema,
-                // domain, query slot, FK) plus the class fields the
-                // comparison lowers over. Unresolvable shapes are named
-                // generation errors — never a silently narrower guard.
-                let injected = resolve_injected_scopes(
-                    db,
-                    config,
-                    entity_title,
-                    op,
-                    &props,
-                    &design_surface,
-                    body.workers_topology,
-                )
-                .await?;
-                let injected_guard = super::injected_guard::injected_guard_facts(op, &injected);
-                let authorize_fn = render_authorize_fn_with_injected(
-                    &snake,
-                    &op.name,
-                    &service.name,
-                    &op.capabilities,
-                    op.condition.as_deref(),
-                    &format!(
-                        "crate::domain::{domain}::{module_name}::dto_response::{response_type}"
-                    ),
-                    surface.as_ref(),
-                    &fields,
-                    entity_title,
-                    record_load,
-                    &machine_states,
-                    &injected,
-                )?;
-                // Issue #767: the create-shaped op's boundary IS the
-                // collection-level create payload, so its body resolves too.
-                let params = route_params(op, create_shape, &boundary_index, body)?;
-                let throws = declared_throws(op);
-                let shape = RouteShape {
-                    domain,
-                    entity_title,
-                    entity_name: &schema.rust_type_name(),
-                    entity_table: &module_name,
-                    id_param: &id_param,
-                    scoped,
-                    auditable,
-                    returning,
-                    domain_types_crate: &body.domain_types_crate,
-                    dto_casing: body.dto_casing,
-                    fields: &fields,
-                    identity: identity.as_ref(),
-                    mox_ops: &mox_ops,
-                    surface_ops: &surface_ops,
-                    record_load,
-                    machine: machine.as_ref(),
-                    machine_id: machine_id.as_deref(),
-                    raises: &raises,
-                    params: &params,
-                    throws: &throws,
-                    statement_functions: body.statement_functions,
-                };
-                if create_shape && op.delegation_target.is_some() {
-                    warn_create_reclassification(&service.name, &op.name);
-                }
-                let execution = if let Some(plan) = evaluate {
-                    ExecutionKind::Evaluate { plan }
-                } else if create_shape {
-                    create_execution(
-                        db,
-                        config,
-                        domain,
-                        entity_title,
-                        op,
-                        &params,
-                        &boundary_index,
-                    )
-                    .await?
-                } else if let Some((repo, repo_op)) = sql_target {
-                    super::sql_read::sql_read_execution(op, repo, repo_op, design_surface.as_ref())?
-                } else if let Some(collection) = projection_shape {
-                    super::projection::projection_read_execution(
-                        op,
-                        entity_title,
-                        &boundary_index,
-                        collection,
-                        body.dto_casing,
-                        &surface_ops,
-                    )
-                    .await?
-                } else {
-                    execution_for(op, model, config, &service.name, &shape)?
-                };
-                let covered = covered_statuses(&execution);
-                let raise_responses =
-                    throws_responses(&raises, &op.name, &service.name, &throws, &covered)?;
-                // Issue #671: the op's `invokes`, resolved and checked.
-                let decision_calls = crate::ddd::decisions::route_decision_calls(
-                    op,
-                    model,
-                    &service.name,
-                    entity_title,
-                    &fields,
-                    &manual_fns,
-                    body.dto_casing,
-                    &execution,
-                    record_load,
-                )?;
-                let mut route = ServiceOpRoute {
-                    service: service.name.clone(),
-                    op_name: op.name.clone(),
-                    fn_name: format!("service_op_{snake}"),
-                    snake,
-                    capabilities: op.capabilities.clone(),
-                    authorize_fn,
-                    execution,
-                    record_load,
-                    record_unread: false,
-                    authorize_async: !injected.is_empty(),
-                    authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
-                    self_guard_block: String::new(),
-                    separation: None,
-                    client_guard: None,
-                    client_caller_guard: None,
-                    api_key: super::policy::api_key_gate(surface.as_ref(), &op.capabilities),
-                    injected_guard,
-                    invariant_block: None,
-                    // The create arm's two post-pass blocks (the handler
-                    // generator attaches them like `invariant_block`; the
-                    // pre-wiring routes carry none).
-                    create_guard_block: String::new(),
-                    create_invariant_block: String::new(),
-                    throws,
-                    raise_responses,
-                    render_facts: render_facts.clone(),
-                    execution_block: String::new(),
-                    publish_arg: None,
-                    gather: None,
-                    composite_step: super::composite::is_composite_step(
-                        &models,
-                        &service.name,
-                        &op.name,
-                    ),
-                    exec_in_block: String::new(),
-                    in_block: String::new(),
-                    job_fns: String::new(),
-                    decision_calls,
-                };
-                finish_route(
-                    &mut route,
-                    FinishRoute {
-                        condition: op.condition.as_deref(),
-                        client_guard_eligible: injected.is_empty() && record_load,
-                        fields: &fields,
-                        machine_states: &machine_states,
-                        gather_tree: gather_tree.as_ref(),
-                        nested: scoped.is_some(),
-                        self_guard: super::self_guard::SelfGuardInput {
-                            db,
-                            config,
-                            service: &service.name,
-                            op: &op.name,
-                            entity_title,
-                            props: &props,
-                            record_load,
-                            row_lock: body.row_lock,
-                            key_bypass: surface.as_ref().is_none_or(|policy| policy.key_bypass),
-                            casing: body.dto_casing,
-                        },
-                    },
-                )
-                .await?;
-                routes.push(route);
+                routes.push(service_op_route(&ctx, model, service, op).await?);
             }
         }
     }
@@ -924,14 +439,12 @@ pub(super) async fn routes_for_entity_inner(
                 domain,
                 entity_title,
                 body,
-                type_suffix: &type_suffix,
-                surface: surface.as_ref(),
-                fields: &fields,
-                response_type: &format!(
-                    "crate::domain::{domain}::{module_name}::dto_response::{response_type}"
-                ),
-                machine_states: &machine_states,
-                render_facts: &render_facts,
+                type_suffix,
+                surface: facts.policy.as_ref(),
+                fields: &facts.fields,
+                response_type: &facts.response_path(),
+                machine_states: &facts.machine_states,
+                render_facts: &facts.render_facts,
             },
             &models,
             &routes,
@@ -947,31 +460,305 @@ pub(super) async fn routes_for_entity_inner(
         config,
         domain,
         entity_title,
-        type_suffix: &type_suffix,
-        is_entity: schema.is_entity,
-        entity_cfg,
-        surface: surface.as_ref(),
-        fields: &fields,
-        module_name: &module_name,
-        response_type: &response_type,
-        machine_states: &machine_states,
-        raises: &raises,
-        boundaries: &boundary_index,
+        type_suffix,
+        is_entity: facts.schema.is_entity,
+        entity_cfg: facts.config,
+        surface: facts.policy.as_ref(),
+        fields: &facts.fields,
+        module_name: &facts.module_name,
+        response_type: &facts.response_type,
+        machine_states: &facts.machine_states,
+        raises: &facts.raises,
+        boundaries: &facts.boundaries,
         domain_types_crate: &body.domain_types_crate,
         dto_casing: body.dto_casing,
-        authored_parent: authored_routing.as_ref(),
-        surface_ops: &surface_ops,
-        render_facts: &render_facts,
+        authored_parent: facts.authored_parent.as_ref(),
+        surface_ops: &facts.surface_ops,
+        render_facts: &facts.render_facts,
         row_lock: body.row_lock,
     };
     child_op_routes(child_ctx, &mut seen, &mut routes).await?;
     // Issue #1109: child operations over the root's CONTAINED collections
     // act on the root's own child table, so they mount on the root.
-    if schema.is_entity {
+    if facts.schema.is_entity {
         super::contained::contained_child_routes(child_ctx, &mut seen, &mut routes).await?;
     }
 
     Ok(routes)
+}
+
+/// The entity side a service operation's route is planned against.
+struct OpRouteCtx<'a> {
+    db: &'a dyn GraphQuerier,
+    config: &'a DomainConfig,
+    domain: &'a str,
+    entity_title: &'a str,
+    body: &'a BodyRenderContext,
+    models: &'a [DddModelGraph],
+    facts: &'a EntityRouteFacts<'a>,
+}
+
+/// How an operation lowers, decided before anything is rendered.
+enum OpLowering<'m> {
+    /// Issue #980: an abstract op that invokes decision services and returns
+    /// an output DTO evaluates over the loaded record.
+    Evaluate(EvaluatePlan),
+    /// Issue #767: a create-shaped op (no body, no record load, a return slot
+    /// resolving to the bound entity, one modeled INPUT boundary parameter)
+    /// is COLLECTION-level — there is no record to load, so the route carries
+    /// no id path and the gate takes no response.
+    Create,
+    /// Issue #977: a delegation to a DD10 checked-SQL repository operation is
+    /// a collection-level read — no record to load.
+    SqlRead(&'m DddRepositoryNode, &'m DddRepositoryOperation),
+    /// Issue #768: a projection read, item- or collection-addressed.
+    Projection { collection: bool },
+    /// Everything [`execution_for`] lowers: delegations, statement bodies,
+    /// seams — and a hand-written body (issue #1115), which replaces every
+    /// other lowering while the route stays item-addressed.
+    Ordinary,
+}
+
+impl<'m> OpLowering<'m> {
+    fn decide(
+        ctx: &OpRouteCtx<'_>,
+        model: &'m DddModelGraph,
+        service: &DddServiceNode,
+        op: &DddServiceOperation,
+    ) -> Self {
+        let facts = ctx.facts;
+        if super::self_guard::manual_config(ctx.config, &service.name, &op.name) {
+            return Self::Ordinary;
+        }
+        if let Some(plan) = super::sql_read::evaluate_plan(op, model, ctx.body.dto_casing) {
+            return Self::Evaluate(plan);
+        }
+        if create_shape_candidate(
+            op,
+            model,
+            ctx.entity_title,
+            &facts.surface_ops,
+            facts.scoped,
+        ) {
+            return Self::Create;
+        }
+        if let Some((repo, repo_op)) = super::sql_read::sql_read_target(op, model, ctx.entity_title)
+        {
+            return Self::SqlRead(repo, repo_op);
+        }
+        super::projection::projection_shape_candidate(
+            op,
+            model,
+            ctx.entity_title,
+            facts.scoped,
+            &facts.boundaries,
+        )
+        .map_or(Self::Ordinary, |collection| Self::Projection { collection })
+    }
+
+    /// Whether the route is addressed by a record.
+    fn is_item_addressed(&self) -> bool {
+        match self {
+            Self::Create | Self::SqlRead(..) | Self::Projection { collection: true } => false,
+            Self::Evaluate(_) | Self::Projection { collection: false } | Self::Ordinary => true,
+        }
+    }
+}
+
+/// Plans one public operation bound to the entity.
+async fn service_op_route(
+    ctx: &OpRouteCtx<'_>,
+    model: &DddModelGraph,
+    service: &DddServiceNode,
+    op: &DddServiceOperation,
+) -> Result<ServiceOpRoute, String> {
+    let OpRouteCtx {
+        db,
+        config,
+        domain,
+        entity_title,
+        body,
+        facts,
+        ..
+    } = *ctx;
+    let snake = to_snake_case(&op.name);
+    let lowering = OpLowering::decide(ctx, model, service, op);
+    let create_shape = matches!(lowering, OpLowering::Create);
+    // The route's record load rides the #449 invariant: the
+    // entity's query plane carries `find_by_id` iff its design
+    // surface exposes `read`. Capability clauses can bind
+    // non-root entities (e.g. a PaySlip/`Coverage` noun), which
+    // expose no read — those routes render without the record
+    // load and with a response-less authorize fn (crewbase#71;
+    // #595 follow-up). `when`-conditioned ops on such entities
+    // are a generation error (fail closed).
+    let record_load = lowering.is_item_addressed() && facts.exposes("read");
+    // Issue #663: resolve the op's injected-scope `when` paths
+    // into the per-scope plans the rendered gate loads (schema,
+    // domain, query slot, FK) plus the class fields the
+    // comparison lowers over. Unresolvable shapes are named
+    // generation errors — never a silently narrower guard.
+    let injected = resolve_injected_scopes(
+        db,
+        config,
+        entity_title,
+        op,
+        &facts.props,
+        &facts.design_surface,
+        body.workers_topology,
+    )
+    .await?;
+    let injected_guard = super::injected_guard::injected_guard_facts(op, &injected);
+    let authorize_fn = render_authorize_fn_with_injected(
+        &snake,
+        &op.name,
+        &service.name,
+        &op.capabilities,
+        op.condition.as_deref(),
+        &facts.response_path(),
+        facts.policy.as_ref(),
+        &facts.fields,
+        entity_title,
+        record_load,
+        &facts.machine_states,
+        &injected,
+    )?;
+    // Issue #767: the create-shaped op's boundary IS the
+    // collection-level create payload, so its body resolves too.
+    let params = route_params(op, create_shape, &facts.boundaries, body)?;
+    let throws = declared_throws(op);
+    let shape = RouteShape {
+        domain,
+        entity_title,
+        entity_name: &facts.render_facts.entity_name,
+        entity_table: &facts.module_name,
+        id_param: &facts.render_facts.id_param,
+        scoped: facts.scoped,
+        auditable: facts.render_facts.auditable,
+        returning: facts.returning,
+        domain_types_crate: &body.domain_types_crate,
+        dto_casing: body.dto_casing,
+        fields: &facts.fields,
+        identity: facts.identity.as_ref(),
+        mox_ops: &facts.mox_ops,
+        surface_ops: &facts.surface_ops,
+        record_load,
+        machine: facts.machine.as_ref(),
+        machine_id: facts.machine_id.as_deref(),
+        raises: &facts.raises,
+        params: &params,
+        throws: &throws,
+        statement_functions: body.statement_functions,
+    };
+    if create_shape && op.delegation_target.is_some() {
+        warn_create_reclassification(&service.name, &op.name);
+    }
+    let execution = match lowering {
+        OpLowering::Evaluate(plan) => ExecutionKind::Evaluate { plan },
+        OpLowering::Create => {
+            create_execution(
+                db,
+                config,
+                domain,
+                entity_title,
+                op,
+                &params,
+                &facts.boundaries,
+            )
+            .await?
+        }
+        OpLowering::SqlRead(repo, repo_op) => {
+            super::sql_read::sql_read_execution(op, repo, repo_op, facts.design_surface.as_ref())?
+        }
+        OpLowering::Projection { collection } => {
+            super::projection::projection_read_execution(
+                op,
+                entity_title,
+                &facts.boundaries,
+                collection,
+                body.dto_casing,
+                &facts.surface_ops,
+            )
+            .await?
+        }
+        OpLowering::Ordinary => execution_for(op, model, config, &service.name, &shape)?,
+    };
+    let covered = covered_statuses(&execution);
+    let raise_responses =
+        throws_responses(&facts.raises, &op.name, &service.name, &throws, &covered)?;
+    // Issue #671: the op's `invokes`, resolved and checked.
+    let decision_calls = crate::ddd::decisions::route_decision_calls(
+        op,
+        model,
+        &service.name,
+        entity_title,
+        &facts.fields,
+        &facts.manual_fns,
+        body.dto_casing,
+        &execution,
+        record_load,
+    )?;
+    let mut route = ServiceOpRoute {
+        service: service.name.clone(),
+        op_name: op.name.clone(),
+        fn_name: format!("service_op_{snake}"),
+        snake,
+        capabilities: op.capabilities.clone(),
+        authorize_fn,
+        execution,
+        record_load,
+        record_unread: false,
+        authorize_async: !injected.is_empty(),
+        authorize_unit: injected.iter().any(|scope| scope.direct_load.is_some()),
+        self_guard_block: String::new(),
+        separation: None,
+        client_guard: None,
+        client_caller_guard: None,
+        api_key: super::policy::api_key_gate(facts.policy.as_ref(), &op.capabilities),
+        injected_guard,
+        invariant_block: None,
+        // The create arm's two post-pass blocks (the handler
+        // generator attaches them like `invariant_block`; the
+        // pre-wiring routes carry none).
+        create_guard_block: String::new(),
+        create_invariant_block: String::new(),
+        throws,
+        raise_responses,
+        render_facts: facts.render_facts.clone(),
+        execution_block: String::new(),
+        publish_arg: None,
+        gather: None,
+        composite_step: super::composite::is_composite_step(ctx.models, &service.name, &op.name),
+        exec_in_block: String::new(),
+        in_block: String::new(),
+        job_fns: String::new(),
+        decision_calls,
+    };
+    finish_route(
+        &mut route,
+        FinishRoute {
+            condition: op.condition.as_deref(),
+            client_guard_eligible: injected.is_empty() && record_load,
+            fields: &facts.fields,
+            machine_states: &facts.machine_states,
+            gather_tree: facts.gather_tree.as_ref(),
+            nested: facts.scoped.is_some(),
+            self_guard: super::self_guard::SelfGuardInput {
+                db,
+                config,
+                service: &service.name,
+                op: &op.name,
+                entity_title,
+                props: &facts.props,
+                record_load,
+                row_lock: body.row_lock,
+                key_bypass: facts.policy.as_ref().is_none_or(|policy| policy.key_bypass),
+                casing: body.dto_casing,
+            },
+        },
+    )
+    .await?;
+    Ok(route)
 }
 
 // ── Injected-scope `when` guards (issue #663) ──────────────────────────

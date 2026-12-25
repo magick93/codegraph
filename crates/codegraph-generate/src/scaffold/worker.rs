@@ -853,7 +853,6 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         GlobalGeneratorKind::WorkerScaffold
     }
 
-    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -895,33 +894,14 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         let deploy_models = db.get_deploy_models().await.unwrap_or_default();
         let deploy_shape = DeployShape::from_models(&deploy_models);
 
-        // Event placement (issue #505): with a non-empty `.evt`
-        // architecture every queue-owning worker gains the events module
-        // and the drain gains the typed-dispatch delete condition. The
-        // placement hard-errors on an unplaceable queue — a broken event
-        // model never half-scaffolds.
         let arch = crate::evt_events::architecture_for(db, project, config).await?;
-        let event_placement = if arch.is_empty() {
-            None
-        } else if project.is_cornucopia() {
-            let worker_names: HashSet<String> =
-                scaffold_domains.iter().map(|d| d.name.clone()).collect();
-            Some(
-                crate::events::placement::compute_placement(
-                    &arch,
-                    config,
-                    &worker_names,
-                    deploy_shape.as_ref(),
-                )
-                .map_err(|e| crate::error::Error::Config(format!("events under workers: {e}")))?,
-            )
-        } else {
-            crate::events::model::warn_once(
-                "events-workers-non-cornucopia",
-                "the events plane under the workers topology requires the cornucopia provider; no events modules emitted",
-            );
-            None
-        };
+        let event_placement = place_events(
+            &arch,
+            config,
+            project,
+            &scaffold_domains,
+            deploy_shape.as_ref(),
+        )?;
 
         // Shared codegraph crate paths. The workspace manifest lives in the
         // `workers/` directory, so dependency paths are re-based from there
@@ -963,16 +943,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             };
         }
         let gateway_observability = domains.iter().any(|d| d.observability);
-        let mut gateway_observability_destinations: Vec<String> = Vec::new();
-        for dest in domains
-            .iter()
-            .filter(|d| d.observability)
-            .flat_map(|d| &d.observability_destinations)
-        {
-            if !gateway_observability_destinations.contains(dest) {
-                gateway_observability_destinations.push(dest.clone());
-            }
-        }
+        let gateway_observability_destinations = observability_destinations(&domains);
 
         // Schemas the API-key migration grants app_user DML on: every
         // domain schema plus common (codelists) and the platform infra
@@ -998,17 +969,8 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             None
         };
 
-        // Background operations (issue #1115): their queue and, for the
-        // re-send sweep, the every-minute cron.
         let operation_jobs = crate::ddd::service_ops::job_targets(db, config).await;
-        for domain in &mut domains {
-            if operation_jobs.iter().any(|job| job.domain == domain.name) {
-                domain.operation_queue = Some(format!("{app_name}-{}-operations", domain.name));
-                if !domain.cron_triggers.iter().any(|c| c == "*/1 * * * *") {
-                    domain.cron_triggers.push("*/1 * * * *".to_string());
-                }
-            }
-        }
+        attach_operation_queues(&mut domains, &operation_jobs, &app_name);
 
         // Deploy environments (crewbase#111): refused before anything is
         // written when they could only render wrong.
@@ -1061,55 +1023,14 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             &self.output_dir,
         )?);
 
-        // ── Workspace manifest ───────────────────────────────────────────
-        let workspace_cargo = render_template_with_project(
+        files.push(rendered(
             tera,
+            project,
             "scaffold/workers_workspace_cargo_toml.tera",
             &ctx,
-            project,
-        )?;
-        files.push(GeneratedFile {
-            path: workers_dir.join("Cargo.toml"),
-            content: workspace_cargo,
-        });
-
-        // ── Gateway worker crate ─────────────────────────────────────────
-        let gateway_cargo =
-            render_template_with_project(tera, "scaffold/gateway_cargo_toml.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("Cargo.toml"),
-            content: gateway_cargo,
-        });
-        let gateway_main =
-            render_template_with_project(tera, "scaffold/gateway_main.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("src").join("main.rs"),
-            content: gateway_main,
-        });
-        let gateway_lib =
-            render_template_with_project(tera, "scaffold/gateway_lib.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("src").join("lib.rs"),
-            content: gateway_lib,
-        });
-        let gateway_cors =
-            render_template_with_project(tera, "scaffold/gateway_cors.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("src").join("cors.rs"),
-            content: gateway_cors,
-        });
-        let gateway_worker =
-            render_template_with_project(tera, "scaffold/gateway.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("src").join("worker.rs"),
-            content: gateway_worker,
-        });
-        let gateway_wrangler =
-            render_template_with_project(tera, "scaffold/gateway_wrangler.tera", &ctx, project)?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("wrangler.toml"),
-            content: gateway_wrangler,
-        });
+            workers_dir.join("Cargo.toml"),
+        )?);
+        files.extend(gateway_crate_files(tera, project, &ctx, &gateway_dir)?);
 
         // ── Gateway platform surface (issues #521, #1094) ─────────────────
         // The gateway hosts the integration catalog/installations API (with
@@ -1132,230 +1053,227 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             )?);
         }
 
-        // ── Per-domain worker crates ─────────────────────────────────────
         mark_decision_domains(db, config, generation_order, &mut ctx.domains).await;
         for domain in &ctx.domains {
             let base = workers_dir.join(&domain.name);
-
-            let cargo = render_template_with_project(
+            files.extend(worker_crate_files(
                 tera,
-                "scaffold/worker_cargo_toml.tera",
-                domain,
                 project,
-            )?;
-            files.push(GeneratedFile {
-                path: base.join("Cargo.toml"),
-                content: cargo,
-            });
-
-            let main =
-                render_template_with_project(tera, "scaffold/worker_main.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("main.rs"),
-                content: main,
-            });
-
-            let lib =
-                render_template_with_project(tera, "scaffold/worker_lib.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("lib.rs"),
-                content: lib,
-            });
-
-            let worker =
-                render_template_with_project(tera, "scaffold/worker.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("worker.rs"),
-                content: worker,
-            });
-
-            let app_state = render_template_with_project(
-                tera,
-                "scaffold/worker_app_state.tera",
                 domain,
-                project,
-            )?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("app_state.rs"),
-                content: app_state,
-            });
-
-            // Per-domain webhooks: when enabled, the worker compiles and serves
-            // the webhook endpoint/subscription API plus a Queue-backed
-            // dispatch/delivery module. These are provider-conditional
-            // templates (cornucopia `DbClient`), unlike the monolith's SeaORM
-            // `webhook/*.tera` generators which stay byte-identical.
-            // The dispatch module is also the drain home for the events
-            // plane (issue #505): a worker owning event queues without
-            // webhooks still emits it (the wrangler queue blocks stay
-            // has_webhooks-gated).
-            if (domain.has_webhooks || domain.has_events) && project.is_cornucopia() {
-                if domain.has_webhooks {
-                    let webhook_api = render_template_with_project(
-                        tera,
-                        "webhook/api_endpoints_cornucopia.tera",
-                        domain,
-                        project,
-                    )?;
-                    files.push(GeneratedFile {
-                        path: base.join("src").join("webhook_api.rs"),
-                        content: webhook_api,
-                    });
-
-                    let webhook_router = render_template_with_project(
-                        tera,
-                        "webhook/api_router_cornucopia.tera",
-                        domain,
-                        project,
-                    )?;
-                    files.push(GeneratedFile {
-                        path: base.join("src").join("webhook_router.rs"),
-                        content: webhook_router,
-                    });
-                }
-
-                let webhook_dispatch = render_template_with_project(
-                    tera,
-                    "webhook/dispatch_worker.tera",
-                    domain,
-                    project,
-                )?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("webhook_dispatch.rs"),
-                    content: webhook_dispatch,
-                });
-            }
-
-            // Cornucopia client plumbing: deadpool pool (native) / per-request
-            // Hyperdrive client (wasm32) behind a single ClientSource trait.
-            if project.is_cornucopia() {
-                let db_client =
-                    render_template_with_project(tera, "scaffold/db_client.tera", domain, project)?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("db_client.rs"),
-                    content: db_client,
-                });
-
-                // Request unit of work (issue #1086).
-                let uow = render_template_with_project(tera, "scaffold/uow.tera", domain, project)?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("uow.rs"),
-                    content: uow,
-                });
-
-                if domain.operation_queue.is_some() {
-                    let targets: Vec<_> = operation_jobs
-                        .iter()
-                        .filter(|job| job.domain == domain.name)
-                        .cloned()
-                        .collect();
-                    files.push(super::operation_jobs::module(
-                        tera,
-                        project,
-                        &targets,
-                        &base,
-                        Some(super::operation_jobs::QUEUE_BINDING),
-                    )?);
-                }
-
-                // Client-generic workflow engine adapter: bridges
-                // codegraph_workflow's WorkflowTx/WorkflowClient to the
-                // cornucopia client (per-request Hyperdrive client on wasm).
-                let workflow_client = render_template_with_project(
-                    tera,
-                    "scaffold/worker_workflow_client.tera",
-                    domain,
-                    project,
-                )?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("workflow_client.rs"),
-                    content: workflow_client,
-                });
-            }
-
-            let error = render_template_with_project(tera, "scaffold/error.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("error.rs"),
-                content: error,
-            });
-
-            // Query-string extractor used by generated list handlers
-            // (`crate::qs_query::QsQuery`) — reuses the monolith template.
-            let qs_query =
-                render_template_with_project(tera, "scaffold/qs_query.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("qs_query.rs"),
-                content: qs_query,
-            });
-
-            let middleware = render_template_with_project(
-                tera,
-                "scaffold/worker_middleware.tera",
-                domain,
-                project,
-            )?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("middleware.rs"),
-                content: middleware,
-            });
-
-            // API-key scope enforcement is DB-level (#169): RESTRICTIVE
-            // scope_enforced_* RLS policies + the error mapper replace the
-            // former per-worker scope guard module.
-
-            // Shared API metadata type — routed handlers reference
-            // `crate::api::meta::Meta`, so each worker crate needs its own
-            // copy (same template as the monolith scaffold).
-            let meta = render_template_with_project(tera, "scaffold/meta.tera", domain, project)?;
-            files.push(GeneratedFile {
-                path: base.join("src").join("api").join("meta.rs"),
-                content: meta,
-            });
-
-            // Hook registry re-export — worker_app_state.rs references
-            // `crate::hooks::HookRegistry`; the registry itself lives in the
-            // shared hooks-api crate (single source of truth for all domains'
-            // lifecycle traits), so each worker re-exports it from there.
-            // The handle adapters (issue #509) ride alongside: they adapt
-            // the worker's cornucopia DbTx/ClientSource to the hooks
-            // crate's persistence-agnostic SPI, so hooks fire in wasm32 too.
-            if !project.identity.hooks_api_crate.is_empty() {
-                let hooks_mod = render_template_with_project(
-                    tera,
-                    "scaffold/worker_hooks_mod.tera",
-                    domain,
-                    project,
-                )?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("hooks").join("mod.rs"),
-                    content: hooks_mod,
-                });
-                let hook_adapters = render_template_with_project(
-                    tera,
-                    "scaffold/hook_adapters.tera",
-                    domain,
-                    project,
-                )?;
-                files.push(GeneratedFile {
-                    path: base.join("src").join("hook_adapters.rs"),
-                    content: hook_adapters,
-                });
-            }
-
-            let wrangler = render_template_with_project(
-                tera,
-                "scaffold/worker_wrangler.tera",
-                domain,
-                project,
-            )?;
-            files.push(GeneratedFile {
-                path: base.join("wrangler.toml"),
-                content: wrangler,
-            });
+                &operation_jobs,
+                &base,
+            )?);
         }
 
         Ok(files)
     }
+}
+
+/// Event placement (issue #505): with a non-empty `.evt`
+/// architecture every queue-owning worker gains the events module
+/// and the drain gains the typed-dispatch delete condition. The
+/// placement hard-errors on an unplaceable queue — a broken event
+/// model never half-scaffolds.
+///
+/// `None` without events, or (with a warning) on a non-cornucopia provider.
+fn place_events(
+    arch: &crate::events::model::EventArchitecture,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    scaffold_domains: &[ScaffoldDomain],
+    deploy_shape: Option<&DeployShape>,
+) -> Result<Option<crate::events::placement::EventPlacement>> {
+    if arch.is_empty() {
+        return Ok(None);
+    }
+    if !project.is_cornucopia() {
+        crate::events::model::warn_once(
+            "events-workers-non-cornucopia",
+            "the events plane under the workers topology requires the cornucopia provider; no events modules emitted",
+        );
+        return Ok(None);
+    }
+    let worker_names: HashSet<String> = scaffold_domains.iter().map(|d| d.name.clone()).collect();
+    crate::events::placement::compute_placement(arch, config, &worker_names, deploy_shape)
+        .map(Some)
+        .map_err(|e| crate::error::Error::Config(format!("events under workers: {e}")))
+}
+
+/// The observability destinations of every observed domain, first seen first:
+/// the gateway exports to all of them.
+fn observability_destinations(domains: &[WorkerDomain]) -> Vec<String> {
+    let mut destinations: Vec<String> = Vec::new();
+    for dest in domains
+        .iter()
+        .filter(|d| d.observability)
+        .flat_map(|d| &d.observability_destinations)
+    {
+        if !destinations.contains(dest) {
+            destinations.push(dest.clone());
+        }
+    }
+    destinations
+}
+
+/// Background operations (issue #1115): their queue and, for the re-send
+/// sweep, the every-minute cron.
+fn attach_operation_queues(
+    domains: &mut [WorkerDomain],
+    operation_jobs: &[crate::ddd::service_ops::JobTarget],
+    app_name: &str,
+) {
+    for domain in domains {
+        if operation_jobs.iter().any(|job| job.domain == domain.name) {
+            domain.operation_queue = Some(format!("{app_name}-{}-operations", domain.name));
+            if !domain.cron_triggers.iter().any(|c| c == "*/1 * * * *") {
+                domain.cron_triggers.push("*/1 * * * *".to_string());
+            }
+        }
+    }
+}
+
+/// One template rendered with the project into a file.
+fn rendered<C: Serialize>(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    template: &str,
+    ctx: &C,
+    path: PathBuf,
+) -> Result<GeneratedFile> {
+    let content = render_template_with_project(tera, template, ctx, project)?;
+    Ok(GeneratedFile { path, content })
+}
+
+/// The gateway worker crate.
+fn gateway_crate_files(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    ctx: &WorkerScaffoldContext,
+    gateway_dir: &Path,
+) -> Result<Vec<GeneratedFile>> {
+    [
+        ("scaffold/gateway_cargo_toml.tera", "Cargo.toml"),
+        ("scaffold/gateway_main.tera", "src/main.rs"),
+        ("scaffold/gateway_lib.tera", "src/lib.rs"),
+        ("scaffold/gateway_cors.tera", "src/cors.rs"),
+        ("scaffold/gateway.tera", "src/worker.rs"),
+        ("scaffold/gateway_wrangler.tera", "wrangler.toml"),
+    ]
+    .into_iter()
+    .map(|(template, file)| rendered(tera, project, template, ctx, gateway_dir.join(file)))
+    .collect()
+}
+
+/// One domain's worker crate.
+fn worker_crate_files(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    domain: &WorkerDomain,
+    operation_jobs: &[crate::ddd::service_ops::JobTarget],
+    base: &Path,
+) -> Result<Vec<GeneratedFile>> {
+    let render =
+        |template: &str, file: &str| rendered(tera, project, template, domain, base.join(file));
+    let mut files = vec![
+        render("scaffold/worker_cargo_toml.tera", "Cargo.toml")?,
+        render("scaffold/worker_main.tera", "src/main.rs")?,
+        render("scaffold/worker_lib.tera", "src/lib.rs")?,
+        render("scaffold/worker.tera", "src/worker.rs")?,
+        render("scaffold/worker_app_state.tera", "src/app_state.rs")?,
+    ];
+
+    // Per-domain webhooks: when enabled, the worker compiles and serves
+    // the webhook endpoint/subscription API plus a Queue-backed
+    // dispatch/delivery module. These are provider-conditional
+    // templates (cornucopia `DbClient`), unlike the monolith's SeaORM
+    // `webhook/*.tera` generators which stay byte-identical.
+    // The dispatch module is also the drain home for the events
+    // plane (issue #505): a worker owning event queues without
+    // webhooks still emits it (the wrangler queue blocks stay
+    // has_webhooks-gated).
+    if (domain.has_webhooks || domain.has_events) && project.is_cornucopia() {
+        if domain.has_webhooks {
+            files.push(render(
+                "webhook/api_endpoints_cornucopia.tera",
+                "src/webhook_api.rs",
+            )?);
+            files.push(render(
+                "webhook/api_router_cornucopia.tera",
+                "src/webhook_router.rs",
+            )?);
+        }
+        files.push(render(
+            "webhook/dispatch_worker.tera",
+            "src/webhook_dispatch.rs",
+        )?);
+    }
+
+    if project.is_cornucopia() {
+        // Cornucopia client plumbing: deadpool pool (native) / per-request
+        // Hyperdrive client (wasm32) behind a single ClientSource trait.
+        files.push(render("scaffold/db_client.tera", "src/db_client.rs")?);
+        // Request unit of work (issue #1086).
+        files.push(render("scaffold/uow.tera", "src/uow.rs")?);
+        if domain.operation_queue.is_some() {
+            let targets: Vec<_> = operation_jobs
+                .iter()
+                .filter(|job| job.domain == domain.name)
+                .cloned()
+                .collect();
+            files.push(super::operation_jobs::module(
+                tera,
+                project,
+                &targets,
+                base,
+                Some(super::operation_jobs::QUEUE_BINDING),
+            )?);
+        }
+
+        // Client-generic workflow engine adapter: bridges
+        // codegraph_workflow's WorkflowTx/WorkflowClient to the
+        // cornucopia client (per-request Hyperdrive client on wasm).
+        files.push(render(
+            "scaffold/worker_workflow_client.tera",
+            "src/workflow_client.rs",
+        )?);
+    }
+
+    files.push(render("scaffold/error.tera", "src/error.rs")?);
+    // Query-string extractor used by generated list handlers
+    // (`crate::qs_query::QsQuery`) — reuses the monolith template.
+    files.push(render("scaffold/qs_query.tera", "src/qs_query.rs")?);
+    // API-key scope enforcement is DB-level (#169): RESTRICTIVE
+    // scope_enforced_* RLS policies + the error mapper replace the
+    // former per-worker scope guard module.
+    files.push(render(
+        "scaffold/worker_middleware.tera",
+        "src/middleware.rs",
+    )?);
+    // Shared API metadata type — routed handlers reference
+    // `crate::api::meta::Meta`, so each worker crate needs its own
+    // copy (same template as the monolith scaffold).
+    files.push(render("scaffold/meta.tera", "src/api/meta.rs")?);
+
+    // Hook registry re-export — worker_app_state.rs references
+    // `crate::hooks::HookRegistry`; the registry itself lives in the
+    // shared hooks-api crate (single source of truth for all domains'
+    // lifecycle traits), so each worker re-exports it from there.
+    // The handle adapters (issue #509) ride alongside: they adapt
+    // the worker's cornucopia DbTx/ClientSource to the hooks
+    // crate's persistence-agnostic SPI, so hooks fire in wasm32 too.
+    if !project.identity.hooks_api_crate.is_empty() {
+        files.push(render(
+            "scaffold/worker_hooks_mod.tera",
+            "src/hooks/mod.rs",
+        )?);
+        files.push(render(
+            "scaffold/hook_adapters.tera",
+            "src/hook_adapters.rs",
+        )?);
+    }
+
+    files.push(render("scaffold/worker_wrangler.tera", "wrangler.toml")?);
+    Ok(files)
 }
 
 #[cfg(test)]

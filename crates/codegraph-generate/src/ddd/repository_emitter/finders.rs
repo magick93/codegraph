@@ -489,7 +489,6 @@ impl super::RepositoryImplEmitter {
         );
     }
 
-    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     fn emit_design_finder_fn(
         &self,
         tree: &EntityTree,
@@ -546,263 +545,185 @@ impl super::RepositoryImplEmitter {
             );
         }
 
-        // Build the query: equality predicates AND-combined, plus the
-        // soft-delete filter when the entity is auditable. `findByExample`'s
-        // Option fields use the Condition builder — each `None` filters its
-        // column out of the predicate entirely.
+        // Equality predicates AND-combined, plus the soft-delete filter when
+        // the entity is auditable: the declared signature carries no
+        // include_deleted parameter, so soft-deleted rows always stay
+        // invisible.
         if finder.kind == FinderKind::FindByExample {
-            wln!(
-                code,
-                "        let mut conditions = sea_orm::Condition::all();"
-            );
-            for (param, binding) in finder.params.iter().zip(bindings.iter()) {
-                let Some(col) = binding.direct() else {
-                    continue;
-                };
-                let eq = eq_arg(&param.name, &param.rust_type);
-                wln!(
-                    code,
-                    "        if let Some({name}) = &{name} {{",
-                    name = param.name
-                );
-                wln!(
-                    code,
-                    "            conditions = conditions.add(crate::entity::{}::Column::{}.eq({eq}));",
-                    tree.entity_module,
-                    col.variant()
-                );
-                wln!(code, "        }}");
-            }
-            if tree.is_auditable {
-                // Soft-deleted rows always stay invisible to design finders.
-                wln!(
-                    code,
-                    "        conditions = \
-                     conditions.add({});",
-                    tree.seaorm_live_filter()
-                );
-            }
-            wln!(
-                code,
-                "        let query = crate::entity::{}::Entity::find().filter(conditions);",
-                tree.entity_module
-            );
+            emit_example_query(tree, finder, bindings, code);
         } else {
-            wln!(
-                code,
-                "        let query = crate::entity::{}::Entity::find()",
-                tree.entity_module
-            );
-            // Filter chain: direct equality predicates in param order,
-            // then one EXISTS per child group (issue #523 — same-child
-            // params AND inside ONE EXISTS, same-row semantics).
-            let mut exists_groups: Vec<(String, Vec<usize>)> = Vec::new();
-            for (i, binding) in bindings.iter().enumerate() {
-                if let Some(child) = binding.child() {
-                    match exists_groups
-                        .iter_mut()
-                        .find(|(group, _)| group == &child.group)
-                    {
-                        Some((_, idxs)) => idxs.push(i),
-                        None => exists_groups.push((child.group.clone(), vec![i])),
-                    }
-                }
-            }
-            let exists_filter_count = exists_groups.len();
-            let direct_count = bindings.iter().filter(|b| b.direct().is_some()).count();
-            let total_filters = direct_count + exists_filter_count;
-            let mut emitted = 0usize;
-            for (i, binding) in bindings.iter().enumerate() {
-                let Some(col) = binding.direct() else {
-                    continue;
-                };
-                let param = &finder.params[i];
-                let eq = eq_arg(&param.name, &param.rust_type);
-                emitted += 1;
-                let terminator = if emitted == total_filters && !tree.is_auditable {
-                    ";"
-                } else {
-                    ""
-                };
-                wln!(
-                    code,
-                    "            .filter(crate::entity::{}::Column::{}.eq({eq})){terminator}",
-                    tree.entity_module,
-                    col.variant()
-                );
-            }
-            for (_, idxs) in &exists_groups {
-                let first = &bindings[idxs[0]];
-                let child = first.child().expect("exists group holds child bindings");
-                let (alias, preds) = match &child.intermediate {
-                    None => (
-                        "_child".to_string(),
-                        idxs.iter()
-                            .enumerate()
-                            .map(|(n, i)| {
-                                format!(
-                                    "_child.\"{}\" = ${}",
-                                    bindings[*i].child().expect("child binding").pg_column_name,
-                                    n + 1
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" AND "),
-                    ),
-                    Some(_) => (
-                        "_gc".to_string(),
-                        idxs.iter()
-                            .enumerate()
-                            .map(|(n, i)| {
-                                format!(
-                                    "_gc.\"{}\" = ${}",
-                                    bindings[*i].child().expect("child binding").pg_column_name,
-                                    n + 1
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" AND "),
-                    ),
-                };
-                let sql = match &child.intermediate {
-                    None => format!(
-                        "EXISTS (SELECT 1 FROM \"{}\".\"{}\" {alias} WHERE {alias}.\"{}\" = \
-                         \"{}\".\"{}\".\"id\" AND {preds})",
-                        child.sql_schema,
-                        child.sql_table_name,
-                        child.parent_fk_column,
-                        tree.schema_name,
-                        tree.table_name,
-                        alias = alias,
-                        preds = preds
-                    ),
-                    Some(ij) => format!(
-                        "EXISTS (SELECT 1 FROM \"{}\".\"{}\" _intermediate WHERE \
-                         _intermediate.\"{}\" = \"{}\".\"{}\".\"id\" AND EXISTS (SELECT 1 FROM \
-                         \"{}\".\"{}\" {alias} WHERE {alias}.\"{}\" = _intermediate.\"id\" AND \
-                         {preds}))",
-                        ij.sql_schema,
-                        ij.sql_table_name,
-                        ij.parent_fk_column,
-                        tree.schema_name,
-                        tree.table_name,
-                        child.sql_schema,
-                        child.sql_table_name,
-                        child.parent_fk_column,
-                        alias = alias,
-                        preds = preds
-                    ),
-                };
-                let values = idxs
-                    .iter()
-                    .map(|i| {
-                        let param = &finder.params[*i];
-                        format!(
-                            "sea_orm::Value::from({})",
-                            eq_arg(&param.name, &param.rust_type)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                emitted += 1;
-                let terminator = if emitted == total_filters && !tree.is_auditable {
-                    ";"
-                } else {
-                    ""
-                };
-                wln!(
-                    code,
-                    "            .filter(sea_orm::sea_query::Expr::cust_with_values("
-                );
-                wln!(code, "                {sql:?},");
-                wln!(code, "                vec![{values}],");
-                wln!(code, "            )){terminator}");
-            }
-            if tree.is_auditable {
-                // The declared signature carries no include_deleted
-                // parameter — soft-deleted rows always stay invisible.
-                wln!(code, "            .filter({});", tree.seaorm_live_filter());
-            }
+            emit_equality_query(tree, finder, bindings, code);
         }
+        self.emit_finder_result(tree, finder, code);
+    }
+}
 
-        if finder.returns_many {
-            wln!(code, "        let rows = query.all(db)");
-            wln!(code, "            .await?;");
-            wln!(code);
-            wln!(
-                code,
-                "        let mut results = Vec::with_capacity(rows.len());"
-            );
-            wln!(code, "        for row in rows {{");
-            emit_child_reads(code, &tree.child_tables, "row.id", 3);
-            emit_junction_reads(code, &tree.junction_tables, "row.id", 3);
-            wln!(
-                code,
-                "            results.push({}Response {{",
-                tree.entity_name
-            );
-            wln!(code, "                id: row.id,");
-            for col in &tree.direct_columns {
-                if (col.is_composite_range && col.range_bounds.is_none())
-                    || col.field_name == "created_at"
-                    || col.field_name == "updated_at"
-                {
-                    continue;
-                }
-                emit_entity_to_dto_field(code, col, "row", "                ");
+/// The `findByExample` query: a Condition builder, so each `None` field
+/// filters its column out of the predicate entirely.
+fn emit_example_query(
+    tree: &EntityTree,
+    finder: &DesignFinder,
+    bindings: &[FinderBinding],
+    code: &mut CodeWriter,
+) {
+    wln!(
+        code,
+        "        let mut conditions = sea_orm::Condition::all();"
+    );
+    for (param, binding) in finder.params.iter().zip(bindings.iter()) {
+        let Some(col) = binding.direct() else {
+            continue;
+        };
+        let eq = eq_arg(&param.name, &param.rust_type);
+        wln!(
+            code,
+            "        if let Some({name}) = &{name} {{",
+            name = param.name
+        );
+        wln!(
+            code,
+            "            conditions = conditions.add(crate::entity::{}::Column::{}.eq({eq}));",
+            tree.entity_module,
+            col.variant()
+        );
+        wln!(code, "        }}");
+    }
+    if tree.is_auditable {
+        wln!(
+            code,
+            "        conditions = \
+                 conditions.add({});",
+            tree.seaorm_live_filter()
+        );
+    }
+    wln!(
+        code,
+        "        let query = crate::entity::{}::Entity::find().filter(conditions);",
+        tree.entity_module
+    );
+}
+
+/// The equality query: a filter chain of the direct predicates in parameter
+/// order, then one EXISTS per child group (issue #523 — same-child params AND
+/// inside ONE EXISTS, same-row semantics).
+fn emit_equality_query(
+    tree: &EntityTree,
+    finder: &DesignFinder,
+    bindings: &[FinderBinding],
+    code: &mut CodeWriter,
+) {
+    let mut exists_groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut filters: Vec<String> = Vec::new();
+    for (i, binding) in bindings.iter().enumerate() {
+        if let Some(col) = binding.direct() {
+            let param = &finder.params[i];
+            filters.push(format!(
+                "            .filter(crate::entity::{}::Column::{}.eq({}))",
+                tree.entity_module,
+                col.variant(),
+                eq_arg(&param.name, &param.rust_type)
+            ));
+        } else if let Some(child) = binding.child() {
+            match exists_groups
+                .iter_mut()
+                .find(|(group, _)| *group == child.group)
+            {
+                Some((_, idxs)) => idxs.push(i),
+                None => exists_groups.push((&child.group, vec![i])),
             }
-            emit_child_field_population(code, &tree.child_tables, "                ");
-            emit_junction_field_population(code, &tree.junction_tables, "                ");
-            if tree.has_workflow {
-                wln!(code, "                workflow_state: None,");
-            }
-            wln!(code, "                created_at: row.created_at,");
-            if !tree.append_only {
-                wln!(code, "                updated_at: row.updated_at,");
-            }
-            super::dto::emit_lock_version_field(
-                code,
-                tree.optimistic_lock,
-                "row",
-                "                ",
-            );
-            wln!(code, "                ..Default::default()");
-            wln!(code, "            }});");
-            wln!(code, "        }}");
-            wln!(code);
-            match &finder.projection {
-                Some(projection) => {
-                    wln!(
-                        code,
-                        "        Ok(results.iter().map({}::from_row).collect())",
-                        projection.name
-                    );
-                }
-                None => {
-                    wln!(code, "        Ok(results)");
-                }
-            }
-            wln!(code, "    }}");
-        } else {
-            wln!(code, "        let row = query.one(db)");
-            wln!(code, "            .await?;");
-            wln!(code);
-            wln!(code, "        let row = match row {{");
-            wln!(code, "            Some(r) => r,");
-            wln!(code, "            None => return Ok(None),");
-            wln!(code, "        }};");
-            // Child reads key on row.id — the `id` variable is not in a
-            // finder's scope (its parameters are the declared ones). The
-            // shared construction helper closes the fn itself (the
-            // `find_by_id` contract) — do not close again.
-            emit_response_construction_for(
-                code,
-                tree,
-                "row.id",
-                finder.projection.as_ref().map(|p| p.name.as_str()),
-            );
         }
     }
+    filters.extend(
+        exists_groups
+            .iter()
+            .map(|(_, idxs)| child_exists_filter(tree, finder, bindings, idxs)),
+    );
+    if tree.is_auditable {
+        filters.push(format!(
+            "            .filter({})",
+            tree.seaorm_live_filter()
+        ));
+    }
+
+    wln!(
+        code,
+        "        let query = crate::entity::{}::Entity::find()",
+        tree.entity_module
+    );
+    if let Some(last) = filters.last_mut() {
+        last.push(';');
+    }
+    for filter in &filters {
+        wln!(code, "{filter}");
+    }
+}
+
+/// The EXISTS filter of one child group: the rows of the child (or, through
+/// an intermediate table, grandchild) table matching every parameter `idxs`
+/// binds.
+fn child_exists_filter(
+    tree: &EntityTree,
+    finder: &DesignFinder,
+    bindings: &[FinderBinding],
+    idxs: &[usize],
+) -> String {
+    let child_of = |i: usize| {
+        bindings[i]
+            .child()
+            .expect("exists group holds child bindings")
+    };
+    let child = child_of(idxs[0]);
+    let alias = if child.intermediate.is_some() {
+        "_gc"
+    } else {
+        "_child"
+    };
+    let preds = idxs
+        .iter()
+        .enumerate()
+        .map(|(n, i)| format!("{alias}.\"{}\" = ${}", child_of(*i).pg_column_name, n + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = match &child.intermediate {
+        None => format!(
+            "EXISTS (SELECT 1 FROM \"{}\".\"{}\" {alias} WHERE {alias}.\"{}\" = \
+             \"{}\".\"{}\".\"id\" AND {preds})",
+            child.sql_schema,
+            child.sql_table_name,
+            child.parent_fk_column,
+            tree.schema_name,
+            tree.table_name,
+        ),
+        Some(ij) => format!(
+            "EXISTS (SELECT 1 FROM \"{}\".\"{}\" _intermediate WHERE \
+             _intermediate.\"{}\" = \"{}\".\"{}\".\"id\" AND EXISTS (SELECT 1 FROM \
+             \"{}\".\"{}\" {alias} WHERE {alias}.\"{}\" = _intermediate.\"id\" AND \
+             {preds}))",
+            ij.sql_schema,
+            ij.sql_table_name,
+            ij.parent_fk_column,
+            tree.schema_name,
+            tree.table_name,
+            child.sql_schema,
+            child.sql_table_name,
+            child.parent_fk_column,
+        ),
+    };
+    let values = idxs
+        .iter()
+        .map(|i| {
+            let param = &finder.params[*i];
+            format!(
+                "sea_orm::Value::from({})",
+                eq_arg(&param.name, &param.rust_type)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "            .filter(sea_orm::sea_query::Expr::cust_with_values(\n                \
+         {sql:?},\n                vec![{values}],\n            ))"
+    )
 }
 
 /// The shared result tail of a row query (`query` in scope): rows →

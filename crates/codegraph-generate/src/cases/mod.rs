@@ -67,6 +67,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
+use codegraph_core::types::CaseModelGraph;
 
 use crate::error::Error;
 use crate::project_config::ProjectConfig;
@@ -308,7 +309,6 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         GlobalGeneratorKind::CaseRuntime
     }
 
-    #[expect(clippy::too_many_lines, reason = "split pending: #1121")]
     async fn generate(
         &self,
         db: &dyn GraphQuerier,
@@ -348,6 +348,134 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         for warning in &versions.warnings {
             eprintln!("warning: case versioning: {warning}");
         }
+        self.warn_missing_lock(lock_dir);
+        // Cloudflare Workflows (issue #917): the cases are hosted at the edge,
+        // so the case plane is the TypeScript cases worker plus the shared
+        // projection band — none of the in-host Rust runtime.
+        let case_plane = CasePlane {
+            tera,
+            db,
+            config,
+            project,
+            versions: &versions,
+            entries: &entries,
+            lock_dir,
+        };
+        match projection.workflows.first() {
+            Some(hosting) => self.edge_files(&case_plane, hosting).await,
+            None => self.in_host_files(&case_plane, projection.compose()).await,
+        }
+    }
+}
+
+/// The inputs both hostings of the case plane render from.
+struct CasePlane<'a> {
+    tera: &'a tera::Tera,
+    db: &'a dyn GraphQuerier,
+    config: &'a codegraph_config::DomainConfig,
+    project: &'a ProjectConfig,
+    versions: &'a versions::VersionPlan,
+    entries: &'a [CaseEntry],
+    lock_dir: &'a std::path::Path,
+}
+
+impl CasePlane<'_> {
+    /// The executor wiring (issue #875): every service/decision task bound to
+    /// generated code — per deployed version (`{case}:{hash}` keys). A
+    /// refusal is surfaced pre-generation by
+    /// `ValidationPass::check_case_executors` / the driver's versioned
+    /// check; reaching it here means a plan-less caller skipped them.
+    async fn executors(
+        &self,
+        keyed: &[CaseModelGraph],
+    ) -> Result<executor::CaseExecutorPlan, Error> {
+        let plan = executor::plan_case_executors_for(
+            self.db,
+            self.config,
+            &crate::ddd::service_ops::BodyRenderContext::from_project(self.project),
+            keyed,
+        )
+        .await?;
+        match plan.refusals.first() {
+            Some(refusal) => Err(Error::Config(format!("case executor: {refusal}"))),
+            None => Ok(plan),
+        }
+    }
+
+    /// The lifecycle + events plan (issue #876): aggregate triggers and the
+    /// case/milestone emissions — the union over the deployed versions.
+    async fn events(&self, models: &[CaseModelGraph]) -> Result<events::CaseEventPlan, Error> {
+        let union = versions::versioned_models(models, self.versions, false);
+        let plan = events::plan_case_events_for(
+            self.db,
+            self.config,
+            &crate::ddd::service_ops::BodyRenderContext::from_project(self.project),
+            &union,
+        )
+        .await?;
+        if let Some(refusal) = plan.refusals.first() {
+            return Err(Error::Config(format!("case events: {refusal}")));
+        }
+        for warning in &plan.warnings {
+            eprintln!("warning: case events: {warning}");
+        }
+        Ok(plan)
+    }
+
+    /// The Cedar case authorization (issue #877): the upstream actor-policy
+    /// sets + the case-action policies, evaluated by the generated gate.
+    async fn cedar(
+        &self,
+        specs: &[CaseSpec],
+        executors: &executor::CaseExecutorPlan,
+        keyed: &[CaseModelGraph],
+        case_timers: &[timers::CaseTimer],
+    ) -> Result<cedar::CaseCedarPlan, Error> {
+        let mut plan = cedar::case_cedar_plan_for(
+            self.db,
+            self.project.api_key_authz(),
+            self.config.rbac.as_ref(),
+            specs,
+            executors,
+            keyed,
+        )
+        .await?;
+        // The timer worker (issue #878): the System principal fires exactly
+        // the embedded timer listeners — of EVERY deployed version, under its
+        // surface key (issue #881: a pinned instance's timers stay firable).
+        plan.system_timers = case_timers
+            .iter()
+            .map(|timer| (timer.case.clone(), timer.item.clone()))
+            .collect();
+        // The host-raised domain-event and transition listeners
+        // (pherolang#452): every deployed version's, under its surface key —
+        // the events plan refused every listener the runtime cannot raise.
+        plan.system_listeners = keyed
+            .iter()
+            .flat_map(|model| &model.cases)
+            .flat_map(|case| {
+                case.listeners
+                    .iter()
+                    .filter(|listener| {
+                        !matches!(
+                            listener.trigger,
+                            codegraph_core::types::CaseListenerTriggerNode::Event { .. }
+                        )
+                    })
+                    .map(|listener| (case.name.clone(), listener.listener.clone()))
+            })
+            .collect();
+        match &plan.refusal {
+            Some(refusal) => Err(Error::Config(format!("case authorization: {refusal}"))),
+            None => Ok(plan),
+        }
+    }
+}
+
+impl CaseRuntimeGenerator {
+    /// Warns when the output already carries a case plane but no lock names
+    /// the definitions earlier generations deployed.
+    fn warn_missing_lock(&self, lock_dir: &std::path::Path) {
         if versions::read_lock(lock_dir).ok().flatten().is_none()
             && self.src_dir.join("cases/mod.rs").exists()
         {
@@ -360,93 +488,80 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 lock_dir.display()
             );
         }
-        // Cloudflare Workflows (issue #917): the cases are hosted at the edge,
-        // so the case plane is the TypeScript cases worker plus the shared
-        // projection band — none of the in-host Rust runtime below.
-        if let Some(hosting) = projection.workflows.first() {
-            // Every deployed version stays a Workflow class of its own
-            // (issue #934): an instance runs on the version it started on,
-            // and the lock beside the config keeps retired versions embedded
-            // while their instances run.
-            let edge_entries = versions::deployed_entries(&versions, &entries);
-            let gate = self
-                .edge_gate(tera, db, config, project, &versions, &edge_entries)
-                .await?;
-            // Lifecycle + events (issue #934, the edge leg of #876): the
-            // union over the deployed versions, the in-host rule.
-            let union = versions::versioned_models(&db.get_case_models().await?, &versions, false);
-            let events = events::plan_case_events_for(
-                db,
-                config,
-                &crate::ddd::service_ops::BodyRenderContext::from_project(project),
-                &union,
-            )
+    }
+
+    /// The Cloudflare Workflows hosting (issue #917): the cases worker, its
+    /// `cases-core` engine crate, and the lock.
+    async fn edge_files(
+        &self,
+        plane: &CasePlane<'_>,
+        hosting: &deploy::CaseWorkflowHosting,
+    ) -> Result<Vec<GeneratedFile>, Error> {
+        let CasePlane {
+            tera,
+            db,
+            config,
+            project,
+            versions,
+            entries,
+            lock_dir,
+        } = *plane;
+        // Every deployed version stays a Workflow class of its own
+        // (issue #934): an instance runs on the version it started on,
+        // and the lock beside the config keeps retired versions embedded
+        // while their instances run.
+        let edge_entries = versions::deployed_entries(versions, entries);
+        let gate = self
+            .edge_gate(tera, db, config, project, versions, &edge_entries)
             .await?;
-            if let Some(refusal) = events.refusals.first() {
-                return Err(Error::Config(format!("case events: {refusal}")));
-            }
-            for warning in &events.warnings {
-                eprintln!("warning: case events: {warning}");
-            }
-            let mut files = workflows::render_workflows_plane(
-                tera,
-                project,
-                &hosting.component,
-                &edge_entries,
-                &hosting.case_store,
-                &workflows::operation_workers(project, config, &gate.executors),
-                &events,
-                &self.root_dir,
-                &self.migrations_dir,
-            )?;
-            files.extend(workflows_core::render_cases_core(
-                tera,
-                project,
-                &edge_entries,
-                &gate,
-                &self.root_dir,
-            )?);
-            if let Some(lock) = &versions.lock {
-                files.push(GeneratedFile {
-                    path: lock_dir.join(versions::CASES_LOCK_FILE),
-                    content: versions::render_lock(lock).map_err(Error::Config)?,
-                });
-            }
-            return Ok(files);
+        // The edge leg of #876 (issue #934).
+        let events = plane.events(&db.get_case_models().await?).await?;
+        let mut files = workflows::render_workflows_plane(
+            tera,
+            project,
+            &hosting.component,
+            &edge_entries,
+            &hosting.case_store,
+            &workflows::operation_workers(project, config, &gate.executors),
+            &events,
+            &self.root_dir,
+            &self.migrations_dir,
+        )?;
+        files.extend(workflows_core::render_cases_core(
+            tera,
+            project,
+            &edge_entries,
+            &gate,
+            &self.root_dir,
+        )?);
+        if let Some(lock) = &versions.lock {
+            files.push(GeneratedFile {
+                path: lock_dir.join(versions::CASES_LOCK_FILE),
+                content: versions::render_lock(lock).map_err(Error::Config)?,
+            });
         }
+        Ok(files)
+    }
+
+    /// The in-host hosting: the engine runs in the app process.
+    async fn in_host_files(
+        &self,
+        plane: &CasePlane<'_>,
+        compose: Option<&deploy::CaseDeployment>,
+    ) -> Result<Vec<GeneratedFile>, Error> {
+        let CasePlane {
+            tera,
+            db,
+            config,
+            project,
+            versions,
+            entries,
+            lock_dir,
+        } = *plane;
         let models = db.get_case_models().await?;
-        let keyed = versions::versioned_models(&models, &versions, true);
-        let union = versions::versioned_models(&models, &versions, false);
-        // Executor wiring (issue #875): every service/decision task bound to
-        // generated code — per deployed version (`{case}:{hash}` keys). A
-        // refusal is surfaced pre-generation by
-        // `ValidationPass::check_case_executors` / the driver's versioned
-        // check; reaching it here means a plan-less caller skipped them.
-        let plan = executor::plan_case_executors_for(
-            db,
-            config,
-            &crate::ddd::service_ops::BodyRenderContext::from_project(project),
-            &keyed,
-        )
-        .await?;
-        if let Some(refusal) = plan.refusals.first() {
-            return Err(Error::Config(format!("case executor: {refusal}")));
-        }
-        // Lifecycle + events (issue #876): aggregate triggers and the
-        // case/milestone emissions — the union over the deployed versions.
-        let events = events::plan_case_events_for(
-            db,
-            config,
-            &crate::ddd::service_ops::BodyRenderContext::from_project(project),
-            &union,
-        )
-        .await?;
-        if let Some(refusal) = events.refusals.first() {
-            return Err(Error::Config(format!("case events: {refusal}")));
-        }
-        for warning in &events.warnings {
-            eprintln!("warning: case events: {warning}");
-        }
+        let keyed = versions::versioned_models(&models, versions, true);
+        let plan = plane.executors(&keyed).await?;
+        let events = plane.events(&models).await?;
         if (!events.triggers.is_empty() || !events.emissions.is_empty())
             && project.database.database_target == crate::db::dialect::DatabaseTarget::Sqlite
         {
@@ -470,7 +585,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: file.content,
             });
         }
-        self.versioned_files(tera, lock_dir, &versions, plan.has_decisions(), &mut files)?;
+        self.versioned_files(tera, lock_dir, versions, plan.has_decisions(), &mut files)?;
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/repository.rs"),
             content: case_repository_module(tera)?,
@@ -485,46 +600,10 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         let authz_plan =
             authz::case_authz_plan(db, project.api_key_authz(), config.rbac.as_ref(), &specs)
                 .await?;
-        // Cedar case authorization (issue #877): the upstream actor-policy
-        // sets + the case-action policies, evaluated by the generated gate.
-        let mut cedar_plan = cedar::case_cedar_plan_for(
-            db,
-            project.api_key_authz(),
-            config.rbac.as_ref(),
-            &specs,
-            &plan,
-            &keyed,
-        )
-        .await?;
-        // The timer worker (issue #878): the System principal fires exactly
-        // the embedded timer listeners — of EVERY deployed version, under its
-        // surface key (issue #881: a pinned instance's timers stay firable).
-        let case_timers = timers::collect_versioned_timers(&versions)?;
-        cedar_plan.system_timers = case_timers
-            .iter()
-            .map(|timer| (timer.case.clone(), timer.item.clone()))
-            .collect();
-        // The host-raised domain-event and transition listeners
-        // (pherolang#452): every
-        // deployed version's, under its surface key — the events plan
-        // refused every listener the runtime cannot raise.
-        cedar_plan.system_listeners = keyed
-            .iter()
-            .flat_map(|model| &model.cases)
-            .flat_map(|case| {
-                case.listeners
-                    .iter()
-                    .filter(|listener| {
-                        !matches!(
-                            listener.trigger,
-                            codegraph_core::types::CaseListenerTriggerNode::Event { .. }
-                        )
-                    })
-                    .map(|listener| (case.name.clone(), listener.listener.clone()))
-            })
-            .collect();
-        if let Some(refusal) = &cedar_plan.refusal {
-            return Err(Error::Config(format!("case authorization: {refusal}")));
+        let case_timers = timers::collect_versioned_timers(versions)?;
+        let cedar_plan = plane.cedar(&specs, &plan, &keyed, &case_timers).await?;
+        for warning in cedar_plan.self_service_warnings(&specs) {
+            eprintln!("warning: case authz: {warning}");
         }
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/authz.rs"),
@@ -539,12 +618,7 @@ impl GlobalGenerator for CaseRuntimeGenerator {
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/case_policies.cedar"),
-            content: {
-                for warning in cedar_plan.self_service_warnings(&specs) {
-                    eprintln!("warning: case authz: {warning}");
-                }
-                cedar::case_policy_file(&cedar_plan, &specs)
-            },
+            content: cedar::case_policy_file(&cedar_plan, &specs),
         });
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/pool.rs"),
@@ -581,10 +655,25 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 )?,
             });
         }
-        // The derived scenario tests (issue #880): one integration test file
-        // the app's own `cargo test` runs over an in-memory repository.
+        files.push(self.scenario_tests(tera, project, entries)?);
+        self.timer_files(tera, &case_timers, &mut files)?;
+        if let Some(deployment) = compose {
+            files.extend(self.compose_files(tera, project, deployment)?);
+        }
+        self.migration_files(tera, &events, &mut files)?;
+        Ok(files)
+    }
+
+    /// The derived scenario tests (issue #880): one integration test file
+    /// the app's own `cargo test` runs over an in-memory repository.
+    fn scenario_tests(
+        &self,
+        tera: &tera::Tera,
+        project: &ProjectConfig,
+        entries: &[CaseEntry],
+    ) -> Result<GeneratedFile, Error> {
         let mut scenarios = Vec::new();
-        for entry in &entries {
+        for entry in entries {
             let derived = case_scenarios(&entry.name, &entry.definition_json)?;
             for reason in &derived.skipped {
                 eprintln!(
@@ -594,21 +683,31 @@ impl GlobalGenerator for CaseRuntimeGenerator {
             }
             scenarios.push(derived);
         }
-        files.push(GeneratedFile {
+        Ok(GeneratedFile {
             path: self.app_dir.join(SCENARIOS_FILE),
             content: case_scenarios_module(tera, &project.identity.lib_name, &scenarios)?,
-        });
+        })
+    }
+
+    /// The timer worker and, when some deployed version arms a timer, its
+    /// migrations.
+    fn timer_files(
+        &self,
+        tera: &tera::Tera,
+        case_timers: &[timers::CaseTimer],
+        files: &mut Vec<GeneratedFile>,
+    ) -> Result<(), Error> {
         files.push(GeneratedFile {
             path: self.src_dir.join("cases/timers.rs"),
-            content: timers::case_timers_module(tera, &case_timers)?,
+            content: timers::case_timers_module(tera, case_timers)?,
         });
-        if let Some(sql) = timers::case_timers_migration(tera, &case_timers)? {
+        if let Some(sql) = timers::case_timers_migration(tera, case_timers)? {
             files.push(GeneratedFile {
                 path: self.migrations_dir.join(timers::CASE_TIMERS_MIGRATION_FILE),
                 content: sql,
             });
         }
-        if let Some(sql) = timers::case_timer_backfill_migration(tera, &case_timers)? {
+        if let Some(sql) = timers::case_timer_backfill_migration(tera, case_timers)? {
             files.push(GeneratedFile {
                 path: self
                     .migrations_dir
@@ -616,28 +715,34 @@ impl GlobalGenerator for CaseRuntimeGenerator {
                 content: sql,
             });
         }
-        // The dockerCompose projection: emitted only for a `dockerCompose`
-        // deployment of the hosting component.
-        if let Some(deployment) = projection.compose() {
-            files.push(GeneratedFile {
+        Ok(())
+    }
+
+    /// The dockerCompose projection: emitted only for a `dockerCompose`
+    /// deployment of the hosting component.
+    fn compose_files(
+        &self,
+        tera: &tera::Tera,
+        project: &ProjectConfig,
+        deployment: &deploy::CaseDeployment,
+    ) -> Result<[GeneratedFile; 3], Error> {
+        let app_name = &project.identity.app_name;
+        Ok([
+            GeneratedFile {
                 path: self.root_dir.join(compose::COMPOSE_FILE),
-                content: compose::compose_file(tera, deployment, &project.identity.app_name)?,
-            });
-            files.push(GeneratedFile {
+                content: compose::compose_file(tera, deployment, app_name)?,
+            },
+            GeneratedFile {
                 path: self.root_dir.join(compose::DOCKERFILE),
-                content: compose::dockerfile(tera, deployment, &project.identity.app_name)?,
-            });
-            files.push(GeneratedFile {
+                content: compose::dockerfile(tera, deployment, app_name)?,
+            },
+            GeneratedFile {
                 path: self.root_dir.join(compose::DOCKERIGNORE),
                 content: compose::dockerignore(),
-            });
-        }
-        self.migration_files(tera, &events, &mut files)?;
-        Ok(files)
+            },
+        ])
     }
-}
 
-impl CaseRuntimeGenerator {
     /// The case gate of the Cloudflare Workflows `cases-core` crate (issue
     /// #930): the in-host `authz.rs` and Cedar policy files, planned over the
     /// deployed (latest) definitions. Automated tasks are not dispatched on

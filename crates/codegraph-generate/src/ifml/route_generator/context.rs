@@ -7,6 +7,7 @@ use phero_ifml::ComponentSpec;
 use serde::Serialize;
 
 use crate::ProjectConfig;
+use crate::ddd::service_ops::{ExecutionKind, ServiceOpRoute};
 use crate::ifml::api_paths::{ResolvedApi, id_param_from, resolve_entity_api};
 use crate::ifml::context::{IfmlComponent, IfmlViewContainer};
 use crate::project_config::DtoKeyCasing;
@@ -2408,7 +2409,6 @@ fn build_view_params_src(vc: &IfmlViewContainer, has_awaits: bool) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub(super) async fn page_component_context(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -2437,88 +2437,12 @@ pub(super) async fn page_component_context(
     };
     // `.mox` `example` placeholders (issue #1048) on the hand-rolled form's
     // text-like inputs, from the bound entity's graph properties.
-    if let Some(form) = form.as_mut()
-        && let Some(entity) = c.entity.as_deref().filter(|e| !e.is_empty())
-    {
-        let props = ux_props_for_entity(db, config, entity).await;
-        for field in &mut form.fields {
-            field.placeholder_ts = super::render::input_placeholder_ts(
-                &field.input_type,
-                field.is_select || field.is_radio,
-                props.get(&field.name),
-            );
-        }
+    if let Some(form) = form.as_mut() {
+        apply_example_placeholders(db, config, c, form).await;
     }
 
-    // ux-rules fallback-table resolution (issue #300): only when the plane
-    // is active — otherwise the ux context keys stay absent and the
-    // rendered page is byte-identical. Field columns resolve through the
-    // bound property's graph metadata (mirroring
-    // `ifml_control_inference.rs`), then the shared Pass-1 + rule tier in
-    // `crate::ux::plan`; lookup columns pin StatusCategory + chip above
-    // both tiers; expression columns stay Text (the IFML AST carries no
-    // return type).
-    //
-    // Issue #301 adds the collection layout: the plan for the bound entity
-    // (resolved ONCE per generation, see `resolve_generation_ux`)
-    // contributes a Timeline layout ONLY from an explicit matching
-    // `[[collection]] display = "timeline"` rule. Plan output is reused
-    // verbatim — never re-validated here.
     let (ux_list_columns, timeline) = match ux {
-        Some(uxg) => {
-            let rules = uxg.rules;
-            let props =
-                ux_props_for_entity(db, config, c.entity.as_deref().unwrap_or_default()).await;
-            let status_field = c
-                .entity
-                .as_deref()
-                .and_then(|entity| workflow_for_entity(config, entity))
-                .map(|wf| wf.status_field);
-            let status_field = status_field.as_deref();
-            if let Some(table) = table.as_mut() {
-                apply_table_ux(table, rules, &props, &c.fields_with_types, status_field);
-            }
-            let ux_list_columns = if c.spec.is_none() && c.component_type == "list" {
-                c.fields
-                    .iter()
-                    .map(|field| RenderColumn {
-                        label: field.clone(),
-                        kind: "field".to_string(),
-                        binding: field.clone(),
-                        lookup: String::new(),
-                        expr: String::new(),
-                        ux: Some(resolve_column_ux(
-                            rules,
-                            "field",
-                            field,
-                            &props,
-                            &c.fields_with_types,
-                            status_field,
-                        )),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let timeline = timeline_from_plan(
-                uxg,
-                c.entity.as_deref().unwrap_or_default(),
-                rules,
-                &props,
-                &c.fields_with_types,
-                status_field,
-            );
-            if let Some(payload) = &timeline
-                && let Some(table) = table.as_mut()
-            {
-                table.layout = TableLayout::Timeline {
-                    order_binding: payload.order_binding.clone(),
-                    title_binding: payload.title_binding.clone(),
-                    preview: payload.preview.clone(),
-                };
-            }
-            (ux_list_columns, timeline)
-        }
+        Some(uxg) => resolve_fallback_ux(db, config, uxg, c, table.as_mut()).await,
         None => (Vec::new(), None),
     };
 
@@ -2544,21 +2468,8 @@ pub(super) async fn page_component_context(
         .iter()
         .map(|e| render_event(e, modal_targets))
         .collect();
-    // IFML Pass-3 event tiering (issue #301): the first navigate event
-    // stays inline (the row/item click handler, exactly as before);
-    // additional secondary events disclose into the per-row actions menu.
-    // Handler functions are emitted once per event regardless, so every
-    // menu item calls the identical body its inline placement would.
     let row_menu_events = if ux.is_some() && mapping.is_none() && is_collection(c) {
-        events
-            .iter()
-            .filter(|e| e.action_kind == "navigate")
-            .skip(1)
-            .map(|e| RenderRowMenuEvent {
-                handler_name: e.handler_name.clone(),
-                label: humanize_event_label(&e.event_type),
-            })
-            .collect()
+        secondary_row_events(&events)
     } else {
         Vec::new()
     };
@@ -2595,50 +2506,9 @@ pub(super) async fn page_component_context(
         None
     };
 
-    let submit = build_submit(c, api.as_ref(), id_param, &events);
+    let mut submit = build_submit(c, api.as_ref(), id_param, &events);
     let submit_handler = submit.as_ref().map(|s| s.handler_name.clone());
-    // Issue #559: IFML action events (`on request -> action("RequestFiling",
-    // ...)`) render an action-control button POSTing the conventional
-    // `{base}/{id}/actions/{op}` route. Gated on the component's API
-    // surface + the view's id param — row-scoped op routes stay deferred.
-    // Issue #767: a create-shaped service op is COLLECTION-level, and THIS
-    // surface is item-addressed — a button bound to one would POST
-    // `/{id}/actions/{op}` at a route that no longer exists (the #559
-    // dead-button class). Skip those ops until the POM/action surface gains a
-    // collection-add mode (the recorded #661 follow-up). A refusal here is
-    // already a hard error in the validation pass, so swallowing it only
-    // avoids a duplicate diagnostic.
-    let entity_routes: Vec<crate::ddd::service_ops::ServiceOpRoute> = {
-        let has_actions = events
-            .iter()
-            .any(|e| e.action_kind == "action" && !e.target.is_empty());
-        match (c.entity.as_deref(), has_actions) {
-            (Some(entity), true) => {
-                let domain = db
-                    .get_schema(entity)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|schema| schema.domain);
-                match domain {
-                    Some(domain) => crate::ddd::service_ops::routes_for_entity(
-                        db,
-                        config,
-                        &domain,
-                        entity,
-                        &crate::ddd::service_ops::BodyRenderContext {
-                            dto_casing,
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .unwrap_or_default(),
-                    None => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
-        }
-    };
+    let entity_routes = action_target_routes(db, config, c, &events, dto_casing).await;
     // Issue #1107: a form whose action targets an aggregate child `add`
     // posts the nested collection route instead.
     let child_add = if is_form_component(c) {
@@ -2655,73 +2525,19 @@ pub(super) async fn page_component_context(
     } else {
         None
     };
-    let mut submit = submit;
     if let (Some(binding), Some(submit)) = (&child_add, submit.as_mut()) {
-        submit.url_expr = binding.client_url();
-        submit.method = "POST".to_string();
-        submit.create_url_expr = None;
-        submit.edit_param = None;
-        submit.validation_only = false;
-        submit.if_match = None;
-        submit.child_add = Some(binding.clone());
+        redirect_submit_to_child_add(submit, binding);
     }
-    let mut collection_level_ops: std::collections::HashSet<String> = entity_routes
-        .iter()
-        .filter(|route| {
-            matches!(
-                route.execution,
-                crate::ddd::service_ops::ExecutionKind::Create { .. }
-            )
-        })
-        // `.ifml` action targets are PascalCase while the modeled op is not
-        // (`action("RegisterBook")` → `registerBook`), and the binding
-        // convention is ASCII-case-insensitive — so the membership probe
-        // normalizes both sides.
-        .map(|route| action_target_key(&route.op_name))
-        .collect();
-    // The child-add action rides the form submit (issue #1107), never an
-    // item-addressed button.
-    if let Some(binding) = &child_add {
-        collection_level_ops.insert(binding.op_snake.clone());
-    }
-    let action_buttons: Vec<RenderActionButton> = if api.is_some() && id_param.is_some() {
-        events
-            .iter()
-            .filter(|e| {
-                e.action_kind == "action"
-                    && !e.target.is_empty()
-                    && !collection_level_ops.contains(&codegraph_naming::to_snake_case(&e.target))
-            })
-            .map(|e| {
-                let op_snake = codegraph_naming::to_snake_case(&e.target);
-                let op_kebab = codegraph_naming::to_kebab_case(&e.target);
-                RenderActionButton {
-                    label: humanize_event_label(&e.target),
-                    handler_name: format!("call_{}", op_snake),
-                    testid: format!("{}-action-{}", c.name, op_kebab),
-                    url_expr: format!(
-                        "`{}/${{viewParams.{}}}/actions/{op_snake}`",
-                        api.as_ref().expect("api checked").base_path,
-                        id_param.as_ref().expect("id_param checked"),
-                    ),
-                    guard_ts: entity_routes
-                        .iter()
-                        .find(|route| action_target_key(&route.op_name) == op_snake)
-                        .and_then(|route| route.client_guard.clone()),
-                    caller_guard_ts: entity_routes
-                        .iter()
-                        .find(|route| action_target_key(&route.op_name) == op_snake)
-                        .and_then(|route| route.client_caller_guard.clone()),
-                    op: op_snake.clone(),
-                    requires: e.requires.clone(),
-                    remote_command: None,
-                    gate_open: String::new(),
-                    gate_close: String::new(),
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let action_buttons = match (&api, id_param) {
+        (Some(api), Some(id_param)) => item_action_buttons(
+            c,
+            &events,
+            &entity_routes,
+            child_add.as_ref(),
+            api,
+            id_param,
+        ),
+        _ => Vec::new(),
     };
     let submit_prop = submit_handler
         .as_ref()
@@ -2740,28 +2556,10 @@ pub(super) async fn page_component_context(
         None
     };
     let (submit_button, buttons) = button_context(c, button_mapping, submit.as_ref(), &events);
-    // Validation expressions carry model-authored quotes (`code != ""`);
-    // emitted into a double-quoted HTML attribute they must be escaped or
-    // the attribute terminates mid-expression (issue #468 W1b: the
-    // ruleregistryeditor page did exactly that).
-    let escape_attr = |s: String| s.replace('"', "&quot;");
-    let data_validate = form.as_ref().map(|form| {
-        escape_attr(
-            form.fields
-                .iter()
-                .filter(|f| !f.data_validate.is_empty())
-                .map(|f| f.data_validate.clone())
-                .collect::<Vec<_>>()
-                .join(" && "),
-        )
-    });
-    let data_validate_message = form.as_ref().and_then(|form| {
-        form.fields
-            .iter()
-            .find(|f| !f.data_validate.is_empty())
-            .and_then(|f| f.message.clone())
-            .map(escape_attr)
-    });
+    let (data_validate, data_validate_message) = match &form {
+        Some(form) => validate_attributes(form),
+        None => (None, None),
+    };
     let data_prop = if is_collection(c) || chart.is_some() {
         "data={data.items}".to_string()
     } else if is_form_component(c) {
@@ -2783,42 +2581,25 @@ pub(super) async fn page_component_context(
     };
     let workflow = component_workflow(config, c, machine.as_ref());
     let form_state = is_form_component(c) && mapping.is_none();
-    // TanStack form context (issue #580): typed, unmapped forms only —
-    // mapped components replace the fallback wholesale and spec-less
-    // forms keep the hand-rolled markup (zod needs typed fields).
-    let tanstack_form = match (tanstack, form_state, c.spec.as_ref()) {
-        (true, true, Some(ComponentSpec::Form(spec))) => {
-            let props = if c.entity.as_deref().is_none_or(str::is_empty) {
-                HashMap::new()
-            } else {
-                super::ux::ux_props_for_entity(db, config, c.entity.as_deref().unwrap_or_default())
-                    .await
-            };
-            let js_name = sanitize_ident(&c.name);
-            Some(super::render::render_form_tanstack(
-                &c.name,
-                &format!("{js_name}_form_state"),
-                spec,
-                &props,
-                workflow.as_ref().map(|w| w.status_field.as_str()),
-                dto_casing,
-                mappings,
-                &vc.name,
-            ))
+    let tanstack_form = match c.spec.as_ref() {
+        Some(ComponentSpec::Form(spec)) if tanstack && form_state => {
+            let status_field = workflow.as_ref().map(|w| w.status_field.as_str());
+            Some(
+                typed_tanstack_form(
+                    db,
+                    config,
+                    &vc.name,
+                    c,
+                    spec,
+                    status_field,
+                    dto_casing,
+                    mappings,
+                )
+                .await,
+            )
         }
         _ => None,
     };
-    // The TanStack submit button must carry the SAME testid the POM's
-    // selector resolution produces (mapping tier > action-control slot >
-    // `{comp}-submit` fallback) — the specs drive the view through the
-    // page class, so the page and the class cannot drift.
-    let tanstack_form = tanstack_form.map(|mut t| {
-        t.submit_testid =
-            crate::ifml::selectors::ComponentSelectors::for_component(mappings, &vc.name, c)
-                .submit
-                .unwrap_or_else(|| format!("{}-submit", c.name));
-        t
-    });
     // The workflow status field is WORKFLOW-MANAGED: the create/update DTOs
     // exclude it and `deny_unknown_fields` (#539) rejects the key — the
     // typed submit payload must not carry it (the DDL default materializes
@@ -2887,6 +2668,303 @@ pub(super) async fn page_component_context(
         timeline,
         row_menu_events,
     }
+}
+
+/// `.mox` `example` placeholders (issue #1048) on the hand-rolled form's
+/// text-like inputs, from the bound entity's graph properties.
+async fn apply_example_placeholders(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    c: &IfmlComponent,
+    form: &mut RenderForm,
+) {
+    let Some(entity) = c.entity.as_deref().filter(|e| !e.is_empty()) else {
+        return;
+    };
+    let props = ux_props_for_entity(db, config, entity).await;
+    for field in &mut form.fields {
+        field.placeholder_ts = super::render::input_placeholder_ts(
+            &field.input_type,
+            field.is_select || field.is_radio,
+            props.get(&field.name),
+        );
+    }
+}
+
+/// The ux-rules resolution of the fallback list/table (issue #300), run only
+/// when the plane is active — otherwise the ux context keys stay absent and the
+/// rendered page is byte-identical. Field columns resolve through the
+/// bound property's graph metadata (mirroring
+/// `ifml_control_inference.rs`), then the shared Pass-1 + rule tier in
+/// `crate::ux::plan`; lookup columns pin StatusCategory + chip above
+/// both tiers; expression columns stay Text (the IFML AST carries no
+/// return type).
+///
+/// Issue #301 adds the collection layout: the plan for the bound entity
+/// (resolved ONCE per generation, see `resolve_generation_ux`)
+/// contributes a Timeline layout ONLY from an explicit matching
+/// `[[collection]] display = "timeline"` rule. Plan output is reused
+/// verbatim — never re-validated here.
+async fn resolve_fallback_ux(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    uxg: &UxGeneration<'_>,
+    c: &IfmlComponent,
+    mut table: Option<&mut RenderTable>,
+) -> (Vec<RenderColumn>, Option<RenderTimeline>) {
+    let rules = uxg.rules;
+    let props = ux_props_for_entity(db, config, c.entity.as_deref().unwrap_or_default()).await;
+    let status_field = c
+        .entity
+        .as_deref()
+        .and_then(|entity| workflow_for_entity(config, entity))
+        .map(|wf| wf.status_field);
+    let status_field = status_field.as_deref();
+    if let Some(table) = table.as_deref_mut() {
+        apply_table_ux(table, rules, &props, &c.fields_with_types, status_field);
+    }
+    let ux_list_columns = if c.spec.is_none() && c.component_type == "list" {
+        c.fields
+            .iter()
+            .map(|field| RenderColumn {
+                label: field.clone(),
+                kind: "field".to_string(),
+                binding: field.clone(),
+                lookup: String::new(),
+                expr: String::new(),
+                ux: Some(resolve_column_ux(
+                    rules,
+                    "field",
+                    field,
+                    &props,
+                    &c.fields_with_types,
+                    status_field,
+                )),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let timeline = timeline_from_plan(
+        uxg,
+        c.entity.as_deref().unwrap_or_default(),
+        rules,
+        &props,
+        &c.fields_with_types,
+        status_field,
+    );
+    if let Some(payload) = &timeline
+        && let Some(table) = table
+    {
+        table.layout = TableLayout::Timeline {
+            order_binding: payload.order_binding.clone(),
+            title_binding: payload.title_binding.clone(),
+            preview: payload.preview.clone(),
+        };
+    }
+    (ux_list_columns, timeline)
+}
+
+/// IFML Pass-3 event tiering (issue #301): the first navigate event
+/// stays inline (the row/item click handler, exactly as before);
+/// additional secondary events disclose into the per-row actions menu.
+/// Handler functions are emitted once per event regardless, so every
+/// menu item calls the identical body its inline placement would.
+fn secondary_row_events(events: &[RenderEvent]) -> Vec<RenderRowMenuEvent> {
+    events
+        .iter()
+        .filter(|e| e.action_kind == "navigate")
+        .skip(1)
+        .map(|e| RenderRowMenuEvent {
+            handler_name: e.handler_name.clone(),
+            label: humanize_event_label(&e.event_type),
+        })
+        .collect()
+}
+
+/// The service-op routes a component's action events can target; empty when
+/// it fires no action or its entity resolves to no domain.
+///
+/// Issue #559: IFML action events (`on request -> action("RequestFiling",
+/// ...)`) render an action-control button POSTing the conventional
+/// `{base}/{id}/actions/{op}` route. Gated on the component's API
+/// surface + the view's id param — row-scoped op routes stay deferred.
+/// A refusal here is already a hard error in the validation pass, so
+/// swallowing it only avoids a duplicate diagnostic.
+async fn action_target_routes(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    c: &IfmlComponent,
+    events: &[RenderEvent],
+    dto_casing: DtoKeyCasing,
+) -> Vec<ServiceOpRoute> {
+    let has_actions = events
+        .iter()
+        .any(|e| e.action_kind == "action" && !e.target.is_empty());
+    let Some(entity) = c.entity.as_deref().filter(|_| has_actions) else {
+        return Vec::new();
+    };
+    let schema = db.get_schema(entity).await.ok().flatten();
+    let Some(domain) = schema.and_then(|schema| schema.domain) else {
+        return Vec::new();
+    };
+    crate::ddd::service_ops::routes_for_entity(
+        db,
+        config,
+        &domain,
+        entity,
+        &crate::ddd::service_ops::BodyRenderContext {
+            dto_casing,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_default()
+}
+
+/// Points a form's submit at the aggregate child `add` collection route
+/// (issue #1107): always a create, whatever the view's id param says.
+fn redirect_submit_to_child_add(
+    submit: &mut RenderSubmit,
+    binding: &super::child_actions::ChildAddBinding,
+) {
+    submit.url_expr = binding.client_url();
+    submit.method = "POST".to_string();
+    submit.create_url_expr = None;
+    submit.edit_param = None;
+    submit.validation_only = false;
+    submit.if_match = None;
+    submit.child_add = Some(binding.clone());
+}
+
+/// The item-addressed action buttons of a component.
+///
+/// Issue #767: a create-shaped service op is COLLECTION-level, and THIS
+/// surface is item-addressed — a button bound to one would POST
+/// `/{id}/actions/{op}` at a route that no longer exists (the #559
+/// dead-button class). Those ops are skipped until the POM/action surface
+/// gains a collection-add mode (the recorded #661 follow-up).
+fn item_action_buttons(
+    c: &IfmlComponent,
+    events: &[RenderEvent],
+    entity_routes: &[ServiceOpRoute],
+    child_add: Option<&super::child_actions::ChildAddBinding>,
+    api: &ResolvedApi,
+    id_param: &str,
+) -> Vec<RenderActionButton> {
+    let mut collection_level_ops: HashSet<String> = entity_routes
+        .iter()
+        .filter(|route| matches!(route.execution, ExecutionKind::Create { .. }))
+        // `.ifml` action targets are PascalCase while the modeled op is not
+        // (`action("RegisterBook")` → `registerBook`), and the binding
+        // convention is ASCII-case-insensitive — so the membership probe
+        // normalizes both sides.
+        .map(|route| action_target_key(&route.op_name))
+        .collect();
+    // The child-add action rides the form submit (issue #1107), never an
+    // item-addressed button.
+    if let Some(binding) = child_add {
+        collection_level_ops.insert(binding.op_snake.clone());
+    }
+    events
+        .iter()
+        .filter(|e| {
+            e.action_kind == "action"
+                && !e.target.is_empty()
+                && !collection_level_ops.contains(&codegraph_naming::to_snake_case(&e.target))
+        })
+        .map(|e| {
+            let op_snake = codegraph_naming::to_snake_case(&e.target);
+            let op_kebab = codegraph_naming::to_kebab_case(&e.target);
+            RenderActionButton {
+                label: humanize_event_label(&e.target),
+                handler_name: format!("call_{}", op_snake),
+                testid: format!("{}-action-{}", c.name, op_kebab),
+                url_expr: format!(
+                    "`{}/${{viewParams.{}}}/actions/{op_snake}`",
+                    api.base_path, id_param,
+                ),
+                guard_ts: entity_routes
+                    .iter()
+                    .find(|route| action_target_key(&route.op_name) == op_snake)
+                    .and_then(|route| route.client_guard.clone()),
+                caller_guard_ts: entity_routes
+                    .iter()
+                    .find(|route| action_target_key(&route.op_name) == op_snake)
+                    .and_then(|route| route.client_caller_guard.clone()),
+                op: op_snake.clone(),
+                requires: e.requires.clone(),
+                remote_command: None,
+                gate_open: String::new(),
+                gate_close: String::new(),
+            }
+        })
+        .collect()
+}
+
+/// The form's validation expression and its first message, as attribute
+/// values.
+///
+/// Validation expressions carry model-authored quotes (`code != ""`);
+/// emitted into a double-quoted HTML attribute they must be escaped or
+/// the attribute terminates mid-expression (issue #468 W1b: the
+/// ruleregistryeditor page did exactly that).
+fn validate_attributes(form: &RenderForm) -> (Option<String>, Option<String>) {
+    let escape_attr = |s: String| s.replace('"', "&quot;");
+    let expression = form
+        .fields
+        .iter()
+        .filter(|f| !f.data_validate.is_empty())
+        .map(|f| f.data_validate.clone())
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let message = form
+        .fields
+        .iter()
+        .find(|f| !f.data_validate.is_empty())
+        .and_then(|f| f.message.clone())
+        .map(escape_attr);
+    (Some(escape_attr(expression)), message)
+}
+
+/// TanStack form context (issue #580): typed, unmapped forms only —
+/// mapped components replace the fallback wholesale and spec-less
+/// forms keep the hand-rolled markup (zod needs typed fields).
+#[allow(clippy::too_many_arguments)]
+async fn typed_tanstack_form(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    view: &str,
+    c: &IfmlComponent,
+    spec: &phero_ifml::FormSpec,
+    workflow_status: Option<&str>,
+    dto_casing: DtoKeyCasing,
+    mappings: Option<&IfmlComponentMappings>,
+) -> RenderFormTanstack {
+    let props = match c.entity.as_deref().filter(|e| !e.is_empty()) {
+        Some(entity) => ux_props_for_entity(db, config, entity).await,
+        None => HashMap::new(),
+    };
+    let js_name = sanitize_ident(&c.name);
+    let mut form = super::render::render_form_tanstack(
+        &c.name,
+        &format!("{js_name}_form_state"),
+        spec,
+        &props,
+        workflow_status,
+        dto_casing,
+        mappings,
+        view,
+    );
+    // The TanStack submit button must carry the SAME testid the POM's
+    // selector resolution produces (mapping tier > action-control slot >
+    // `{comp}-submit` fallback) — the specs drive the view through the
+    // page class, so the page and the class cannot drift.
+    form.submit_testid =
+        crate::ifml::selectors::ComponentSelectors::for_component(mappings, view, c)
+            .submit
+            .unwrap_or_else(|| format!("{}-submit", c.name));
+    form
 }
 
 /// The component-await TS for one fetch claim (issue #571): the

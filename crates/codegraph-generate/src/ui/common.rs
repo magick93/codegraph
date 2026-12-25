@@ -7,14 +7,13 @@ use codegraph_naming;
 use codegraph_type_contracts::RefClassificationKind;
 
 use super::form::{field_name_to_label, ui_field_from_property};
-use super::page::{ChildSection, UiField};
+use super::page::{ChildSection, UiField, UiSubField};
 use crate::api::api_model::{resolve_path_segment, resolve_path_segment_with_config};
 use crate::api::router;
 use crate::error::Result;
 
 /// Collects UI fields from graph properties, applying standard classification
 /// and codelist value resolution. Shared across page, form, and type generators.
-#[expect(clippy::too_many_lines, reason = "split pending: #1121")]
 pub async fn collect_ui_fields(
     db: &dyn GraphQuerier,
     schema_title: &str,
@@ -22,50 +21,8 @@ pub async fn collect_ui_fields(
     current_domain: Option<&str>,
     config: &DomainConfig,
 ) -> Result<Vec<UiField>> {
-    let all_props = match current_domain {
-        Some(domain) => db.get_properties_in_domain(schema_title, domain).await?,
-        None => db.get_properties(schema_title).await?,
-    };
-    let props = {
-        let mut seen = std::collections::HashSet::new();
-        all_props
-            .into_iter()
-            .filter(|p| seen.insert(p.rust_field_name().clone()))
-            .collect::<Vec<_>>()
-    };
-
-    // Media references (issue #633): the domain's media plan names the
-    // contained-value features that lower to their own upload route — they
-    // are NOT generic UI fields. The mox path classifies them as
-    // `ValueObject` (a contained value) and the JSON/classifier path as
-    // `MediaWrapper`; both must be skipped here so no text form input and
-    // no test-data key is ever emitted. The field's real surface is the
-    // upload control/route; in `through-app` domains the reference is
-    // upload-handler-owned (issue #707 — the request DTOs omit it, so the
-    // only acceptable writer is the upload handler).
-    let media_fields: HashSet<String> = match current_domain {
-        Some(domain_name) => match config
-            .domains
-            .get(domain_name)
-            .and_then(|d| d.media.as_ref())
-        {
-            Some(media) => crate::media::plan::build_media_plan_for_domain(
-                db,
-                config,
-                domain_name,
-                media,
-                &config.defaults.type_suffix,
-                std::slice::from_ref(&schema_title.to_string()),
-            )
-            .await?
-            .fields
-            .into_iter()
-            .map(|f| f.field_snake)
-            .collect(),
-            None => HashSet::new(),
-        },
-        None => HashSet::new(),
-    };
+    let props = distinct_properties(db, schema_title, current_domain).await?;
+    let media_fields = media_feature_names(db, schema_title, current_domain, config).await?;
 
     let mut fields = Vec::new();
     // The schema's table name, read once on the first array reference.
@@ -83,311 +40,57 @@ pub async fn collect_ui_fields(
         // (`media::plan::build_media_plan_for_domain`, called just above) —
         // not `media_route_fields`, which deliberately excludes client-direct
         // and would therefore NOT skip the field in that mode.
-        if prop.effective_kind() == Some(RefClassificationKind::MediaWrapper)
-            || media_fields.contains(&prop.rust_field_name())
-        {
+        if media_fields.contains(&prop.rust_field_name()) {
             continue;
         }
-        if prop.effective_kind() == Some(RefClassificationKind::ValueObject) {
-            // Resolve the target schema and emit a nested type reference.
-            let target_schema = if prop.is_array {
-                db.get_array_item_schema(&prop.name, schema_title).await?
-            } else {
-                db.get_property_ref_target(&prop.name, schema_title).await?
-            };
-            if let Some(target) = target_schema {
-                let source_entity_name = router::strip_suffix(schema_title, "Type");
-                // TS interface name for the parent type to reference, e.g. "WorkerPersonLegalResponse"
-                let ts_type_name = format!(
-                    "{}{}Response",
-                    codegraph_naming::to_pascal_case(source_entity_name),
-                    router::strip_suffix(&target.rust_type_name(), "Type"),
-                );
-                // Schema title for the type generator to resolve sub-fields, e.g. "PersonLegalType"
-                let schema_title_for_ref = target.title.clone();
-                // Strip Rust r# prefix — it is only needed for Rust identifiers,
-                // not for TypeScript / Svelte property access.
-                let ts_name = prop
-                    .rust_field_name()
-                    .strip_prefix("r#")
-                    .unwrap_or(&prop.rust_field_name())
-                    .to_string();
-                // Query structured sub-fields so the form generator renders nested
-                // ValueObjects (e.g. JurisdictionType → city, country_code, ...)
-                // using StructuredWrapperField instead of a plain text input.
-                let raw_sub_fields = db
-                    .get_structured_sub_fields(&schema_title_for_ref)
+        match prop.effective_kind() {
+            Some(RefClassificationKind::MediaWrapper) => {}
+            Some(RefClassificationKind::ValueObject) => {
+                fields.extend(value_object_field(db, prop, schema_title).await?);
+            }
+            Some(RefClassificationKind::CompositeWrapper) => {
+                fields.extend(composite_wrapper_fields(db, prop, schema_title).await);
+            }
+            Some(RefClassificationKind::StructuredWrapper) => {
+                fields.push(structured_wrapper_field(db, prop, immutable_fields).await);
+            }
+            Some(RefClassificationKind::EntityReference) => {
+                // An inverse list (`refers Worker[] workers opposite person`) is no
+                // field of the request DTOs (issue #1102): the DTO plane's own rule
+                // decides, so no form renders or sends a key the API refuses.
+                if prop.is_array {
+                    let module_name = match &table_name {
+                        Some(t) => t.clone(),
+                        None => {
+                            let schema = match current_domain {
+                                Some(domain) => {
+                                    db.get_schema_in_domain(schema_title, domain).await?
+                                }
+                                None => db.get_schema(schema_title).await?,
+                            };
+                            let t = schema.map(|s| s.pg_table_name()).unwrap_or_default();
+                            table_name = Some(t.clone());
+                            t
+                        }
+                    };
+                    if !crate::ddd::array_ref_carries_dto_field(
+                        db,
+                        prop,
+                        schema_title,
+                        &module_name,
+                    )
                     .await
-                    .unwrap_or_default();
-                let sub_fields: Vec<super::page::UiSubField> = raw_sub_fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, sf)| {
-                        let snake_name = codegraph_naming::to_snake_case(&sf.name);
-                        let label = super::form::field_name_to_label(&snake_name);
-                        super::page::UiSubField {
-                            name: sf.name.clone(),
-                            snake_name,
-                            label,
-                            is_required: sf.is_required,
-                            description: sf.description.clone(),
-                            show_by_default: sf.is_required || i < 2,
-                        }
-                    })
-                    .collect();
-                fields.push(UiField {
-                    name: ts_name.clone(),
-                    label: field_name_to_label(&ts_name),
-                    ts_type: ts_type_name,
-                    input_type: "text".to_string(),
-                    is_required: prop.is_required,
-                    is_array: prop.is_array,
-                    is_entity_ref: false,
-                    is_immutable: false,
-                    is_codelist: false,
-                    is_range: false,
-                    codelist_values: vec![],
-                    description: prop.description.clone().unwrap_or_default(),
-                    pg_type: prop.pg_column_type().clone(),
-                    open_end: false,
-                    ref_api_path: None,
-                    structured_sub_fields: sub_fields,
-                    nested_type_name: Some(schema_title_for_ref),
-                    collection: Default::default(),
-                    placeholder_ts: String::new(),
-                });
-            }
-            continue;
-        }
-
-        // Expand CompositeWrappers (e.g., AmountType → amount + amount_currency)
-        // into their constituent UI fields so they appear on forms.
-        if prop.effective_kind() == Some(RefClassificationKind::CompositeWrapper) {
-            if let Ok(comp_cols) = db.get_composite_columns(&prop.name, schema_title).await {
-                for col in &comp_cols {
-                    let field = prop.rust_field_name();
-                    let base_name = field.strip_prefix("r#").unwrap_or(&field);
-                    let field_name = format!("{}{}", base_name, col.suffix);
-                    let label = super::form::field_name_to_label(&field_name);
-                    let is_codelist = col.dto_rust_type.is_some();
-                    let codelist_values = if is_codelist {
-                        if let Some(ref dto_type) = col.dto_rust_type {
-                            // dto_rust_type is the codelist enum name (e.g., "CurrencyCodeList")
-                            // which matches the graph's CodeList node name.
-                            db.get_enum_values(dto_type)
-                                .await
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|ev| ev.value)
-                                .collect()
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        Vec::new()
-                    };
-                    let input_type = if is_codelist {
-                        "select".to_string()
-                    } else if col.rust_type.contains("Decimal") || col.rust_type.contains("f64") {
-                        "number".to_string()
-                    } else {
-                        "text".to_string()
-                    };
-                    fields.push(UiField {
-                        name: field_name,
-                        label,
-                        ts_type: "string".to_string(),
-                        input_type,
-                        is_required: prop.is_required,
-                        is_array: false,
-                        is_entity_ref: false,
-                        is_immutable: false,
-                        is_codelist,
-                        is_range: false,
-                        codelist_values,
-                        description: String::new(),
-                        pg_type: col.pg_type.clone(),
-                        open_end: false,
-                        ref_api_path: None,
-                        structured_sub_fields: vec![],
-                        nested_type_name: None,
-                        collection: Default::default(),
-                        placeholder_ts: String::new(),
-                    });
-                }
-            }
-            continue;
-        }
-
-        // StructuredWrapper: single JSONB column — query sub-fields from graph
-        // and embed them in UiField for the template to render generically.
-        if prop.effective_kind() == Some(RefClassificationKind::StructuredWrapper) {
-            // Derive the wrapper schema title from the property's ref_target.
-            // ref_target formats: "../../common/json/base/IdentifierType.json"
-            //                     "#/definitions/IdentifierType"
-            //                     "IdentifierType"
-            let wrapper_schema = prop
-                .ref_target
-                .as_ref()
-                .map(|t| {
-                    let last = t.rsplit('/').next().unwrap_or(t.as_str());
-                    last.strip_suffix(".json#")
-                        .or_else(|| last.strip_suffix(".json"))
-                        .unwrap_or(last)
-                        .to_string()
-                })
-                .unwrap_or_default();
-
-            let raw_sub_fields = db
-                .get_structured_sub_fields(&wrapper_schema)
-                .await
-                .unwrap_or_default();
-
-            let sub_fields: Vec<super::page::UiSubField> = raw_sub_fields
-                .iter()
-                .enumerate()
-                .map(|(i, sf)| {
-                    let snake_name = codegraph_naming::to_snake_case(&sf.name);
-                    let label = super::form::field_name_to_label(&snake_name);
-                    super::page::UiSubField {
-                        name: sf.name.clone(),
-                        snake_name,
-                        label,
-                        is_required: sf.is_required,
-                        description: sf.description.clone(),
-                        show_by_default: sf.is_required || i < 2,
+                    {
+                        continue;
                     }
-                })
-                .collect();
-
-            let mut field = ui_field_from_property(
-                prop,
-                false, // is_entity_ref
-                false, // is_codelist
-                &[],   // codelist_values
-                immutable_fields,
-                &prop.pg_column_type(),
-                false, // is_range
-                false, // open_end
-            );
-            field.structured_sub_fields = sub_fields;
-            fields.push(field);
-            continue;
-        }
-
-        let is_entity_ref = prop.effective_kind() == Some(RefClassificationKind::EntityReference);
-        // An inverse list (`refers Worker[] workers opposite person`) is no
-        // field of the request DTOs (issue #1102): the DTO plane's own rule
-        // decides, so no form renders or sends a key the API refuses.
-        if is_entity_ref && prop.is_array {
-            let module_name = match &table_name {
-                Some(t) => t.clone(),
-                None => {
-                    let schema = match current_domain {
-                        Some(domain) => db.get_schema_in_domain(schema_title, domain).await?,
-                        None => db.get_schema(schema_title).await?,
-                    };
-                    let t = schema.map(|s| s.pg_table_name()).unwrap_or_default();
-                    table_name = Some(t.clone());
-                    t
                 }
-            };
-            if !crate::ddd::array_ref_carries_dto_field(db, prop, schema_title, &module_name).await
-            {
-                continue;
+                let mut field = plain_field(db, prop, immutable_fields).await;
+                field.ref_api_path =
+                    entity_ref_api_path(db, prop, schema_title, current_domain, config).await;
+                fields.push(field);
             }
+            _ => fields.push(plain_field(db, prop, immutable_fields).await),
         }
-        let is_codelist = matches!(
-            prop.effective_kind(),
-            Some(RefClassificationKind::CodelistReference)
-                | Some(RefClassificationKind::CodelistCheck)
-        );
-
-        let codelist_values = resolve_codelist_values(db, prop, is_codelist).await;
-
-        // A range-typed property's open end is its own range wrapper's
-        // `open_end` (issue #1055) — not the schema's composite range, which
-        // is unrelated to it.
-        let pg_type = prop.pg_column_type().clone();
-        let is_range = pg_type.contains("RANGE");
-        let open_end = is_range && prop.open_end;
-
-        let mut field = ui_field_from_property(
-            prop,
-            is_entity_ref,
-            is_codelist,
-            &codelist_values,
-            immutable_fields,
-            &pg_type,
-            is_range,
-            open_end,
-        );
-
-        // Resolve entity reference API paths for test dependency creation
-        if is_entity_ref {
-            // Prefer the graph-resolved target schema: it handles `.schema.json`
-            // ref stems and filename/title divergence (e.g. `eta.schema.json`
-            // vs title "Estimated Time of Completion") that string parsing
-            // cannot. Fall back to parsing the raw `$ref` string when no graph
-            // edge is recorded.
-            let mut resolved = if prop.is_array {
-                db.get_array_item_schema(&prop.name, schema_title)
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                db.get_property_ref_target(&prop.name, schema_title)
-                    .await
-                    .ok()
-                    .flatten()
-            };
-            if resolved.is_none()
-                && let Some(ref target) = prop.ref_target
-            {
-                // Extract the type name from various ref formats:
-                //   "../../common/json/organization.schema.json" -> "organization"
-                //   "../../common/json/OrganizationType.json#"     -> "OrganizationType"
-                //   "#/definitions/AssessmentAccessType"           -> "AssessmentAccessType"
-                //   "SomeType"                                     -> "SomeType"
-                let last_segment = target.rsplit('/').next().unwrap_or(target);
-                let ref_schema_title = last_segment
-                    .strip_suffix(".schema.json")
-                    .or_else(|| last_segment.strip_suffix(".json#"))
-                    .or_else(|| last_segment.strip_suffix(".json"))
-                    .unwrap_or(last_segment);
-                if let Ok(Some(ref_schema)) = db
-                    .get_schema_in_domain(ref_schema_title, current_domain.unwrap_or(""))
-                    .await
-                {
-                    resolved = Some(ref_schema);
-                }
-                if resolved.is_none()
-                    && let Ok(Some(ref_schema)) = db.get_schema(ref_schema_title).await
-                {
-                    resolved = Some(ref_schema);
-                }
-            }
-            // If the resolved schema is in a different domain, check if the
-            // same type exists in the current domain and prefer it.
-            if let (Some(cur_domain), Some(found)) = (current_domain, &resolved)
-                && found.domain.as_deref() != Some(cur_domain)
-                && let Ok(schemas) = db.list_schemas(Some(cur_domain)).await
-                && let Some(same_domain) = schemas.iter().find(|s| s.title == found.title)
-            {
-                resolved = Some(same_domain.clone());
-            }
-            if let Some(ref_schema) = resolved
-                && let Some(ref domain) = ref_schema.domain
-            {
-                field.ref_api_path = Some(format!(
-                    "/{}/{}",
-                    domain,
-                    resolve_path_segment_with_config(None, &ref_schema, config)
-                ));
-            }
-        }
-
-        fields.push(field);
     }
 
     // Deduplicate by field name — CompositeWrapper expansion may produce
@@ -395,45 +98,399 @@ pub async fn collect_ui_fields(
     let mut seen = std::collections::HashSet::new();
     fields.retain(|f| seen.insert(f.name.clone()));
 
-    // If no UI fields were found from graph properties, check if this is a
-    // codelist entity (enum-only schema with no properties). Inject synthetic
-    // fields for code, display_name, and sort_order so the form renders inputs
-    // and the CRUD tests can create the entity.
-    if fields.is_empty()
-        && let Some(domain) = current_domain
-        && let Ok(Some(schema)) = db.get_schema_in_domain(schema_title, domain).await
-        && schema.is_codelist
-        && domain == "common"
-    {
-        let mut inject = |name: &str, label: &str, input_type: &str, is_required: bool| {
-            fields.push(UiField {
-                name: name.to_string(),
-                label: label.to_string(),
-                ts_type: "string".to_string(),
-                input_type: input_type.to_string(),
-                is_required,
-                is_array: false,
-                is_entity_ref: false,
-                is_immutable: false,
-                is_codelist: false,
-                is_range: false,
-                codelist_values: vec![],
-                description: String::new(),
-                pg_type: "TEXT".to_string(),
-                open_end: false,
-                ref_api_path: None,
-                structured_sub_fields: vec![],
-                nested_type_name: None,
-                collection: Default::default(),
-                placeholder_ts: String::new(),
-            });
-        };
-        inject("code", "Code", "code", true);
-        inject("display_name", "Display Name", "text", true);
-        inject("sort_order", "Sort Order", "number", false);
+    if fields.is_empty() && is_common_codelist(db, schema_title, current_domain).await {
+        fields = codelist_entity_fields();
     }
 
     Ok(fields)
+}
+
+/// The schema's properties, one per Rust field name (first wins).
+async fn distinct_properties(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    current_domain: Option<&str>,
+) -> Result<Vec<PropertyNode>> {
+    let all_props = match current_domain {
+        Some(domain) => db.get_properties_in_domain(schema_title, domain).await?,
+        None => db.get_properties(schema_title).await?,
+    };
+    let mut seen = HashSet::new();
+    Ok(all_props
+        .into_iter()
+        .filter(|p| seen.insert(p.rust_field_name().clone()))
+        .collect())
+}
+
+/// The media references (issue #633): the domain's media plan names the
+/// contained-value features that lower to their own upload route — they
+/// are NOT generic UI fields. The mox path classifies them as
+/// `ValueObject` (a contained value) and the JSON/classifier path as
+/// `MediaWrapper`; both must be skipped here so no text form input and
+/// no test-data key is ever emitted. The field's real surface is the
+/// upload control/route; in `through-app` domains the reference is
+/// upload-handler-owned (issue #707 — the request DTOs omit it, so the
+/// only acceptable writer is the upload handler).
+async fn media_feature_names(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    current_domain: Option<&str>,
+    config: &DomainConfig,
+) -> Result<HashSet<String>> {
+    let Some(domain_name) = current_domain else {
+        return Ok(HashSet::new());
+    };
+    let Some(media) = config
+        .domains
+        .get(domain_name)
+        .and_then(|d| d.media.as_ref())
+    else {
+        return Ok(HashSet::new());
+    };
+    let plan = crate::media::plan::build_media_plan_for_domain(
+        db,
+        config,
+        domain_name,
+        media,
+        &config.defaults.type_suffix,
+        std::slice::from_ref(&schema_title.to_string()),
+    )
+    .await?;
+    Ok(plan.fields.into_iter().map(|f| f.field_snake).collect())
+}
+
+/// The structured sub-fields of a wrapper or value object, labelled for the
+/// form generator. The first two and every required one show by default.
+async fn structured_sub_fields(db: &dyn GraphQuerier, title: &str) -> Vec<UiSubField> {
+    db.get_structured_sub_fields(title)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, sf)| {
+            let snake_name = codegraph_naming::to_snake_case(&sf.name);
+            let label = field_name_to_label(&snake_name);
+            UiSubField {
+                name: sf.name.clone(),
+                snake_name,
+                label,
+                is_required: sf.is_required,
+                description: sf.description.clone(),
+                show_by_default: sf.is_required || i < 2,
+            }
+        })
+        .collect()
+}
+
+/// A value object's field: a nested type reference to its target schema.
+/// `None` when the target does not resolve.
+async fn value_object_field(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    schema_title: &str,
+) -> Result<Option<UiField>> {
+    let target_schema = if prop.is_array {
+        db.get_array_item_schema(&prop.name, schema_title).await?
+    } else {
+        db.get_property_ref_target(&prop.name, schema_title).await?
+    };
+    let Some(target) = target_schema else {
+        return Ok(None);
+    };
+    let source_entity_name = router::strip_suffix(schema_title, "Type");
+    // TS interface name for the parent type to reference, e.g. "WorkerPersonLegalResponse"
+    let ts_type_name = format!(
+        "{}{}Response",
+        codegraph_naming::to_pascal_case(source_entity_name),
+        router::strip_suffix(&target.rust_type_name(), "Type"),
+    );
+    // Schema title for the type generator to resolve sub-fields, e.g. "PersonLegalType"
+    let schema_title_for_ref = target.title.clone();
+    // Strip Rust r# prefix — it is only needed for Rust identifiers,
+    // not for TypeScript / Svelte property access.
+    let ts_name = prop
+        .rust_field_name()
+        .strip_prefix("r#")
+        .unwrap_or(&prop.rust_field_name())
+        .to_string();
+    // Query structured sub-fields so the form generator renders nested
+    // ValueObjects (e.g. JurisdictionType → city, country_code, ...)
+    // using StructuredWrapperField instead of a plain text input.
+    let sub_fields = structured_sub_fields(db, &schema_title_for_ref).await;
+    Ok(Some(UiField {
+        name: ts_name.clone(),
+        label: field_name_to_label(&ts_name),
+        ts_type: ts_type_name,
+        input_type: "text".to_string(),
+        is_required: prop.is_required,
+        is_array: prop.is_array,
+        is_entity_ref: false,
+        is_immutable: false,
+        is_codelist: false,
+        is_range: false,
+        codelist_values: vec![],
+        description: prop.description.clone().unwrap_or_default(),
+        pg_type: prop.pg_column_type().clone(),
+        open_end: false,
+        ref_api_path: None,
+        structured_sub_fields: sub_fields,
+        nested_type_name: Some(schema_title_for_ref),
+        collection: Default::default(),
+        placeholder_ts: String::new(),
+    }))
+}
+
+/// Expands a composite wrapper (e.g. AmountType → amount + amount_currency)
+/// into its constituent UI fields so they appear on forms.
+async fn composite_wrapper_fields(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    schema_title: &str,
+) -> Vec<UiField> {
+    let Ok(comp_cols) = db.get_composite_columns(&prop.name, schema_title).await else {
+        return Vec::new();
+    };
+    let mut fields = Vec::with_capacity(comp_cols.len());
+    for col in &comp_cols {
+        let field = prop.rust_field_name();
+        let base_name = field.strip_prefix("r#").unwrap_or(&field);
+        let field_name = format!("{}{}", base_name, col.suffix);
+        let label = super::form::field_name_to_label(&field_name);
+        let is_codelist = col.dto_rust_type.is_some();
+        let codelist_values = if is_codelist {
+            if let Some(ref dto_type) = col.dto_rust_type {
+                // dto_rust_type is the codelist enum name (e.g., "CurrencyCodeList")
+                // which matches the graph's CodeList node name.
+                db.get_enum_values(dto_type)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|ev| ev.value)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let input_type = if is_codelist {
+            "select".to_string()
+        } else if col.rust_type.contains("Decimal") || col.rust_type.contains("f64") {
+            "number".to_string()
+        } else {
+            "text".to_string()
+        };
+        fields.push(UiField {
+            name: field_name,
+            label,
+            ts_type: "string".to_string(),
+            input_type,
+            is_required: prop.is_required,
+            is_array: false,
+            is_entity_ref: false,
+            is_immutable: false,
+            is_codelist,
+            is_range: false,
+            codelist_values,
+            description: String::new(),
+            pg_type: col.pg_type.clone(),
+            open_end: false,
+            ref_api_path: None,
+            structured_sub_fields: vec![],
+            nested_type_name: None,
+            collection: Default::default(),
+            placeholder_ts: String::new(),
+        });
+    }
+    fields
+}
+
+/// A structured wrapper's field: one JSONB column whose sub-fields ride the
+/// `UiField` for the template to render generically.
+async fn structured_wrapper_field(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    immutable_fields: &[String],
+) -> UiField {
+    // Derive the wrapper schema title from the property's ref_target.
+    // ref_target formats: "../../common/json/base/IdentifierType.json"
+    //                     "#/definitions/IdentifierType"
+    //                     "IdentifierType"
+    let wrapper_schema = prop
+        .ref_target
+        .as_ref()
+        .map(|t| {
+            let last = t.rsplit('/').next().unwrap_or(t.as_str());
+            last.strip_suffix(".json#")
+                .or_else(|| last.strip_suffix(".json"))
+                .unwrap_or(last)
+                .to_string()
+        })
+        .unwrap_or_default();
+
+    let mut field = ui_field_from_property(
+        prop,
+        false, // is_entity_ref
+        false, // is_codelist
+        &[],   // codelist_values
+        immutable_fields,
+        &prop.pg_column_type(),
+        false, // is_range
+        false, // open_end
+    );
+    field.structured_sub_fields = structured_sub_fields(db, &wrapper_schema).await;
+    field
+}
+
+/// The field of a property that maps to one control: a scalar, a codelist, a
+/// range or an entity reference.
+async fn plain_field(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    immutable_fields: &[String],
+) -> UiField {
+    let is_entity_ref = prop.effective_kind() == Some(RefClassificationKind::EntityReference);
+    let is_codelist = matches!(
+        prop.effective_kind(),
+        Some(RefClassificationKind::CodelistReference) | Some(RefClassificationKind::CodelistCheck)
+    );
+
+    let codelist_values = resolve_codelist_values(db, prop, is_codelist).await;
+
+    // A range-typed property's open end is its own range wrapper's
+    // `open_end` (issue #1055) — not the schema's composite range, which
+    // is unrelated to it.
+    let pg_type = prop.pg_column_type().clone();
+    let is_range = pg_type.contains("RANGE");
+    let open_end = is_range && prop.open_end;
+
+    ui_field_from_property(
+        prop,
+        is_entity_ref,
+        is_codelist,
+        &codelist_values,
+        immutable_fields,
+        &pg_type,
+        is_range,
+        open_end,
+    )
+}
+
+/// The API path of the entity a reference targets, for test dependency
+/// creation. `None` when the target or its domain does not resolve.
+async fn entity_ref_api_path(
+    db: &dyn GraphQuerier,
+    prop: &PropertyNode,
+    schema_title: &str,
+    current_domain: Option<&str>,
+    config: &DomainConfig,
+) -> Option<String> {
+    // Prefer the graph-resolved target schema: it handles `.schema.json`
+    // ref stems and filename/title divergence (e.g. `eta.schema.json`
+    // vs title "Estimated Time of Completion") that string parsing
+    // cannot. Fall back to parsing the raw `$ref` string when no graph
+    // edge is recorded.
+    let mut resolved = if prop.is_array {
+        db.get_array_item_schema(&prop.name, schema_title)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        db.get_property_ref_target(&prop.name, schema_title)
+            .await
+            .ok()
+            .flatten()
+    };
+    if resolved.is_none()
+        && let Some(ref target) = prop.ref_target
+    {
+        // Extract the type name from various ref formats:
+        //   "../../common/json/organization.schema.json" -> "organization"
+        //   "../../common/json/OrganizationType.json#"     -> "OrganizationType"
+        //   "#/definitions/AssessmentAccessType"           -> "AssessmentAccessType"
+        //   "SomeType"                                     -> "SomeType"
+        let last_segment = target.rsplit('/').next().unwrap_or(target);
+        let ref_schema_title = last_segment
+            .strip_suffix(".schema.json")
+            .or_else(|| last_segment.strip_suffix(".json#"))
+            .or_else(|| last_segment.strip_suffix(".json"))
+            .unwrap_or(last_segment);
+        if let Ok(Some(ref_schema)) = db
+            .get_schema_in_domain(ref_schema_title, current_domain.unwrap_or(""))
+            .await
+        {
+            resolved = Some(ref_schema);
+        }
+        if resolved.is_none()
+            && let Ok(Some(ref_schema)) = db.get_schema(ref_schema_title).await
+        {
+            resolved = Some(ref_schema);
+        }
+    }
+    // If the resolved schema is in a different domain, check if the
+    // same type exists in the current domain and prefer it.
+    if let (Some(cur_domain), Some(found)) = (current_domain, &resolved)
+        && found.domain.as_deref() != Some(cur_domain)
+        && let Ok(schemas) = db.list_schemas(Some(cur_domain)).await
+        && let Some(same_domain) = schemas.iter().find(|s| s.title == found.title)
+    {
+        resolved = Some(same_domain.clone());
+    }
+    let ref_schema = resolved?;
+    let domain = ref_schema.domain.as_ref()?;
+    Some(format!(
+        "/{}/{}",
+        domain,
+        resolve_path_segment_with_config(None, &ref_schema, config)
+    ))
+}
+
+/// Whether the schema is a codelist of the `common` domain.
+async fn is_common_codelist(
+    db: &dyn GraphQuerier,
+    schema_title: &str,
+    current_domain: Option<&str>,
+) -> bool {
+    let Some(domain) = current_domain else {
+        return false;
+    };
+    domain == "common"
+        && matches!(
+            db.get_schema_in_domain(schema_title, domain).await,
+            Ok(Some(schema)) if schema.is_codelist
+        )
+}
+
+/// The synthetic fields of a codelist entity (an enum-only schema with no
+/// properties): code, display_name and sort_order, so the form renders inputs
+/// and the CRUD tests can create the entity.
+fn codelist_entity_fields() -> Vec<UiField> {
+    let field = |name: &str, label: &str, input_type: &str, is_required: bool| UiField {
+        name: name.to_string(),
+        label: label.to_string(),
+        ts_type: "string".to_string(),
+        input_type: input_type.to_string(),
+        is_required,
+        is_array: false,
+        is_entity_ref: false,
+        is_immutable: false,
+        is_codelist: false,
+        is_range: false,
+        codelist_values: vec![],
+        description: String::new(),
+        pg_type: "TEXT".to_string(),
+        open_end: false,
+        ref_api_path: None,
+        structured_sub_fields: vec![],
+        nested_type_name: None,
+        collection: Default::default(),
+        placeholder_ts: String::new(),
+    };
+    vec![
+        field("code", "Code", "code", true),
+        field("display_name", "Display Name", "text", true),
+        field("sort_order", "Sort Order", "number", false),
+    ]
 }
 
 const PREFERRED_DISPLAY_FIELDS: [&str; 6] = [
