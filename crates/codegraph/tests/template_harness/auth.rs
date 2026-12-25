@@ -321,9 +321,23 @@ async fn test_permission_middleware_generated() {
         "Permission middleware should contain RequiredPermission struct. Got:\n{}",
         permission_file.content
     );
+    // The guard decides: a refused request answers 403, and a JWT caller is
+    // checked against its org role.
+    for expected in [
+        "if !has_permission(&auth_info, &required) {",
+        "AppError::forbidden(",
+        "role_allows(&auth_info.role, &required.resource, &required.action)",
+    ] {
+        assert!(
+            permission_file.content.contains(expected),
+            "Permission middleware should contain `{expected}`. Got:\n{}",
+            permission_file.content
+        );
+    }
+    // API-key scopes are enforced by RLS (#169), never by a lookup per request.
     assert!(
-        !permission_file.content.contains("has_permission"),
-        "Permission middleware should not contain the old has_permission stub. Got:\n{}",
+        !permission_file.content.contains("check_api_key_scope"),
+        "Permission middleware should not look up API-key scopes. Got:\n{}",
         permission_file.content
     );
 }
