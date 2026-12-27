@@ -8,7 +8,11 @@
 	import { page } from '$app/state';
 {% endif %}
 	import {{ entity_name }}Form from '#lib/components/forms/{{ entity_name }}Form.svelte';
+{%- if project.entity_remote_functions %}
+	import { updateItem } from './data.remote';
+{%- else %}
 	import { update{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
+{%- endif %}
 	import { toast } from 'svelte-sonner';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as m from '#lib/paraglide/messages.js';
@@ -39,14 +43,20 @@
 		submitting = true;
 		error = '';
 		try {
-{% if parent and parent.grandparent %}
+{% if project.entity_remote_functions %}			{% if parent and parent.grandparent %}const result = await updateItem({ id: data.item.id, data: formData, grandparentId, parentId{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% elif parent %}const result = await updateItem({ id: data.item.id, data: formData, parentId{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% else %}const result = await updateItem({ id: data.item.id, data: formData{% if lock_version_key %}, version: data.item.{{ lock_version_key }}{% endif %} });{% endif %}
+			if (!result.ok) {
+				error = result.message ?? 'Request failed';
+				toast.error(m.common_update_failed({ entity: '{{ entity_name }}' }));
+				return;
+			}
+{% else %}{% if parent and parent.grandparent %}
 			await update{{ entity_name }}(grandparentId, parentId, data.item.id, formData);
 {% elif parent %}
 			await update{{ entity_name }}(parentId, data.item.id, formData);
 {% else %}
 			await update{{ entity_name }}(data.item.id, formData);
 {% endif %}
-			toast.success(m.common_entity_updated({ entity: '{{ entity_name }}' }));
+{% endif %}			toast.success(m.common_entity_updated({ entity: '{{ entity_name }}' }));
 			goto(`${basePath}/${data.item.id}`);
 		} catch (e) {
 			error = (e as Error).message;

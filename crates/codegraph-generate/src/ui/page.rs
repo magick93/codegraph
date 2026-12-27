@@ -562,12 +562,12 @@ impl EntityGenerator for UiPageGenerator {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
         {
-            let template = if project.codegen.entity_remote_functions {
-                "ui/child_section_component_remote.tera"
-            } else {
-                "ui/child_section_component.tera"
-            };
-            let content = render_template_with_project(tera, template, &ctx, project)?;
+            let content = render_template_with_project(
+                tera,
+                "ui/child_section_component.tera",
+                &ctx,
+                project,
+            )?;
             files.push(GeneratedFile {
                 path: self
                     .output_dir
@@ -885,12 +885,7 @@ fn emit_ui_pages(
 
     // Detail page
     if ctx.has_read {
-        let page_template = if remote {
-            "ui/detail_page_remote.tera"
-        } else {
-            "ui/detail_page.tera"
-        };
-        let content = render_template_with_project(tera, page_template, ctx, project)?;
+        let content = render_template_with_project(tera, "ui/detail_page.tera", ctx, project)?;
         files.push(GeneratedFile {
             path: routes_dir
                 .join(format!("[{}]", ctx.param_name))
@@ -927,8 +922,6 @@ fn emit_ui_pages(
     if ctx.has_create {
         let page_template = if tanstack {
             "ui/form_page_tanstack.tera"
-        } else if remote {
-            "ui/form_page_remote.tera"
         } else {
             "ui/form_page.tera"
         };
@@ -943,8 +936,6 @@ fn emit_ui_pages(
     if ctx.has_update {
         let page_template = if tanstack {
             "ui/edit_page_tanstack.tera"
-        } else if remote {
-            "ui/edit_page_remote.tera"
         } else {
             "ui/edit_page.tera"
         };
@@ -1582,13 +1573,15 @@ mod ux_child_section_template_tests {
     /// type error and the delete affordance had no server plane.
     #[test]
     fn remote_child_section_component_declares_the_ondelete_callback() {
+        let mut remote_project = ProjectConfig::default();
+        remote_project.codegen.entity_remote_functions = true;
         let tera = crate::template_engine::create_tera(std::path::Path::new("."))
             .expect("embedded templates");
         let remote = crate::render_template_with_project(
             &tera,
-            "ui/child_section_component_remote.tera",
+            "ui/child_section_component.tera",
             &detail_ctx(true),
-            &ProjectConfig::default(),
+            &remote_project,
         )
         .expect("remote child section component renders");
         assert!(
@@ -1611,9 +1604,9 @@ mod ux_child_section_template_tests {
         // And the remote detail page wires it.
         let page = crate::render_template_with_project(
             &tera,
-            "ui/detail_page_remote.tera",
+            "ui/detail_page.tera",
             &detail_ctx(true),
-            &ProjectConfig::default(),
+            &remote_project,
         )
         .expect("remote detail page renders");
         assert!(page.contains("onDelete={deleteSubTaskType}"), "{page}");

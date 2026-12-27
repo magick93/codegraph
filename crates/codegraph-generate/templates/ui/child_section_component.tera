@@ -5,8 +5,8 @@
 	import { goto } from '$app/navigation';
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
-	import { apiDelete } from '#lib/api/client.ts';
-	import { toast } from 'svelte-sonner';
+{% endraw %}{% if not project.entity_remote_functions %}{% raw %}	import { apiDelete } from '#lib/api/client.ts';
+{% endraw %}{% endif %}{% raw %}	import { toast } from 'svelte-sonner';
 	import * as m from '#lib/paraglide/messages.js';
 
 	interface Props<T extends { id: string }> {
@@ -31,7 +31,8 @@
 		primaryActions: { action: string; label: string }[];
 		confirmDelete: boolean;
 		onRefresh: () => Promise<void>;
-		onManage: (domain: string, pathSegment: string, childId: string) => void;
+{% endraw %}{% if project.entity_remote_functions %}{% raw %}		onDelete: (childId: string) => Promise<{ ok: boolean; message?: string }>;
+{% endraw %}{% endif %}{% raw %}		onManage: (domain: string, pathSegment: string, childId: string) => void;
 	}
 
 	let {
@@ -56,7 +57,8 @@
 		primaryActions,
 		confirmDelete,
 		onRefresh,
-		onManage,
+{% endraw %}{% if project.entity_remote_functions %}{% raw %}		onDelete,
+{% endraw %}{% endif %}{% raw %}		onManage,
 	}: Props<T> = $props();
 
 	// One accordion section per component instance (the parent page no
@@ -71,8 +73,12 @@
 
 	async function performDelete(childId: string) {
 		try {
-			await apiDelete(`/${domain}/${pathSegment}/${childId}`);
-			toast.success(m.common_child_deleted());
+{% endraw %}{% if project.entity_remote_functions %}{% raw %}			const result = await onDelete(childId);
+			if (!result.ok) {
+				throw new Error(result.message ?? 'Request failed');
+			}
+{% endraw %}{% else %}{% raw %}			await apiDelete(`/${domain}/${pathSegment}/${childId}`);
+{% endraw %}{% endif %}{% raw %}			toast.success(m.common_child_deleted());
 			await onRefresh();
 		} catch (e) {
 			toast.error(m.common_delete_failed({ error: (e as Error).message }));

@@ -287,3 +287,88 @@ action "AddLine" {
         "the page's route must be the mounted one:\n{router}"
     );
 }
+
+/// The TanStack form layer refreshes the page after a child add too, whether
+/// the form is typed (a TanStack form) or not.
+#[tokio::test]
+async fn tanstack_pages_refresh_after_a_child_add() {
+    let fixture = write_root_guard_fixture();
+    let root = fixture.config.parent().unwrap().to_path_buf();
+    let ifml = root.join("app.ifml");
+    fs::write(
+        &ifml,
+        r#"domain "payroll" { schema "payroll"; }
+
+view "Typed" {
+    params { payRunId: Uuid };
+    component "typed" {
+        type: form;
+        data: PayRunLineType;
+        field quantity -> input number { required: true; }
+        on save -> action("AddLine");
+    }
+}
+
+view "Untyped" {
+    params { payRunId: Uuid };
+    component "untyped" {
+        type: form;
+        data: PayRunLineType;
+        fields: [quantity];
+        on save -> action("AddLine");
+    }
+}
+
+action "AddLine" { target: PayRunLineType; }
+"#,
+    )
+    .unwrap();
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles.toml");
+    let profiles = root.join("profiles.toml");
+    let client_plane = fs::read_to_string(workspace).unwrap().replace(
+        "ifml_remote_functions = true",
+        "ifml_remote_functions = false",
+    );
+    fs::write(&profiles, client_plane).unwrap();
+    let out = tempdir();
+    let frameworks = vec!["svelte".to_string()];
+    codegraph::driver::run(codegraph::driver::RunArgs {
+        config_path: &fixture.config,
+        output: out.path(),
+        sources: codegraph::driver::SourceArgs {
+            mox_files: std::slice::from_ref(&fixture.mox),
+            ddd_files: std::slice::from_ref(&fixture.ddd),
+            actor_files: std::slice::from_ref(&fixture.actor),
+            ifml_files: std::slice::from_ref(&ifml),
+            ..Default::default()
+        },
+        generation: codegraph::driver::GenerationArgs {
+            ifml_framework: &frameworks,
+            ..Default::default()
+        },
+        execution: codegraph::driver::ExecutionArgs {
+            profiles_config_path: Some(profiles),
+            no_post_gen: true,
+            ..Default::default()
+        },
+    })
+    .await
+    .expect("generation must succeed");
+
+    for (view, typed) in [("typed", true), ("untyped", false)] {
+        let page = read(
+            &out.path()
+                .join(format!("ui/src/routes/(views)/{view}/+page.svelte")),
+        );
+        assert_eq!(page.contains("createAppForm(() =>"), typed, "{page}");
+        let post = position(&page, "/actions/add_line`");
+        assert!(
+            page[post..].contains("await invalidateAll();"),
+            "`{view}` must refresh after the add:\n{page}"
+        );
+        assert!(
+            page.contains("body?.error?.message ?? body?.message"),
+            "the API's error is an object; the page shows its message:\n{page}"
+        );
+    }
+}

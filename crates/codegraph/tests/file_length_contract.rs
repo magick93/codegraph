@@ -78,10 +78,6 @@ const ALLOWED_TEMPLATES_OVER_LIMIT: &[(&str, &str)] = &[
         "IFML page rendering; split per component kind",
     ),
     (
-        "crates/codegraph-generate/templates/ifml/svelte/page_tanstack.tera",
-        "TanStack form variant; split per component kind",
-    ),
-    (
         "crates/codegraph-generate/templates/scaffold/server.tera",
         "app server wiring; split per plane",
     ),

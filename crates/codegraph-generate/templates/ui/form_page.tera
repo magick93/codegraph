@@ -8,7 +8,11 @@
 	import { page } from '$app/state';
 {% endif %}
 	import {{ entity_name }}Form from '#lib/components/forms/{{ entity_name }}Form.svelte';
+{%- if project.entity_remote_functions %}
+	import { createItem } from './data.remote';
+{%- else %}
 	import { create{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
+{%- endif %}
 	import { toast } from 'svelte-sonner';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as m from '#lib/paraglide/messages.js';
@@ -32,14 +36,20 @@
 		submitting = true;
 		error = '';
 		try {
-{% if parent and parent.grandparent %}
+{% if project.entity_remote_functions %}			{% if parent and parent.grandparent %}const result = await createItem({ data: formData, grandparentId, parentId });{% elif parent %}const result = await createItem({ data: formData, parentId });{% else %}const result = await createItem({ data: formData });{% endif %}
+			if (!result.ok) {
+				error = result.message ?? 'Request failed';
+				toast.error(m.common_create_failed({ entity: '{{ entity_name }}' }));
+				return;
+			}
+{% else %}{% if parent and parent.grandparent %}
 			const result = await create{{ entity_name }}(grandparentId, parentId, formData);
 {% elif parent %}
 			const result = await create{{ entity_name }}(parentId, formData);
 {% else %}
 			const result = await create{{ entity_name }}(formData);
 {% endif %}
-			toast.success(m.common_entity_created({ entity: '{{ entity_name }}' }));
+{% endif %}			toast.success(m.common_entity_created({ entity: '{{ entity_name }}' }));
 			goto(`${basePath}/${result.id}`);
 		} catch (e) {
 			error = (e as Error).message;

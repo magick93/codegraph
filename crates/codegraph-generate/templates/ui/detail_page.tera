@@ -8,38 +8,87 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
+{% if project.entity_remote_functions %}{% if has_delete %}
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
-{% if has_workflow %}
-	import WorkflowPanel from '#lib/components/ui/WorkflowPanel.svelte';
-	import { transition{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
 {% endif %}
+{% else %}	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
+{% endif %}{% if has_workflow %}
+	import WorkflowPanel from '#lib/components/ui/WorkflowPanel.svelte';
+{% if project.entity_remote_functions %}	import { transitionItem } from './data.remote';
+{% if project.ui_live_queries %}
+	import { browser } from '$app/env';
+	import { getWorkflowLive } from './data.remote';
+{% endif %}
+{% else %}	import { transition{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
+{% endif %}{% endif %}
 {%- for ext in detail_extensions %}
 	import {{ ext.component }} from '#lib/components/extensions/{{ ext.component }}.svelte';
 {%- endfor %}
 {% if has_delete %}
-	import { delete{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
-{% endif %}
+{% if project.entity_remote_functions %}	import { deleteItem } from './data.remote';
+{% else %}	import { delete{{ entity_name }} } from '#lib/stores/{{ domain }}_{{ module_name }}.ts';
+{% endif %}{% endif %}
 {% if has_child_sections %}
-	import { onMount } from 'svelte';
-	import { entityNavigation, pushChild, popTo, resetNavigation, markDirty, clearDirty } from '#lib/stores/entity-navigation.ts';
-	import { apiGet } from '#lib/api/client.ts';
-	import ChildSection from '#lib/components/ChildSection.svelte';
+{% if not project.entity_remote_functions %}	import { onMount } from 'svelte';
+{% endif %}	import { entityNavigation, pushChild, popTo, resetNavigation, markDirty, clearDirty } from '#lib/stores/entity-navigation.ts';
+{% if project.entity_remote_functions %}	import { invalidateAll } from '$app/navigation';
+{% for section in child_sections %}
+	import { delete{{ section.entity_name }}Child } from './data.remote';
+{% endfor %}
+{% else %}	import { apiGet } from '#lib/api/client.ts';
+{% endif %}	import ChildSection from '#lib/components/ChildSection.svelte';
 {% endif %}
 	import { TimeAgo } from '@{{ project.ui_package_scope }}/entities';
 	import { toast } from 'svelte-sonner';
 	import * as m from '#lib/paraglide/messages.js';
 	import * as fmt from '#lib/format.ts';
-	import type { {{ entity_name }}Response{% if has_child_sections %}{% for section in child_sections %}, {{ section.entity_name }}Response{% endfor %}{% endif %} } from '#lib/api/types.ts';
+	import type { {{ entity_name }}Response{% if has_child_sections %}{% for section in child_sections %}, {{ section.entity_name }}Response{% endfor %}{% endif %} } from '#lib/api/types.ts';{% if project.entity_remote_functions and media_fields %}
+	// Media plane (issue #633): the fallback upload control is
+	// transport-agnostic — the page supplies the server-side commands
+	// (`upload{Field}` / `remove{Field}`) so the bytes never ride a client
+	// credential. The display URL arrives from the load (the media route
+	// 307s to the provider's signed URL, resolvable server-side only).
+	import MediaField from '#lib/media/MediaField.svelte';
+	import { {% for mf in media_fields %}upload{{ mf.pascal }}, remove{{ mf.pascal }}, {% endfor %}} from './data.remote';{% endif %}
 
 	interface Props {
 		data: {
-			item: {{ entity_name }}Response;
+			item: {{ entity_name }}Response;{% if project.entity_remote_functions and media_fields %}
+			media?: Record<string, { url: string | null }>;{% endif %}{% if project.entity_remote_functions and has_child_sections %}
+			children: Record<string, unknown[]>;{% endif %}
 		};
 	}
 
 	let { data }: Props = $props();
 	let item = $state(data.item);
-{% if parent and parent.grandparent %}
+{% if project.entity_remote_functions and media_fields %}
+	// Media control inputs (issue #633): the per-field spec mirrors the
+	// domain's `[media]` table, so the browser-side pre-flight rejects the
+	// same mime/size the route does.
+	const mediaSpecs = {
+{% for mf in media_fields %}
+		{{ mf.field }}: { field: '{{ mf.field }}', accept: [{% for a in mf.accept %}'{{ a }}'{% if not loop.last %}, {% endif %}{% endfor %}], maxBytes: {{ mf.max_bytes }} },
+{% endfor %}
+	};
+
+{% for mf in media_fields %}
+	async function uploadMedia{{ mf.pascal }}(id: string, file: File) {
+		const result = await upload{{ mf.pascal }}({ id, file });
+		if (!result.ok) {
+			throw new Error(result.message);
+		}
+		return { key: result.key ?? '', url: result.url };
+	}
+
+	async function removeMedia{{ mf.pascal }}(id: string): Promise<void> {
+		const result = await remove{{ mf.pascal }}({ id });
+		if (!result.ok) {
+			throw new Error(result.message);
+		}
+	}
+
+{% endfor %}
+{% endif %}{% if parent and parent.grandparent %}
 	const grandparentId = $derived(page.params.{{ parent.grandparent.param_name }});
 	const parentId = $derived(page.params.{{ parent.param_name }});
 	const basePath = $derived(`/{{ parent.grandparent.domain }}/{{ parent.grandparent.path_segment }}/${grandparentId}/{{ parent.path_segment }}/${parentId}/{{ path_segment }}`);
@@ -56,11 +105,20 @@
 {% if has_workflow %}
 	let transitioning = $state(false);
 {% endif %}
-{% if has_child_sections %}
+{% if project.entity_remote_functions %}{% if project.ui_live_queries and has_workflow %}
+	// Live workflow state (issue #574 S4c): the query.live instance polls
+	// the /workflow read every 5s on the client; the load payload is the
+	// SSR fallback (the instance is browser-only — kit does not start
+	// streams during SSR).
+	const wfLive = browser ? getWorkflowLive(item.id) : null;
+	const workflowState = $derived(wfLive?.current ?? item.workflow_state);
+{% endif %}
+{% endif %}{% if has_child_sections %}
 {% for section in child_sections %}
-	let {{ section.module_name }}Items = $state<{{ section.entity_name }}Response[]>([]);
-{% endfor %}
-
+{% if project.entity_remote_functions %}	let {{ section.module_name }}Items = $state<{{ section.entity_name }}Response[]>((data.children?.['{{ section.module_name }}'] ?? []) as {{ section.entity_name }}Response[]);
+{% else %}	let {{ section.module_name }}Items = $state<{{ section.entity_name }}Response[]>([]);
+{% endif %}{% endfor %}
+{% if not project.entity_remote_functions %}
 	async function loadChildren() {
 {% for section in child_sections %}
 		try {
@@ -71,7 +129,7 @@
 		}
 {% endfor %}
 	}
-
+{% endif %}
 	function manageChild(domain: string, pathSegment: string, childId: string) {
 		pushChild(
 			{
@@ -89,23 +147,43 @@
 		goto(`/${domain}/${pathSegment}/${childId}`);
 	}
 
-	onMount(() => {
+{% if project.entity_remote_functions %}	async function refreshChildren(): Promise<void> {
+		await invalidateAll();
+{% for section in child_sections %}
+		{{ section.module_name }}Items = (data.children?.['{{ section.module_name }}'] ?? []) as {{ section.entity_name }}Response[];
+{% endfor %}
+	}
+{% for section in child_sections %}
+
+	async function delete{{ section.entity_name }}(childId: string): Promise<{ ok: boolean; message?: string }> {
+		const result = await delete{{ section.entity_name }}Child({ childId, parentId: item.id });
+		if (!result.ok) {
+			toast.error(m.common_delete_failed({ error: result.message ?? 'Request failed' }));
+		}
+		return result;
+	}
+{% endfor %}
+{% else %}	onMount(() => {
 		loadChildren();
 	});
-{% endif %}
+{% endif %}{% endif %}
 
 {% if has_delete %}
 	async function handleDelete() {
 		deleting = true;
 		try {
-{% if parent and parent.grandparent %}
+{% if project.entity_remote_functions %}			{% if parent and parent.grandparent %}const result = await deleteItem({ id: item.id, grandparentId, parentId });{% elif parent %}const result = await deleteItem({ id: item.id, parentId });{% else %}const result = await deleteItem({ id: item.id });{% endif %}
+			if (!result.ok) {
+				throw new Error(result.message ?? 'Request failed');
+			}
+{% else %}{% if parent and parent.grandparent %}
 			await delete{{ entity_name }}(grandparentId, parentId, item.id);
 {% elif parent %}
 			await delete{{ entity_name }}(parentId, item.id);
 {% else %}
 			await delete{{ entity_name }}(item.id);
 {% endif %}
-			toast.success(m.common_entity_deleted({ entity: '{{ entity_name }}' }));
+{% endif %}			toast.success(m.common_entity_deleted({ entity: '{{ entity_name }}' }));
 			goto(basePath);
 		} catch (e) {
 			toast.error(m.common_delete_failed({ error: (e as Error).message }));
@@ -120,14 +198,19 @@
 	async function handleTransition(targetState: string) {
 		transitioning = true;
 		try {
-{% if parent and parent.grandparent %}
+{% if project.entity_remote_functions %}			{% if parent and parent.grandparent %}const result = await transitionItem({ id: item.id, to: targetState, grandparentId, parentId });{% elif parent %}const result = await transitionItem({ id: item.id, to: targetState, parentId });{% else %}const result = await transitionItem({ id: item.id, to: targetState });{% endif %}
+			if (!result.ok) {
+				throw new Error(result.message ?? 'Request failed');
+			}
+			const ws = result.state;
+{% else %}{% if parent and parent.grandparent %}
 			const ws = await transition{{ entity_name }}(grandparentId, parentId, item.id, targetState);
 {% elif parent %}
 			const ws = await transition{{ entity_name }}(parentId, item.id, targetState);
 {% else %}
 			const ws = await transition{{ entity_name }}(item.id, targetState);
 {% endif %}
-			item.workflow_state = {
+{% endif %}			item.workflow_state = {
 				current_state: ws.current_state,
 				is_terminal: ws.is_terminal,
 				available_transitions: ws.available_transitions,
@@ -198,6 +281,17 @@
 	</div>
 
 {% if has_workflow %}
+{% if project.entity_remote_functions and project.ui_live_queries %}
+{% raw %}
+	{#if workflowState}
+		<WorkflowPanel
+			state={workflowState}
+			onTransition={handleTransition}
+			loading={transitioning}
+		/>
+	{/if}
+{% endraw %}
+{% else %}
 {% raw %}
 	{#if item.workflow_state}
 		<WorkflowPanel
@@ -207,6 +301,7 @@
 		/>
 	{/if}
 {% endraw %}
+{% endif %}
 {% endif %}
 
 	<!-- Fields -->
@@ -242,7 +337,7 @@
 {% elif field.structured_sub_fields | length > 0 and field.is_array %}
 {% if field.nested_type_name %}						{% raw %}{#if Array.isArray(item.{% endraw %}{{ field.name }}{% raw %}) && item.{% endraw %}{{ field.name }}{% raw %}.length > 0}
 							<ul class="list-disc list-inside">
-								{#each (item.{% endraw %}{{ field.name }}{% raw %} as {% endraw %}{{ field.nested_type_name }}{% raw %}Response[]) as id}
+								{#each (item.{% endraw %}{{ field.name }}{% raw %} as Array<Record<string, unknown>>) as id}
 									<li>{fmt.format{% endraw %}{{ field.nested_type_name | pascal_case }}{% raw %}(id)}{#if 'schemeId' in id && id.schemeId} <span class="text-muted-foreground text-xs">({id.schemeId})</span>{/if}</li>
 								{/each}
 							</ul>
@@ -291,7 +386,28 @@
 	<div data-testid="{{ ext.name }}" class="space-y-4">
 		<{{ ext.component }} entityId={item.id} />
 	</div>
-{%- endfor %}
+{%- endfor %}{% if project.entity_remote_functions and media_fields %}
+	<!-- Media (issue #633): one upload control + display slot per media
+	     field. The control owns the testid family; the display URL comes
+	     from the server-side load (signed provider URL) or the upload
+	     result. -->
+	<Card.Root>
+		<Card.Header>
+			<Card.Title>Media</Card.Title>
+		</Card.Header>
+		<Card.Content class="space-y-4">
+{% for mf in media_fields %}
+			<MediaField
+				spec={mediaSpecs.{{ mf.field }}}
+				upload={uploadMedia{{ mf.pascal }}}
+				remove={removeMedia{{ mf.pascal }}}
+				entityId={item.id}
+				initialUrl={data.media?.['{{ mf.field }}']?.url ?? null}
+				label="{{ mf.label }}"
+			/>
+{% endfor %}
+		</Card.Content>
+	</Card.Root>{% endif %}
 
 {% if has_child_sections %}
 	<!-- Child sections -->
@@ -316,7 +432,7 @@
 				actionEditTid="{{ section.tid.action_edit }}"
 				actionDeleteTid="{{ section.tid.action_delete }}"
 				manageBtnTid="{{ section.tid.manage_btn }}"
-				hasChildren={{ section.has_children }}
+				hasChildren={% raw %}{{% endraw %}{{ section.has_children }}{% raw %}}{% endraw %}
 				deleteDialogTid="{{ section.tid.delete_dialog }}"
 				deleteDialogConfirmTid="{{ section.tid.delete_dialog_confirm }}"
 {% if ux_actions %}
@@ -328,8 +444,10 @@
 				primaryActions={[]}
 				confirmDelete={false}
 {% endif %}
-				onRefresh={loadChildren}
-				onManage={manageChild}
+{% if project.entity_remote_functions %}				onRefresh={refreshChildren}
+			onDelete={delete{{ section.entity_name }}}
+{% else %}				onRefresh={loadChildren}
+{% endif %}				onManage={manageChild}
 			/>
 {% endfor %}
 		</Card.Content>

@@ -6322,7 +6322,7 @@ the proven #573 IFML pattern:
   UX + `goto(result.id)`; detail transition/delete through commands; list
   ux-delete through `deleteItem`; child sections hydrate from the detail
   load and delete through the `onDelete` callback prop
-  (`child_section_component_remote.tera` — the apiDelete plane is gone).
+  (`child_section_component.tera` under the flag — the apiDelete plane is gone).
 - **Retirements under the flag**: the entity store generator emits
   nothing (`ui/store.rs` early-return); `api_client.tera` loses the
   public-key import/fallback (the shell plane's `apiClient.baseUrl` keeps
@@ -6469,7 +6469,7 @@ worse: the gate that was meant to catch it **could not fail**.
   `ux_delete && has_delete` — an entity with list/read/update and no delete
   imported a non-existent export (Rollup `MISSING_EXPORT`). Import gates
   now follow the emission rule; `invalidateAll`/`AlertDialog`/`DropdownMenu`
-  follow their real use sites, and `detail_page_remote` gates `AlertDialog`
+  follow their real use sites, and the remote detail page gates `AlertDialog`
   on `has_delete`.
 - **Class 2 (`kit 3 arity`) — wider than `query.live`**: `query.live`
   needs the `'unchecked'` first argument for an input-taking stream; a
@@ -6495,7 +6495,7 @@ worse: the gate that was meant to catch it **could not fail**.
   `<form.ResetButton>` resolves to undefined — the generated form now
   renders the reset affordance INLINE against its own form instance (same
   markup/testid); the registration stays for consumer code. (b)
-  `child_section_component_remote.tera` existed but `page.rs` ALWAYS
+  a remote component template existed but `page.rs` ALWAYS
   emitted the non-remote component while the remote page passes
   `onDelete` — every remote details page with child sections was a type
   error; selected under the flag now.
@@ -6559,7 +6559,7 @@ absent = byte-identical, variant selection in Rust):
   and map the API's 422 `VALIDATION_ERROR` `details: [{field,message}]` onto
   the matching fields (`ui/remote.rs` flag-gated `fieldErrors` fail legs —
   the UI finally consumes per-field server errors).
-- **`ifml_tanstack_forms`** (IFML plane): `page_tanstack.tera` variant over
+- **`ifml_tanstack_forms`** (IFML plane): `page.tera` with the `_tanstack_submit.tera` / `_tanstack_form.tera` includes, over
   whatever transport the #573 flag selects (remote command or client fetch);
   `ifml/zod_glue.rs` lowers the DSL `validations` Expression subset
   (`len(x)`/numeric comparisons/`minItems`/`maxItems` — unsupported forms
@@ -11845,6 +11845,20 @@ and the FK column to each parent.
   that older sections name.
 - Gates: `cargo test -p codegraph --test route_topology_tests` and the
   `route_topology::tests` unit tests.
+
+### UI template variants
+
+A page has one template; a feature flag selects blocks inside it
+(`{% if project.entity_remote_functions %}`, `comp.tanstack`), never a forked
+copy of the file. Forks drift: `page_tanstack.tera` had lost the child-add
+refresh and the validation-only submit. Still forked: the entity create/edit
+pages' TanStack wrappers (`*_page_tanstack.tera`) and the
+`settings_webhook*_remote.tera` pages.
+
+- A consumer `--template-dir` override of a removed name
+  (`ifml/svelte/page_tanstack.tera`, `ui/{detail,edit,form}_page_remote.tera`,
+  `ui/child_section_component_remote.tera`) no longer applies; override the
+  unsuffixed template.
 
 ### Class names and schema titles
 

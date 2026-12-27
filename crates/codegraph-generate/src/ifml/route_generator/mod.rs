@@ -244,11 +244,7 @@ impl GlobalGenerator for IfmlRouteGenerator {
             false
         };
 
-        let page_template = if tanstack {
-            format!("ifml/{}/page_tanstack.tera", self.framework)
-        } else {
-            format!("ifml/{}/page.tera", self.framework)
-        };
+        let page_template = format!("ifml/{}/page.tera", self.framework);
         let load_template = format!("ifml/{}/page_load.tera", self.framework);
 
         // Remote-functions data plane (issue #557): svelte-only (the

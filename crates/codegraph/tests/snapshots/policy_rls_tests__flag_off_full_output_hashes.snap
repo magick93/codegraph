@@ -905,7 +905,7 @@ ui/src/routes/(app)/recruiting/applications/new/+page.svelte: 478759bba1db2fda81
 ui/src/routes/(app)/recruiting/candidate/+page.server.ts: 5a499d6197810b941929d450b2ef35ef335fd78c21a88aca59d835974209cba3
 ui/src/routes/(app)/recruiting/candidate/+page.svelte: 0caa590226261e94b0b1b72ec906167248257ae448b1327306204275c59cf45d
 "ui/src/routes/(app)/recruiting/candidate/[candidate_id]/+page.server.ts": 6c992883d48f232d3673ffb9dc8d6bfc8cdd229328c14c5d18fb54a396584523
-"ui/src/routes/(app)/recruiting/candidate/[candidate_id]/+page.svelte": 68f2794eeacde939ec27071feab2d2afac56615dd05ef264d1fe3affba763973
+"ui/src/routes/(app)/recruiting/candidate/[candidate_id]/+page.svelte": 46662f4f65d7ade01d1c16f7caec41a3ea6a1e0b4536dbc6a8b75992e4341fa7
 "ui/src/routes/(app)/recruiting/candidate/[candidate_id]/edit/+page.server.ts": 8f412d11826625a1e6e756d2fa983f49c0b7bb3e6bd0a604cb2e8ac37642eb5b
 "ui/src/routes/(app)/recruiting/candidate/[candidate_id]/edit/+page.svelte": 2e22369e62f3071f5d86d89ba54bd774a63528745ad0be8d8c7d0755221c1ffb
 ui/src/routes/(app)/recruiting/candidate/new/+page.svelte: c2ae8894f4ef4c64236f2d5ed64220f509d28872f0a71c762e101ef22b0e5cf4

@@ -193,7 +193,7 @@
 				actionEditTid="sub_task-action-edit"
 				actionDeleteTid="sub_task-action-delete"
 				manageBtnTid="manage-sub_task-btn"
-				hasChildren=true
+				hasChildren={true}
 				deleteDialogTid="sub_task-delete-dialog"
 				deleteDialogConfirmTid="sub_task-delete-dialog-confirm"
 
