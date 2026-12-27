@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::ddd::service_ops::BodyRenderContext;
 use crate::error::Result;
 use crate::render_template_with_project;
+use crate::route_topology::{CHILD, NestingRules};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
@@ -401,11 +402,13 @@ async fn router_context(
     nest_entities(
         &mut entities,
         &title_to_entity_idx,
-        &authored,
-        config,
-        domain,
+        &NestingRules {
+            config,
+            domain,
+            authored: &authored,
+            candidates: parent_candidates,
+        },
         entity_titles,
-        parent_candidates,
     );
 
     warn_deep_nesting(&entities, &titles, parent_candidates);
@@ -564,70 +567,37 @@ async fn router_entity(
     })
 }
 
-/// Populates the parent/child relationships, first match wins:
-///
-/// 0. AUTHORED aggregate boundaries (issue #666 slice 4b): an authored member
-///    nests under its authored root. Undecided boundaries assign nothing
-///    (byte-identical).
-/// 1. Manual config from domains.toml (role/parent/parent_ref). A class
-///    PROVEN root by an authored membership skips it — the authored root
-///    verdict wins over a config child declaration.
-/// 2. Graph-detected parent candidates.
+/// Populates the parent/child relationships by the nesting rule
+/// ([`NestingRules::parent_of`]) over the entities this router mounts.
 fn nest_entities(
     entities: &mut [RouterEntity],
     title_to_entity_idx: &HashMap<String, usize>,
-    authored: &crate::ddd::aggregate::AuthoredBoundaryIndex,
-    config: &DomainConfig,
-    domain: &str,
+    rules: &NestingRules<'_>,
     entity_titles: &[String],
-    parent_candidates: &[ParentCandidate],
 ) {
-    crate::ddd::aggregate::apply_authored_nesting(
-        authored,
-        config,
-        domain,
-        entities,
-        title_to_entity_idx,
-        parent_candidates,
-    );
-
     // Looked up by title: hyphenated schema titles like "LER-RSType"
     // (rust_type_name "LERRS") would fail via strip_type_suffix.
-    let pair = |child: &str, parent: &str| {
-        Some((
-            *title_to_entity_idx.get(child)?,
-            *title_to_entity_idx.get(parent)?,
-        ))
-    };
+    let mut hops = Vec::new();
     for title in entity_titles {
-        if authored.proven_root(title) {
+        let Some(&ci) = title_to_entity_idx.get(title) else {
             continue;
+        };
+        // An authored boundary may prove a configured child an aggregate root.
+        if entities[ci].role == CHILD {
+            entities[ci].role = rules.declared_role(title).to_string();
         }
-        if let Some(ec) = config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(title))
-            && ec.role.as_deref() == Some("child")
-            && let Some(parent_title) = &ec.parent
-            && let Some((ci, pi)) = pair(title, parent_title)
-            && entities[ci].parent.is_none()
-        {
-            let parent_name = strip_suffix(parent_title, &config.defaults.type_suffix);
-            let fk_column = ec
-                .parent_ref
-                .clone()
-                .unwrap_or_else(|| format!("{}_id", codegraph_naming::to_snake_case(parent_name)));
-            nest_child(entities, ci, pi, fk_column);
+        if let Some(hop) = rules.parent_of(title, |parent| {
+            title_to_entity_idx.get(parent).is_some_and(|&pi| pi != ci)
+        }) {
+            hops.push((ci, title_to_entity_idx[&hop.parent_title], hop));
         }
     }
-
-    for pc in parent_candidates {
-        if let Some((ci, pi)) = pair(&pc.child_title, &pc.parent_title)
-            && entities[ci].parent.is_none()
-            && entities[ci].role != "root"
-        {
-            let fk_column = crate::fk_column_for_candidate(pc, &config.defaults.type_suffix);
-            nest_child(entities, ci, pi, fk_column);
+    // A parent lists its children by the strength of their declaration, then
+    // in generation (or candidate) order.
+    hops.sort_by_key(|(_, _, hop)| hop.source);
+    for (ci, pi, hop) in hops {
+        if entities[ci].parent.is_none() {
+            nest_child(entities, ci, pi, hop.fk_column);
         }
     }
 }

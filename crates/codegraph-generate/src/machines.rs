@@ -805,9 +805,10 @@ async fn schema_domain(db: &dyn GraphQuerier, title: &str) -> Option<String> {
 /// loaders) and the parent reference (which emits `find_by_id_scoped`).
 /// `nested_route` is the route fact: the workflow and read-model planes
 /// mount the entity under its parent, so the handler has the parent id the
-/// scoped loader needs. It comes from the workflow plane's own
-/// [`crate::api::workflow_action::resolve_route_role`], so the loader
-/// decision and the emitted route shape cannot disagree. `None` when the
+/// scoped loader needs. It comes from the
+/// [`RouteTopology`](crate::route_topology::RouteTopology) those planes
+/// render from, so the loader decision and the emitted route shape cannot
+/// disagree. `None` when the
 /// graph carries no schema for the title in `domain`.
 async fn machine_read_model_loader_facts(
     db: &dyn GraphQuerier,
@@ -836,21 +837,17 @@ async fn machine_read_model_loader_facts(
     )
     .await
     .is_some();
-    let route_cfg = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(machine_title));
     let nested_route = has_parent_ref
-        && crate::api::workflow_action::resolve_route_role(
+        && crate::route_topology::RouteTopology::resolve(
             db,
             config,
             domain,
             machine_title,
-            route_cfg,
             &parent_candidates,
         )
         .await
-            == "child";
+        .ok()?
+        .is_child();
     Some(LoaderFacts {
         has_read,
         has_parent_ref,

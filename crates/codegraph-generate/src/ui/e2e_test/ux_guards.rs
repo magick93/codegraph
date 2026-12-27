@@ -118,9 +118,16 @@ impl UiE2eTestGenerator {
             if other_segment != path_segment {
                 continue;
             }
-            let (other_parent, _) = self
-                .resolve_parent_info(db, config, domain, &other.title, other_cfg)
-                .await;
+            let route = crate::route_topology::RouteTopology::resolve(
+                db,
+                config,
+                domain,
+                &other.title,
+                &self.parent_candidates,
+            )
+            .await
+            .ok()?;
+            let other_parent = UiParentInfo::from_route(&route, domain);
             if list_route(domain, &other_segment, other_parent.as_ref()) == mine {
                 return Some(other.title);
             }

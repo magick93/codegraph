@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
-use crate::api::api_model::resolve_path_segment_with_config;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
@@ -451,10 +450,15 @@ impl EntityGenerator for UiPageGenerator {
         .await?;
         self.report_ux_diagnostics(&ux_diag);
 
-        // Resolve parent info for child entities.
-        // Manual config takes priority over graph detection.
-        let parent =
-            resolve_parent_info(&self.parent_candidates, db, config, &domain, schema_title).await;
+        let route = crate::route_topology::RouteTopology::resolve(
+            db,
+            config,
+            &domain,
+            schema_title,
+            &self.parent_candidates,
+        )
+        .await?;
+        let parent = UiParentInfo::from_route(&route, &domain);
 
         let detail_extensions = entity_cfg
             .map(|ec| {
@@ -773,116 +777,6 @@ async fn resolve_ux_context(
     };
 
     Ok((ux_columns, ux_actions, Some(ux), ux_sort, diag_lines))
-}
-
-async fn resolve_parent_info(
-    parent_candidates: &[codegraph_core::types::ParentCandidate],
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    schema_title: &str,
-) -> Option<UiParentInfo> {
-    let stripped = crate::api::router::strip_suffix(schema_title, &config.defaults.type_suffix);
-    let mut result = None;
-
-    // 1. Check manual config first
-    if let Some(ec) = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(schema_title))
-        && ec.role.as_deref() == Some("child")
-        && let Some(ref parent_title) = ec.parent
-        && let Ok(Some(parent_schema)) = db.get_schema_in_domain(parent_title, domain).await
-    {
-        let parent_domain = if config
-            .domains
-            .get(domain)
-            .map(|d| d.entities.contains(parent_title))
-            .unwrap_or(false)
-        {
-            domain.to_string()
-        } else {
-            parent_schema
-                .domain
-                .clone()
-                .unwrap_or_else(|| domain.to_string())
-        };
-        let gp =
-            super::store::resolve_grandparent(parent_title, domain, config, parent_candidates, db)
-                .await
-                .map(Box::new);
-        result = Some(UiParentInfo {
-            param_name: crate::api::router::param_name_from_path_segment(
-                &resolve_path_segment_with_config(None, &parent_schema, config),
-            ),
-            domain: parent_domain,
-            path_segment: resolve_path_segment_with_config(None, &parent_schema, config),
-            module_name: parent_schema.pg_table_name().clone(),
-            entity_name: parent_schema.rust_type_name().clone(),
-            grandparent: gp,
-        });
-    }
-
-    // 2. Fall back to graph parent_candidates (only if entity is not explicitly root)
-    let page_effective_role = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(schema_title))
-        .and_then(|ec| ec.role.as_deref())
-        .unwrap_or("root");
-    if result.is_none() && page_effective_role != "root" {
-        for pc in parent_candidates {
-            let child_name =
-                crate::api::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix);
-            if child_name == stripped {
-                let in_explicit = config
-                    .domains
-                    .get(domain)
-                    .map(|d| d.entities.contains(&pc.parent_title))
-                    .unwrap_or(false);
-                let parent_in_domain = in_explicit
-                    || db
-                        .get_schema_in_domain(&pc.parent_title, domain)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|s| s.domain.as_ref().map(|d| *d == domain))
-                        .unwrap_or(false);
-                if !parent_in_domain {
-                    break;
-                }
-                if let Ok(Some(parent_schema)) =
-                    db.get_schema_in_domain(&pc.parent_title, domain).await
-                {
-                    let gp = super::store::resolve_grandparent(
-                        &pc.parent_title,
-                        domain,
-                        config,
-                        parent_candidates,
-                        db,
-                    )
-                    .await
-                    .map(Box::new);
-                    result = Some(UiParentInfo {
-                        param_name: crate::api::router::param_name_from_path_segment(
-                            &resolve_path_segment_with_config(None, &parent_schema, config),
-                        ),
-                        domain: domain.to_string(),
-                        path_segment: resolve_path_segment_with_config(
-                            None,
-                            &parent_schema,
-                            config,
-                        ),
-                        module_name: parent_schema.pg_table_name().clone(),
-                        entity_name: parent_schema.rust_type_name().clone(),
-                        grandparent: gp,
-                    });
-                }
-                break;
-            }
-        }
-    }
-    result
 }
 
 fn routes_dir_for(

@@ -23,6 +23,7 @@ pub mod quality_gates;
 pub mod report;
 pub mod resolved_entity;
 pub mod rosetta_expr;
+pub mod route_topology;
 pub mod rust_usage;
 pub mod separation_of_duties;
 pub mod server_api;

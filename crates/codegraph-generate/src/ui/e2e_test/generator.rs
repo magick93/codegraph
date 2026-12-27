@@ -6,10 +6,11 @@ use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
 
 use crate::ProjectConfig;
-use crate::api::api_model::{resolve_entity_operations, resolve_path_segment_with_config};
+use crate::api::api_model::resolve_entity_operations;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::resolved_entity::ResolvedEntity;
+use crate::route_topology::RouteTopology;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 
 use super::common::{collect_child_sections, collect_ui_fields};
@@ -25,7 +26,7 @@ use super::ux_spec::build_ux_e2e_spec;
 
 pub struct UiE2eTestGenerator {
     output_dir: PathBuf,
-    parent_candidates: Vec<codegraph_core::types::ParentCandidate>,
+    pub(super) parent_candidates: Vec<codegraph_core::types::ParentCandidate>,
     /// The shared POM kernel (`ui/tests/generated/_support/pom.ts`) is
     /// entity-independent content emitted ONCE per generation run: the
     /// first entity whose generation emits any spec file renders it (the
@@ -66,208 +67,6 @@ impl UiE2eTestGenerator {
         self
     }
 
-    /// Resolve grandparent info for a given parent entity (depth-2 nesting).
-    /// Checks manual config first, then graph parent_candidates.
-    async fn resolve_grandparent(
-        &self,
-        db: &dyn GraphQuerier,
-        config: &DomainConfig,
-        parent_title: &str,
-        parent_domain: &str,
-    ) -> Option<Box<super::store::UiGrandparentInfo>> {
-        let parent_stripped =
-            crate::api::router::strip_suffix(parent_title, &config.defaults.type_suffix);
-
-        // 1. Check manual config for parent's parent
-        if let Some(parent_ec) = config
-            .domains
-            .get(parent_domain)
-            .and_then(|d| d.get_entity_config(parent_title))
-        {
-            if parent_ec.role.as_deref() == Some("child") {
-                if let Some(ref gp_title) = parent_ec.parent
-                    && let Ok(Some(gp_schema)) =
-                        db.get_schema_in_domain(gp_title, parent_domain).await
-                {
-                    let gp_domain = if config
-                        .domains
-                        .get(parent_domain)
-                        .map(|d| d.entities.contains(gp_title))
-                        .unwrap_or(false)
-                    {
-                        parent_domain.to_string()
-                    } else {
-                        gp_schema
-                            .domain
-                            .clone()
-                            .unwrap_or_else(|| parent_domain.to_string())
-                    };
-                    return Some(Box::new(super::store::UiGrandparentInfo {
-                        param_name: crate::api::router::param_name_from_path_segment(
-                            &resolve_path_segment_with_config(None, &gp_schema, config),
-                        ),
-                        domain: gp_domain,
-                        path_segment: resolve_path_segment_with_config(None, &gp_schema, config),
-                        entity_name: gp_schema.rust_type_name().clone(),
-                    }));
-                }
-            } else if parent_ec.role.as_deref() == Some("root") {
-                return None; // Explicitly root — no grandparent
-            }
-        }
-
-        // 2. Check graph parent_candidates
-        for gpc in &self.parent_candidates {
-            let gpc_child =
-                crate::api::router::strip_suffix(&gpc.child_title, &config.defaults.type_suffix);
-            if gpc_child == parent_stripped {
-                if let Ok(Some(gp_schema)) = db
-                    .get_schema_in_domain(&gpc.parent_title, parent_domain)
-                    .await
-                {
-                    let gp_domain = if config
-                        .domains
-                        .get(parent_domain)
-                        .map(|d| d.entities.contains(&gpc.parent_title))
-                        .unwrap_or(false)
-                    {
-                        parent_domain.to_string()
-                    } else {
-                        gp_schema
-                            .domain
-                            .clone()
-                            .unwrap_or_else(|| parent_domain.to_string())
-                    };
-                    return Some(Box::new(super::store::UiGrandparentInfo {
-                        param_name: crate::api::router::param_name_from_path_segment(
-                            &resolve_path_segment_with_config(None, &gp_schema, config),
-                        ),
-                        domain: gp_domain,
-                        path_segment: resolve_path_segment_with_config(None, &gp_schema, config),
-                        entity_name: gp_schema.rust_type_name().clone(),
-                    }));
-                }
-                break;
-            }
-        }
-
-        None
-    }
-
-    /// Resolve parent info for child entities (extracted verbatim from
-    /// `generate`, issue #751). Manual config (role = "child", parent =
-    /// "...") takes priority over graph detection.
-    pub(super) async fn resolve_parent_info(
-        &self,
-        db: &dyn GraphQuerier,
-        config: &DomainConfig,
-        domain: &str,
-        schema_title: &str,
-        entity_cfg: Option<&codegraph_config::EntityConfig>,
-    ) -> (Option<UiParentInfo>, String) {
-        let stripped = crate::api::router::strip_suffix(schema_title, &config.defaults.type_suffix);
-        let mut result = None;
-        let mut parent_title_str = String::new();
-
-        // 1. Check manual config first
-        if let Some(ec) = config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(schema_title))
-            && ec.role.as_deref() == Some("child")
-            && let Some(ref parent_title) = ec.parent
-            && let Ok(Some(parent_schema)) = db.get_schema_in_domain(parent_title, domain).await
-        {
-            let parent_domain = if config
-                .domains
-                .get(domain)
-                .map(|d| d.entities.contains(parent_title))
-                .unwrap_or(false)
-            {
-                domain.to_string()
-            } else {
-                parent_schema
-                    .domain
-                    .clone()
-                    .unwrap_or_else(|| domain.to_string())
-            };
-
-            let grandparent = self
-                .resolve_grandparent(db, config, parent_title, &parent_domain)
-                .await;
-
-            parent_title_str = parent_title.clone();
-            result = Some(UiParentInfo {
-                param_name: crate::api::router::param_name_from_path_segment(
-                    &resolve_path_segment_with_config(None, &parent_schema, config),
-                ),
-                domain: parent_domain,
-                path_segment: resolve_path_segment_with_config(None, &parent_schema, config),
-                module_name: parent_schema.pg_table_name().clone(),
-                entity_name: parent_schema.rust_type_name().clone(),
-                grandparent,
-            });
-        }
-
-        // 2. Fall back to graph parent_candidates (only if parent is in same domain,
-        //    and the entity is not explicitly/implicitly configured as root).
-        let effective_role = entity_cfg
-            .and_then(|ec| ec.role.as_deref())
-            .unwrap_or("root");
-        if result.is_none() && effective_role != "root" {
-            for pc in &self.parent_candidates {
-                let child_name =
-                    crate::api::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix);
-                if child_name == stripped {
-                    let in_explicit = config
-                        .domains
-                        .get(domain)
-                        .map(|d| d.entities.contains(&pc.parent_title))
-                        .unwrap_or(false);
-                    let parent_in_domain = in_explicit
-                        || db
-                            .get_schema_in_domain(&pc.parent_title, domain)
-                            .await
-                            .ok()
-                            .flatten()
-                            .and_then(|s| s.domain.as_ref().map(|d| *d == domain))
-                            .unwrap_or(false);
-                    if !parent_in_domain {
-                        break;
-                    }
-                    if let Ok(Some(parent_schema)) =
-                        db.get_schema_in_domain(&pc.parent_title, domain).await
-                    {
-                        let parent_domain = domain.to_string();
-
-                        let grandparent = self
-                            .resolve_grandparent(db, config, &pc.parent_title, &parent_domain)
-                            .await;
-
-                        parent_title_str = pc.parent_title.clone();
-                        result = Some(UiParentInfo {
-                            param_name: crate::api::router::param_name_from_path_segment(
-                                &resolve_path_segment_with_config(None, &parent_schema, config),
-                            ),
-                            domain: parent_domain,
-                            path_segment: resolve_path_segment_with_config(
-                                None,
-                                &parent_schema,
-                                config,
-                            ),
-                            module_name: parent_schema.pg_table_name().clone(),
-                            entity_name: parent_schema.rust_type_name().clone(),
-                            grandparent,
-                        });
-                    }
-                    break;
-                }
-            }
-        }
-
-        (result, parent_title_str)
-    }
-
     /// Build the parent/grandparent entity test data used to create the
     /// ancestors in beforeAll (extracted verbatim from `generate`,
     /// issue #751).
@@ -275,49 +74,18 @@ impl UiE2eTestGenerator {
         &self,
         db: &dyn GraphQuerier,
         config: &DomainConfig,
-        parent: Option<&UiParentInfo>,
-        parent_title_for_data: &str,
+        domain: &str,
+        route: &RouteTopology,
     ) -> (String, String) {
-        // Build parent entity test data for creating parent in beforeAll
-        let parent_test_data_json = if parent.is_some() && !parent_title_for_data.is_empty() {
-            let parent_domain = parent.map(|p| p.domain.as_str());
-            build_test_data_json(db, parent_title_for_data, parent_domain, config).await
-        } else {
-            String::new()
-        };
-
-        // Build grandparent entity test data for depth-2 nesting
-        let grandparent_test_data_json = if let Some(p) = parent {
-            if let Some(ref gp) = p.grandparent {
-                // Find grandparent's schema title from parent_candidates
-                let parent_stripped = crate::api::router::strip_suffix(
-                    parent_title_for_data,
-                    &config.defaults.type_suffix,
-                );
-                let mut gp_title = String::new();
-                for gpc in &self.parent_candidates {
-                    let gpc_child = crate::api::router::strip_suffix(
-                        &gpc.child_title,
-                        &config.defaults.type_suffix,
-                    );
-                    if gpc_child == parent_stripped {
-                        gp_title = gpc.parent_title.clone();
-                        break;
-                    }
-                }
-                if !gp_title.is_empty() {
-                    build_test_data_json(db, &gp_title, Some(&gp.domain), config).await
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-
-        (parent_test_data_json, grandparent_test_data_json)
+        let mut data = Vec::new();
+        for ancestor in route.ancestors.iter().take(2) {
+            data.push(build_test_data_json(db, &ancestor.title, Some(domain), config).await);
+        }
+        let mut data = data.into_iter();
+        (
+            data.next().unwrap_or_default(),
+            data.next().unwrap_or_default(),
+        )
     }
 
     /// Emit the POM kernel (once per run), the per-entity page class, and
@@ -889,14 +657,12 @@ impl EntityGenerator for UiE2eTestGenerator {
         let child_sections = collect_child_sections(db, schema_title, config, &domain).await?;
         let has_child_sections = !child_sections.is_empty();
 
-        // Resolve parent info for child entities — manual config takes
-        // priority over graph detection (`resolve_parent_info`, issue #751).
-        let (parent, parent_title_for_data) = self
-            .resolve_parent_info(db, config, &domain, schema_title, entity_cfg)
-            .await;
-
+        let route =
+            RouteTopology::resolve(db, config, &domain, schema_title, &self.parent_candidates)
+                .await?;
+        let parent = UiParentInfo::from_route(&route, &domain);
         let (parent_test_data_json, grandparent_test_data_json) = self
-            .build_parent_test_data(db, config, parent.as_ref(), &parent_title_for_data)
+            .build_parent_test_data(db, config, &domain, &route)
             .await;
 
         // Issue #324: the fixture body is rendered from the ui field set, which

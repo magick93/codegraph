@@ -627,7 +627,11 @@ pub async fn collect_child_sections(
             }
             let entity_name = child.rust_type_name().clone();
             let label = field_name_to_label(&entity_name);
-            let path_segment = resolve_path_segment(None, &child);
+            let path_segment = crate::api::api_model::resolve_path_segment_with_config(
+                None,
+                &child,
+                domain_config,
+            );
             let immutable_fields: Vec<String> = Vec::new();
             let fields = collect_ui_fields(
                 db,

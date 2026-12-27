@@ -11824,6 +11824,28 @@ itself.
 - `EntityLifecycle::of` is the decision over inputs already in hand;
   `decide_with` is its test seam.
 
+### Route topology
+
+`codegraph_generate::route_topology` is the one rule for where an entity's
+routes mount: its role, its ancestors, their path segments and id parameters,
+and the FK column to each parent.
+
+- `NestingRules::parent_of` is the rule; `api/router.rs` applies it to the
+  entities it mounts. Order: authored aggregate boundary, config `role =
+  "child"` + `parent`, then (non-root roles only) the first mounted graph
+  parent candidate. A parent the router does not mount falls through.
+- `RouteTopology::resolve` gives every other plane the same answer (handler,
+  workflow actions, machine read model, service ops, hurl, media, UI pages,
+  stores and e2e specs, the IFML child-add form). Never re-derive a parent,
+  its segment or the number of path ids from config or `parent_candidates`.
+- A sibling's segment comes from `resolve_path_segment_with_config`; passing
+  `None` to `resolve_path_segment` ignores a configured `path_segment`.
+- It replaced `aggregate::apply_authored_nesting`,
+  `workflow_action::resolve_route_role` and the per-plane parent resolvers
+  that older sections name.
+- Gates: `cargo test -p codegraph --test route_topology_tests` and the
+  `route_topology::tests` unit tests.
+
 ### Class names and schema titles
 
 `codegraph_core::class_title` is the one rule matching an authored class name

@@ -14,6 +14,7 @@ use crate::ddd::design::DddDesignSurface;
 use crate::ddd::dto_boundaries::DtoBoundaryIndex;
 use crate::ddd::repository_emitter::EntityTree;
 use crate::resolved_entity::ResolvedEntity;
+use crate::route_topology::RouteTopology;
 
 use super::policy::PolicySurface;
 use super::routes::BodyRenderContext;
@@ -95,8 +96,7 @@ impl<'a> EntityRouteFacts<'a> {
             .domains
             .get(domain)
             .and_then(|entry| entry.get_entity_config(entity_title));
-        let (authored_parent, scoped) =
-            route_anchor(db, config, domain, entity_title, entity_cfg).await;
+        let (authored_parent, scoped) = route_anchor(db, config, domain, entity_title).await?;
 
         // The design surface gates the execution legs: delegation targets must
         // survive the #449 op-set mapping (delete → commands.delete, findById
@@ -225,29 +225,24 @@ impl<'a> EntityRouteFacts<'a> {
     }
 }
 
-/// The route's parent anchor mirrors the ROUTER's Source-0/Source-1
-/// precedence (issue #666 slice 4b): an authored member nests under its
-/// authored root (authored wins over a config parent); a class PROVEN
-/// root by a member's authored declaration stays top-level even when
-/// config declares it a child. Undecided boundaries keep the config
-/// shape exactly.
+/// The authored parent of the entity, and the path parameter a nested route
+/// scopes its record load by.
 async fn route_anchor(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
     entity_title: &str,
-    entity_cfg: Option<&codegraph_config::EntityConfig>,
-) -> (Option<AuthoredParent>, Option<&'static str>) {
+) -> Result<(Option<AuthoredParent>, Option<&'static str>), String> {
+    let candidates = db
+        .get_parent_candidates()
+        .await
+        .map_err(|e| e.to_string())?;
+    let route = RouteTopology::resolve(db, config, domain, entity_title, &candidates)
+        .await
+        .map_err(|e| e.to_string())?;
     let authored =
         crate::ddd::aggregate::authored_routing_parent(db, config, domain, entity_title).await;
-    if authored.is_some() {
-        return (authored, Some("parent_id"));
-    }
-    let proven_root =
-        crate::ddd::aggregate::authored_root_proven(db, &config.defaults.type_suffix, entity_title)
-            .await;
-    let config_child = entity_cfg.and_then(|cfg| cfg.role.as_deref()) == Some("child");
-    (None, (config_child && !proven_root).then_some("parent_id"))
+    Ok((authored, route.is_child().then_some("parent_id")))
 }
 
 /// Issue #306/#768: the collection projection read calls the entity's
