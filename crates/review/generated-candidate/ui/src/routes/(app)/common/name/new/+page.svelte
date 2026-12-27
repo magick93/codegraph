@@ -42,12 +42,9 @@
 		</a>
 		<h2 class="mt-1 text-xl font-semibold">{m.common_name_new()}</h2>
 	</div>
-
-
 	{#if error}
 		<div class="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive" role="alert">{error}</div>
 	{/if}
-
 
 	<Card.Root>
 		<Card.Content class="p-4 sm:p-6">

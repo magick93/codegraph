@@ -18,6 +18,7 @@
   let endpoints = $state<WebhookEndpoint[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
+  let deletingId = $state<string | null>(null);
 
   onMount(() => {
     fetchEndpoints();
@@ -35,13 +36,17 @@
     }
   }
 
-  async function deleteEndpoint(id: string) {
+  async function handleDelete(id: string) {
     if (!confirm('Delete this webhook endpoint? This cannot be undone.')) return;
+    deletingId = id;
+    error = null;
     try {
       await apiDelete(`/webhooks/webhook-endpoints/${id}`);
       endpoints = endpoints.filter((e) => e.id !== id);
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to delete endpoint';
+    } finally {
+      deletingId = null;
     }
   }
 </script>
@@ -93,7 +98,7 @@
               <Button variant="outline" size="sm" href="/settings/webhooks/{endpoint.id}/edit">
                 Edit
               </Button>
-              <Button variant="destructive" size="sm" onclick={() => deleteEndpoint(endpoint.id)}>
+              <Button variant="destructive" size="sm" disabled={deletingId === endpoint.id} onclick={() => handleDelete(endpoint.id)}>
                 Delete
               </Button>
             </div>
@@ -102,5 +107,5 @@
       {/each}
     </div>
   {/if}
-</div>
 
+</div>

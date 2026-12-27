@@ -49,10 +49,6 @@ const ALLOWED_OVER_LIMIT: &[(&str, &str)] = &[
         "crates/codegraph-generate/src/scaffold/worker.rs",
         "workers-topology scaffold; split scaffold/deploy-derivation",
     ),
-    (
-        "crates/codegraph-generate/src/ui/page.rs",
-        "entity UI page contexts; split per page kind",
-    ),
 ];
 
 /// Templates over [`MAX_TEMPLATE_LINES`] when the template half of the

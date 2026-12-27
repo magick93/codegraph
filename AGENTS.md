@@ -6329,8 +6329,8 @@ the proven #573 IFML pattern:
   it alive, session-auth only); `env_ts.tera` drops the `PUBLIC_API_KEY`
   `defineEnvVars` entry; the ui scaffold's `vite_config.tera` opts into
   `experimental.remoteFunctions` + `compilerOptions.experimental.async`.
-- **Webhook settings pages migrate likewise** (`settings_webhook*_remote`
-  variants + per-route loads/remotes): endpoints list/delete, detail
+- **Webhook settings pages migrate likewise** (one template per
+  page, plus per-route loads/remotes): endpoints list/delete, detail
   (endpoint + subscriptions + deliveries via one `getEndpointData` query),
   `toggleActive`, **`rotateSecret`**, `deleteSubscription`, form
   create/update — all server-side.
@@ -11851,14 +11851,14 @@ and the FK column to each parent.
 A page has one template; a feature flag selects blocks inside it
 (`{% if project.entity_remote_functions %}`, `comp.tanstack`), never a forked
 copy of the file. Forks drift: `page_tanstack.tera` had lost the child-add
-refresh and the validation-only submit. Still forked: the entity create/edit
-pages' TanStack wrappers (`*_page_tanstack.tera`) and the
-`settings_webhook*_remote.tera` pages.
+refresh and the validation-only submit. The `*_load_remote.tera` loads stay
+separate files: a direct API fetch and a remote query share almost no lines.
 
 - A consumer `--template-dir` override of a removed name
   (`ifml/svelte/page_tanstack.tera`, `ui/{detail,edit,form}_page_remote.tera`,
-  `ui/child_section_component_remote.tera`) no longer applies; override the
-  unsuffixed template.
+  `ui/child_section_component_remote.tera`, `ui/{form,edit}_page_tanstack.tera`,
+  `ui/scaffold/settings_webhook{s,_form,_detail}_remote.tera`) no longer
+  applies; override the unsuffixed template.
 
 ### Class names and schema titles
 

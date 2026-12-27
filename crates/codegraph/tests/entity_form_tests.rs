@@ -348,6 +348,10 @@ async fn entity_form_flag_emits_the_tanstack_form_plane() {
         "the create page maps 422 details into fieldErrors:\n{new_page}"
     );
     assert!(new_page.contains("onsubmit="), "{new_page}");
+    assert!(
+        new_page.contains("message: (e as Error).message"),
+        "a submit that throws reaches the form as an error:\n{new_page}"
+    );
 
     let edit_page = read(
         &ui,

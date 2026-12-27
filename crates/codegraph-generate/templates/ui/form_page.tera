@@ -16,7 +16,9 @@
 	import { toast } from 'svelte-sonner';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as m from '#lib/paraglide/messages.js';
+{%- if not project.entity_form %}
 	import type { Create{{ entity_name }}Request } from '#lib/api/types.ts';
+{%- endif %}
 
 {% if parent and parent.grandparent %}
 	const grandparentId = $derived(page.params.{{ parent.grandparent.param_name }});
@@ -28,6 +30,36 @@
 {% else %}
 	const basePath = '/{{ domain }}/{{ path_segment }}';
 {% endif %}
+{%- if project.entity_form %}
+
+	// The TanStack form owns the submit state and shows the returned errors.
+	type SubmitResult = {
+		ok: boolean;
+		id?: string;
+		message?: string;
+		fieldErrors?: Record<string, string>;
+	};
+
+	async function handleSubmit(data: Record<string, unknown>): Promise<SubmitResult> {
+		try {
+{%- if project.entity_remote_functions %}
+			{% if parent and parent.grandparent %}const result = await createItem({ data, grandparentId, parentId });{% elif parent %}const result = await createItem({ data, parentId });{% else %}const result = await createItem({ data });{% endif %}
+			if (!result.ok) {
+				toast.error(m.common_create_failed({ entity: '{{ entity_name }}' }));
+				return { ok: false, message: result.message, fieldErrors: result.fieldErrors };
+			}
+{%- else %}
+			{% if parent and parent.grandparent %}const result = await create{{ entity_name }}(grandparentId, parentId, data);{% elif parent %}const result = await create{{ entity_name }}(parentId, data);{% else %}const result = await create{{ entity_name }}(data);{% endif %}
+{%- endif %}
+			toast.success(m.common_entity_created({ entity: '{{ entity_name }}' }));
+			goto(`${basePath}/${result.id}`);
+			return { ok: true };
+		} catch (e) {
+			toast.error(m.common_create_failed({ entity: '{{ entity_name }}' }));
+			return { ok: false, message: (e as Error).message };
+		}
+	}
+{%- else %}
 
 	let submitting = $state(false);
 	let error = $state('');
@@ -58,6 +90,7 @@
 			submitting = false;
 		}
 	}
+{%- endif %}
 </script>
 
 <div class="space-y-6">
@@ -68,15 +101,15 @@
 		<h2 class="mt-1 text-xl font-semibold">{% raw %}{{% endraw %}m.{{ domain }}_{{ module_name }}_new(){% raw %}}{% endraw %}</h2>
 	</div>
 
-{% raw %}
-	{#if error}
+{%- if not project.entity_form %}
+{% raw %}	{#if error}
 		<div class="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive" role="alert">{error}</div>
-	{/if}
-{% endraw %}
+	{/if}{% endraw %}
+{%- endif %}
 
 	<Card.Root>
 		<Card.Content class="p-4 sm:p-6">
-			{% raw %}<{% endraw %}{{ entity_name }}Form mode="create" onSubmit={% raw %}{handleSubmit} {submitting} />{% endraw %}
+			{% raw %}<{% endraw %}{{ entity_name }}Form mode="create" {% if project.entity_form %}onsubmit={handleSubmit}{% else %}onSubmit={handleSubmit} {submitting}{% endif %} />
 		</Card.Content>
 	</Card.Root>
 </div>

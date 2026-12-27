@@ -828,3 +828,25 @@ async fn generated_forms_do_not_depend_on_the_consumer_owned_form_registration()
         "the reset affordance resets the generated form instance:\n{form}"
     );
 }
+
+/// Both data planes render one webhook template: each keeps its own data
+/// calls, and a failed delete is shown on the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn webhook_pages_report_failures_in_both_planes() {
+    for with_flag in [true, false] {
+        let (_fixture, out) = generate(with_flag).await;
+        let dir = out.join("src/routes/(app)/settings/webhooks");
+        let list = read(&dir, "+page.svelte");
+        assert!(
+            list.contains("'Failed to delete endpoint'") && list.contains("{#if error}"),
+            "{list}"
+        );
+        let form = read(&dir, "new/+page.svelte");
+        assert!(form.contains("interface WebhookEndpoint {"), "{form}");
+        let detail = read(&dir, "[id]/+page.svelte");
+        for page in [&list, &form, &detail] {
+            assert_eq!(page.contains("'./data.remote'"), with_flag, "{page}");
+            assert_eq!(page.contains("#lib/api/client.ts"), !with_flag, "{page}");
+        }
+    }
+}

@@ -49,12 +49,9 @@
 		</a>
 		<h2 class="mt-1 text-xl font-semibold">{m.common_edit()} {m.common_position_schedule_type_code_list_title()}</h2>
 	</div>
-
-
 	{#if error}
 		<div class="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive" role="alert">{error}</div>
 	{/if}
-
 
 	<Card.Root>
 		<Card.Content class="p-4 sm:p-6">

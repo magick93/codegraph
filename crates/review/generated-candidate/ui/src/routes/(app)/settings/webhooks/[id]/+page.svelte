@@ -72,8 +72,9 @@
     }
   }
 
-  async function toggleActive() {
+  async function handleToggleActive() {
     if (!endpoint) return;
+    error = null;
     try {
       endpoint = await apiPut<any>(`/webhooks/webhook-endpoints/${endpointId}`, { is_active: !endpoint.is_active });
     } catch (e) {
@@ -81,19 +82,21 @@
     }
   }
 
-  async function rotateSecret() {
+  async function handleRotateSecret() {
     if (!confirm('Rotate the HMAC secret? Existing integrations using the old secret will stop working.')) return;
+    error = null;
     try {
-      const data = await apiPost<any>(`/webhooks/webhook-endpoints/${endpointId}/rotate-secret`, {});
-      revealedSecret = data.secret;
+      const rotated = await apiPost<any>(`/webhooks/webhook-endpoints/${endpointId}/rotate-secret`, {});
+      revealedSecret = rotated.secret;
       copied = false;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to rotate secret';
     }
   }
 
-  async function deleteSubscription(id: string) {
+  async function handleDeleteSubscription(id: string) {
     if (!confirm('Remove this subscription?')) return;
+    error = null;
     try {
       await apiDelete(`/webhooks/webhook-subscriptions/${id}`);
       subscriptions = subscriptions.filter((s) => s.id !== id);
@@ -179,88 +182,88 @@
   {#if loading}
     <p class="text-muted-foreground py-8 text-center">Loading...</p>
   {:else if endpoint}
-    <div class="flex items-center justify-between">
-      <div>
-        <div class="flex items-center gap-2">
-          <h2 class="text-2xl font-bold tracking-tight font-mono text-sm">{endpoint.url}</h2>
-          {#if endpoint.is_active}
-            <Badge variant="default" class="bg-green-100 text-green-800">Active</Badge>
-          {:else}
-            <Badge variant="outline" class="text-muted-foreground">Disabled</Badge>
-          {/if}
-        </div>
-        {#if endpoint.description}
-          <p class="text-muted-foreground">{endpoint.description}</p>
+  <div class="flex items-center justify-between">
+    <div>
+      <div class="flex items-center gap-2">
+        <h2 class="text-2xl font-bold tracking-tight font-mono text-sm">{endpoint.url}</h2>
+        {#if endpoint.is_active}
+          <Badge variant="default" class="bg-green-100 text-green-800">Active</Badge>
+        {:else}
+          <Badge variant="outline" class="text-muted-foreground">Disabled</Badge>
         {/if}
       </div>
-      <div class="flex gap-2">
-        <Button variant="outline" onclick={toggleActive}>
-          {endpoint.is_active ? 'Disable' : 'Enable'}
-        </Button>
-        <Button variant="outline" href="/settings/webhooks/{endpointId}/edit">Edit</Button>
-        <Button variant="outline" onclick={rotateSecret}>Rotate Secret</Button>
-      </div>
+      {#if endpoint.description}
+        <p class="text-muted-foreground">{endpoint.description}</p>
+      {/if}
     </div>
+    <div class="flex gap-2">
+      <Button variant="outline" onclick={handleToggleActive}>
+        {endpoint.is_active ? 'Disable' : 'Enable'}
+      </Button>
+      <Button variant="outline" href="/settings/webhooks/{endpointId}/edit">Edit</Button>
+      <Button variant="outline" onclick={handleRotateSecret}>Rotate Secret</Button>
+    </div>
+  </div>
 
-    <!-- Subscriptions -->
-    <Card.Root>
-      <Card.Header>
-        <Card.Title>Event Subscriptions</Card.Title>
-        <Card.Description>Subscribe this endpoint to domain events.</Card.Description>
-      </Card.Header>
-      <Card.Content>
-        {#if subscriptions.length === 0}
-          <p class="text-sm text-muted-foreground py-4 text-center">No subscriptions configured.</p>
-        {:else}
-          <div class="space-y-2">
-            {#each subscriptions as sub}
-              <div class="flex items-center justify-between rounded-md border p-3">
-                <div>
-                  <span class="font-mono text-sm">{sub.event_domain}.{sub.event_entity ?? '*'}.{sub.event_type ?? '*'}</span>
-                </div>
-                <Button variant="ghost" size="sm" onclick={() => deleteSubscription(sub.id)}>Remove</Button>
+  <!-- Subscriptions -->
+  <Card.Root>
+    <Card.Header>
+      <Card.Title>Event Subscriptions</Card.Title>
+      <Card.Description>Subscribe this endpoint to domain events.</Card.Description>
+    </Card.Header>
+    <Card.Content>
+      {#if subscriptions.length === 0}
+        <p class="text-sm text-muted-foreground py-4 text-center">No subscriptions configured.</p>
+      {:else}
+        <div class="space-y-2">
+          {#each subscriptions as sub}
+            <div class="flex items-center justify-between rounded-md border p-3">
+              <div>
+                <span class="font-mono text-sm">{sub.event_domain}.{sub.event_entity ?? '*'}.{sub.event_type ?? '*'}</span>
               </div>
-            {/each}
-          </div>
-        {/if}
-        <form class="mt-4 grid gap-2 sm:grid-cols-4" data-testid="webhook-subscription-form" onsubmit={handleSubscribe}>
-          <Input bind:value={subDomain} placeholder="domain" aria-label="Event domain" required data-testid="webhook-subscription-domain" />
-          <Input bind:value={subEntity} placeholder="entity (blank = any)" aria-label="Event entity" data-testid="webhook-subscription-entity" />
-          <Input bind:value={subEventType} placeholder="event type (blank = any)" aria-label="Event type" data-testid="webhook-subscription-event-type" />
-          <Button type="submit" disabled={!subDomain || subscribing} data-testid="webhook-subscription-submit">{subscribing ? 'Subscribing...' : 'Subscribe'}</Button>
-        </form>
-      </Card.Content>
-    </Card.Root>
+              <Button variant="ghost" size="sm" onclick={() => handleDeleteSubscription(sub.id)}>Remove</Button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <form class="mt-4 grid gap-2 sm:grid-cols-4" data-testid="webhook-subscription-form" onsubmit={handleSubscribe}>
+        <Input bind:value={subDomain} placeholder="domain" aria-label="Event domain" required data-testid="webhook-subscription-domain" />
+        <Input bind:value={subEntity} placeholder="entity (blank = any)" aria-label="Event entity" data-testid="webhook-subscription-entity" />
+        <Input bind:value={subEventType} placeholder="event type (blank = any)" aria-label="Event type" data-testid="webhook-subscription-event-type" />
+        <Button type="submit" disabled={!subDomain || subscribing} data-testid="webhook-subscription-submit">{subscribing ? 'Subscribing...' : 'Subscribe'}</Button>
+      </form>
+    </Card.Content>
+  </Card.Root>
 
-    <!-- Delivery Log -->
-    <Card.Root>
-      <Card.Header>
-        <Card.Title>Delivery Log</Card.Title>
-        <Card.Description>Recent webhook delivery attempts.</Card.Description>
-      </Card.Header>
-      <Card.Content>
-        {#if deliveries.length === 0}
-          <p class="text-sm text-muted-foreground py-4 text-center">No deliveries yet.</p>
-        {:else}
-          <div class="space-y-2">
-            {#each deliveries as delivery}
-              <div class="flex items-center justify-between rounded-md border p-3 text-sm">
-                <div class="flex items-center gap-3">
-                  <Badge variant="default" class={statusBadge(delivery).class}>
-                    {statusBadge(delivery).label}
-                  </Badge>
-                  <span class="text-muted-foreground">Attempt {delivery.attempt}</span>
-                  <span class="text-muted-foreground">{new Date(delivery.created_at).toLocaleString()}</span>
-                </div>
-                {#if isFailed(delivery)}
-                  <Button variant="outline" size="sm" onclick={() => handleRetry(delivery.id)} data-testid="webhook-delivery-retry">Retry</Button>
-                {/if}
+  <!-- Delivery Log -->
+  <Card.Root>
+    <Card.Header>
+      <Card.Title>Delivery Log</Card.Title>
+      <Card.Description>Recent webhook delivery attempts.</Card.Description>
+    </Card.Header>
+    <Card.Content>
+      {#if deliveries.length === 0}
+        <p class="text-sm text-muted-foreground py-4 text-center">No deliveries yet.</p>
+      {:else}
+        <div class="space-y-2">
+          {#each deliveries as delivery}
+            <div class="flex items-center justify-between rounded-md border p-3 text-sm">
+              <div class="flex items-center gap-3">
+                <Badge variant="default" class={statusBadge(delivery).class}>
+                  {statusBadge(delivery).label}
+                </Badge>
+                <span class="text-muted-foreground">Attempt {delivery.attempt}</span>
+                <span class="text-muted-foreground">{new Date(delivery.created_at).toLocaleString()}</span>
               </div>
-            {/each}
-          </div>
-        {/if}
-      </Card.Content>
-    </Card.Root>
+              {#if isFailed(delivery)}
+                <Button variant="outline" size="sm" onclick={() => handleRetry(delivery.id)} data-testid="webhook-delivery-retry">Retry</Button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </Card.Content>
+  </Card.Root>
   {/if}
 </div>
 
