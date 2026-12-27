@@ -11860,6 +11860,24 @@ separate files: a direct API fetch and a remote query share almost no lines.
   `ui/scaffold/settings_webhook{s,_form,_detail}_remote.tera`) no longer
   applies; override the unsuffixed template.
 
+### Failed graph reads
+
+A run whose graph cannot be read stops with a named error. It never generates
+an incomplete tree and reports success.
+
+- `CachingQuerier` remembers the first read that fails, even when the caller
+  drops the error (`.unwrap_or_default()`, `let Ok(..) else`). `NotFound` is
+  an answer, not a failure.
+- `check_reads()` turns it into the error. The pipeline asks before it writes
+  the entity files and again after the later phases; `ValidationPass` reports
+  it as the Error `graph_read`.
+- Read the graph through the querier you are handed. A new `GraphQuerier`
+  method needs its `CachingQuerier` delegation, through `self.read(..)`: a
+  missing one silently uses the trait's default, which had made every
+  generator read `get_properties_in_domain` without its domain.
+- Gates: `cargo test -p codegraph --test graph_read_failure_tests` and
+  `caching_querier::read_failure_tests`.
+
 ### Class names and schema titles
 
 `codegraph_core::class_title` is the one rule matching an authored class name

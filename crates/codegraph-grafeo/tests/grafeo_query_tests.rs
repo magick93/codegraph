@@ -306,6 +306,33 @@ async fn test_get_properties() {
     assert_eq!(props.len(), 2);
 }
 
+/// Two domains may share a title. The cache generators read through must
+/// keep their properties apart, as the engine does.
+#[tokio::test]
+async fn the_cache_keeps_same_titled_schemas_of_two_domains_apart() {
+    let engine = GrafeoEngine::in_memory().unwrap();
+    for (domain, property) in [("sales", "discount"), ("hr", "salary")] {
+        let schema = make_schema("Record", domain, true);
+        engine.ingest_schema(&schema).await.unwrap();
+        engine
+            .ingest_property("Record", &schema.schema_id, &make_property(property, true))
+            .await
+            .unwrap();
+    }
+    let cached = codegraph_core::caching_querier::CachingQuerier::new(&engine);
+    cached.warm().await.unwrap();
+    for (domain, property) in [("sales", "discount"), ("hr", "salary")] {
+        let names: Vec<String> = cached
+            .get_properties_in_domain("Record", domain)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, [property], "{domain}");
+    }
+}
+
 /// Issue #1055: a range wrapper's `open_end` survives Grafeo, and a property
 /// without it reads back `false` (the prop is written only when true).
 #[tokio::test]
