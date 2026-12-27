@@ -58,6 +58,7 @@ application Claims {
 }
 "#;
 
+/// The detail view names the class without its `Type` suffix, as a flow may.
 const IFML: &str = r#"domain "claims" { schema "claims"; }
 
 view "FilingDetail" {
@@ -66,7 +67,7 @@ view "FilingDetail" {
 
     component "filing" {
         type: detail;
-        data: FilingType;
+        data: Filing;
         fields: [period, filingStatus];
 
         on request -> action("RequestFiling");

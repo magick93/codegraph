@@ -97,8 +97,6 @@
       if (!result.ok) {
         throw new Error(result.message ?? 'Request failed');
       }
-
-      if (!isEdit && 'secret' in result && result.secret) {
 {%- else %}
       const result = isEdit
         ? await apiPut<any>(`/webhooks/webhook-endpoints/${endpointId}`, body)
@@ -107,9 +105,9 @@
       if (!result?.id) {
         throw new Error('Server returned invalid response');
       }
+{%- endif %}
 
       if (!isEdit && result.secret) {
-{%- endif %}
         created = { id: result.id, secret: result.secret };
         return;
       }

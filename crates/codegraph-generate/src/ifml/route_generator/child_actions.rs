@@ -70,11 +70,11 @@ pub(super) async fn child_add_binding(
     routes: &[ServiceOpRoute],
 ) -> Option<ChildAddBinding> {
     let entity = c.entity.as_deref()?;
-    let schema = db.get_schema(entity).await.ok().flatten().or(db
-        .get_schema(&format!("{entity}{}", config.defaults.type_suffix))
-        .await
-        .ok()
-        .flatten())?;
+    let schema =
+        codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix)
+            .await
+            .ok()
+            .flatten()?;
     let targets: Vec<String> = c
         .events
         .iter()

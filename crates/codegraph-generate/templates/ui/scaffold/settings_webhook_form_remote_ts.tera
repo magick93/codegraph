@@ -69,6 +69,7 @@ export const updateEndpoint = command(
 			};
 		}
 		const json = await response.json();
-		return { ok: true as const, id: (json.data ?? json).id as string };
+		// Only a create returns the secret.
+		return { ok: true as const, id: (json.data ?? json).id as string, secret: null as string | null };
 	}
 );
