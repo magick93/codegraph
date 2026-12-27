@@ -65,6 +65,7 @@ use serde_json::Value;
 
 use crate::ProjectConfig;
 use crate::error::{Error, Result};
+use crate::rust_literal;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 
 /// The canonical serialization of a machine IR: keys sorted recursively,
@@ -1499,7 +1500,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         out.push_str(&format!(
             "pub const {name}_SOURCE_PATH: &str = {path_literal};\n",
             name = name,
-            path_literal = rust_str_literal(path),
+            path_literal = rust_literal::string(path),
         ));
         if !hash.is_empty() {
             out.push_str(&format!(
@@ -1510,7 +1511,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         out.push_str(&format!(
             "pub const {name}_CONTENT_SHA256: &str = {hash_literal};\n",
             name = name,
-            hash_literal = rust_str_literal(hash),
+            hash_literal = rust_literal::string(hash),
         ));
     }
 
@@ -1522,7 +1523,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         out.push_str(&format!(
             "const {name}_IR_JSON: &str = include_str!({rel_literal});\n",
             name = name,
-            rel_literal = rust_str_literal(&rel),
+            rel_literal = rust_literal::string(&rel),
         ));
     }
 
@@ -1536,7 +1537,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         let name = registry_const_name(&entry.machine_id);
         out.push_str(&format!(
             "        ({id_literal}, {name}_IR_JSON),\n",
-            id_literal = rust_str_literal(&entry.machine_id),
+            id_literal = rust_literal::string(&entry.machine_id),
             name = name,
         ));
     }
@@ -1569,7 +1570,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         let name = registry_const_name(&entry.machine_id);
         out.push_str(&format!(
             "        {id_literal} => Some(({name}_SOURCE_PATH, {name}_CONTENT_SHA256)),\n",
-            id_literal = rust_str_literal(&entry.machine_id),
+            id_literal = rust_literal::string(&entry.machine_id),
             name = name,
         ));
     }
@@ -1654,7 +1655,7 @@ fn registry_module(entries: &[MachineEntry], guard_names: &[String]) -> String {
         for guard in guard_names {
             out.push_str(&format!(
                 "            {name_literal} => mapped(self.{method}(context, event, params)),\n",
-                name_literal = rust_str_literal(guard),
+                name_literal = rust_literal::string(guard),
                 method = guard_method_name(guard),
             ));
         }
@@ -1719,22 +1720,6 @@ fn guard_method_name(guard: &str) -> String {
         name = format!("guard_{name}");
     }
     format!("guard_{name}")
-}
-
-/// A string as a Rust literal (the `ts_string_literal` discipline —
-/// escape backslash + quote; the literals here are machine ids, authored
-/// paths, and hex hashes, all quote-free in practice).
-fn rust_str_literal(value: &str) -> String {
-    let mut out = String::from("\"");
-    for c in value.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[cfg(test)]

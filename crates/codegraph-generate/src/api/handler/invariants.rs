@@ -44,23 +44,6 @@ pub(super) struct InvariantBlocks {
     pub(super) update_ownership_prefix: Option<String>,
 }
 
-/// Escape a verbatim authored expression into a Rust string literal
-/// (backslash, quote, newline) — the 409 message carries it verbatim.
-fn rust_string_literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// The 409 conflict naming the violated invariant: `error.code` is
 /// `INVARIANT_VIOLATION` and `error.details` carries `class` /
 /// `invariantIndex` / (for a member) `aggregateRoot` as field/message
@@ -89,7 +72,7 @@ fn invariant_violation_error(
     details.push_str("\n                ])");
     format!(
         "AppError {{\n                status: axum::http::StatusCode::CONFLICT,\n                code: \"INVARIANT_VIOLATION\",\n                message: \"Invariant {index} of `{class}` violated: {expr}\".to_string(),\n                details: {details},\n                correlation_id: Some(correlation_id),\n            }}",
-        expr = rust_string_literal(expression),
+        expr = crate::rust_literal::escape(expression),
     )
 }
 

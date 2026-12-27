@@ -4,6 +4,8 @@ use codegraph_naming::to_snake_case;
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
 use super::types::{FieldInfo, FieldKind};
+use crate::authored_expr::{self, construct, source_text};
+use crate::rust_literal;
 
 // ── Rust lowering of `when` conditions ──────────────────────────────────
 
@@ -148,8 +150,7 @@ pub(crate) fn lower_invariant(
     fields: &HashMap<String, FieldInfo>,
     states: &[String],
 ) -> Result<String, String> {
-    let parsed = phero_expr::parse(source);
-    let Some(ast) = parsed.ast.filter(|_| parsed.errors.is_empty()) else {
+    let Ok(ast) = authored_expr::parse(source) else {
         return Err(format!(
             "{subject}: invariant expression is not valid pherolang \
              expression syntax: {source:?}"
@@ -160,13 +161,11 @@ pub(crate) fn lower_invariant(
     // proof then catches the lowerable-but-non-predicate roots (a bare
     // field, a literal), re-proving the upstream phero-driver typing for
     // a stale/hand-built graph.
-    let lowered = parse_lowered(
+    let lowered = lower(
         &ast,
         &LowerWording::invariant(subject),
-        entity,
-        fields,
+        &(entity, fields, &[]),
         states,
-        &[],
         record,
     )?;
     if !is_boolean_shaped(&ast) {
@@ -204,18 +203,15 @@ fn parse_and_lower(
     injected: &[InjectedScope],
     record: &str,
 ) -> Result<String, String> {
-    let parsed = phero_expr::parse(source);
-    match parsed.ast {
-        Some(ast) if parsed.errors.is_empty() => {
-            parse_lowered(&ast, wording, entity, fields, states, injected, record)
-        }
-        _ => Err(format!(
+    let ast = authored_expr::parse(source).map_err(|_| {
+        format!(
             "{subject}: {noun} is not valid pherolang expression syntax: \
              {source:?}",
             subject = wording.subject,
             noun = wording.noun,
-        )),
-    }
+        )
+    })?;
+    lower(&ast, wording, &(entity, fields, injected), states, record)
 }
 
 /// One injected scope a `when` lowering may reference (issue #663),
@@ -355,7 +351,7 @@ fn resolve_operand(
                 return Err(format!(
                     "{subject}: {noun} uses field access `{}`, which cannot \
                      be lowered — {chain_tail}",
-                    write_path(expr),
+                    source_text(expr),
                     subject = wording.subject,
                     noun = wording.noun,
                     chain_tail = wording.chain_tail,
@@ -397,19 +393,6 @@ fn resolve_operand(
     }
 }
 
-fn parse_lowered(
-    expr: &Expr,
-    wording: &LowerWording<'_>,
-    entity: &str,
-    fields: &HashMap<String, FieldInfo>,
-    states: &[String],
-    injected: &[InjectedScope],
-    record: &str,
-) -> Result<String, String> {
-    let scopes = (entity, fields, injected);
-    lower(expr, wording, &scopes, states, record)
-}
-
 fn lower(
     expr: &Expr,
     wording: &LowerWording<'_>,
@@ -418,9 +401,9 @@ fn lower(
     record: &str,
 ) -> Result<String, String> {
     let (entity, fields, _injected) = scopes;
-    let reject = |construct: &str| {
+    let reject = |what: &str| {
         Err(format!(
-            "{subject}: {noun} uses {construct}, which cannot be lowered to \
+            "{subject}: {noun} uses {what}, which cannot be lowered to \
              a {target} on `{entity}`; the supported subset is {subset}",
             subject = wording.subject,
             noun = wording.noun,
@@ -431,16 +414,16 @@ fn lower(
     };
     match &expr.kind {
         ExprKind::Int(value) => Ok(value.to_string()),
-        ExprKind::Float(value) => Ok(float_literal(*value)),
-        ExprKind::String(text) => Ok(rust_string_literal(text)),
+        ExprKind::Float(value) => Ok(rust_literal::float(*value)),
+        ExprKind::String(text) => Ok(rust_literal::string(text)),
         ExprKind::Bool(true) => Ok("true".to_string()),
         ExprKind::Bool(false) => Ok("false".to_string()),
-        ExprKind::Null => reject("`null` (compare a field to null instead)"),
+        ExprKind::Null => reject(&construct(expr)),
         ExprKind::Date { text, .. } => {
             // Format-validated here; the comparison renders the ISO text
             // (`NaiveDate`'s Display) at the use site.
-            if crate::db::expr_sql::parse_date_text(text).is_some() {
-                Ok(rust_string_literal(text))
+            if authored_expr::parse_date_text(text).is_some() {
+                Ok(rust_literal::string(text))
             } else {
                 Err(format!(
                     "{subject}: {noun} uses the date literal {text:?}, which \
@@ -458,7 +441,7 @@ fn lower(
             // enum value's wire spelling: the codelist/string comparison
             // path then renders `response.<field>.to_string() == "<state>"`.
             if states.iter().any(|state| state == name) {
-                return Ok(rust_string_literal(name));
+                return Ok(rust_literal::string(name));
             }
             let states_note = if states.is_empty() {
                 String::new()
@@ -481,7 +464,7 @@ fn lower(
                 UnOp::Not => Ok(format!("(!({inner}))")),
                 UnOp::Neg => match &expr.kind {
                     ExprKind::Int(value) => Ok(format!("-{value}")),
-                    ExprKind::Float(value) => Ok(format!("-{}", float_literal(*value))),
+                    ExprKind::Float(value) => Ok(format!("-{}", rust_literal::float(*value))),
                     _ => reject("negation of a non-literal (arithmetic)"),
                 },
             }
@@ -535,7 +518,7 @@ fn lower(
                 BinOp::And => "&&",
                 BinOp::Or => "||",
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                    return reject(&format!("arithmetic (`{op}`)"));
+                    return reject(&construct(expr));
                 }
             };
             comparison(
@@ -556,30 +539,31 @@ fn lower(
             optional_safe,
         } => {
             if *optional_safe {
-                return reject("`?.` (safe navigation)");
+                return reject(&construct(expr));
             }
             // A dotted path lowers ONLY through an injected scope; every
             // other receiver is the own-record dotted-navigation refusal.
             match resolve_operand(wording, scopes, expr, record) {
                 Ok(Some((root, field))) => Ok(field_ref(&root, &field)),
                 Ok(None) if states.iter().any(|state| state == &name.value) => {
-                    Ok(rust_string_literal(&name.value))
+                    Ok(rust_literal::string(&name.value))
                 }
                 Ok(None) => reject(&format!(
                     "field access on a non-field receiver (`{}`.{})",
-                    write_path(receiver),
+                    source_text(receiver),
                     name.value
                 )),
                 Err(message) => Err(message),
             }
         }
-        ExprKind::Coalesce { .. } => reject("`?:`"),
-        ExprKind::Call { .. } | ExprKind::FunctionCall { .. } => reject("an operation call"),
-        ExprKind::Algebra { kind, .. } => reject(&format!("collection algebra `{kind}`")),
-        ExprKind::If { .. } => reject("`if`"),
-        ExprKind::Let { .. } => reject("`let`"),
-        ExprKind::Lambda { .. } => reject("a lambda"),
-        ExprKind::ListLiteral(_) => reject("list literals"),
+        ExprKind::Coalesce { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::FunctionCall { .. }
+        | ExprKind::Algebra { .. }
+        | ExprKind::If { .. }
+        | ExprKind::Let { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::ListLiteral(_) => reject(&construct(expr)),
     }
 }
 
@@ -786,49 +770,4 @@ fn strip_parens(text: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        _ => "<expression>".to_string(),
-    }
-}
-
-/// Keep the decimal point so the literal reads as the float the DSL
-/// authored (the `expr_sql` convention).
-fn float_literal(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{value}.0")
-    } else {
-        format!("{value}")
-    }
-}
-
-/// Render `text` as a Rust string literal.
-pub(crate) fn rust_string_literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

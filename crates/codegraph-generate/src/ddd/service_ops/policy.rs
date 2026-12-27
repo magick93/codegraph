@@ -4,7 +4,8 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 
 use super::types::FieldInfo;
-use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped, rust_string_literal};
+use super::when_lower::{DirectLoad, InjectedScope, lower_when_scoped};
+use crate::rust_literal;
 
 // ── Policy surface ─────────────────────────────────────────────────────
 
@@ -337,7 +338,7 @@ fn render_direct_load(scope: &InjectedScope, load: &DirectLoad, message: &str) -
              }};\n",
         root = scope.root,
         local = scope.local,
-        sql = rust_string_literal(&sql),
+        sql = rust_literal::string(&sql),
         message = message,
     );
     if load.columns.is_empty() {
@@ -397,7 +398,7 @@ pub(crate) fn render_authorize_fn_with_injected(
         })
         .transpose()?;
     let condition_message = condition.map(|source| {
-        rust_string_literal(&format!(
+        rust_literal::string(&format!(
             "operation `{op_name}`: `when` condition not met ({source})"
         ))
     });
@@ -480,7 +481,7 @@ pub(crate) fn render_authorize_fn_with_injected(
             if agent_mode && role == API_KEY_ROLE {
                 out.push_str(&format!(
                     "        \"api_key\" => Err({}.to_string()),\n",
-                    rust_string_literal(&format!(
+                    rust_literal::string(&format!(
                         "capability `{}` is not granted to agent sessions \
                          (api_key_mode = \"agent\")",
                         capabilities.join("`, `")
@@ -505,7 +506,7 @@ pub(crate) fn render_authorize_fn_with_injected(
     }
     out.push_str(&format!(
         "        _ => Err({}.to_string()),\n    }}\n}}\n",
-        rust_string_literal(&format!(
+        rust_literal::string(&format!(
             "capability `{}` required (no policy role holds it)",
             capabilities.join("`, `")
         ))
@@ -692,8 +693,8 @@ fn render_conflict_arm(role: &str, conflicts: &[&str], capabilities: &[String]) 
         "        {role_quoted} => {{\n            // separation of duties: `never_both` conflicts\n\
              // with `{held}`\n\
              Err({denial}.to_string())\n        }}\n",
-        role_quoted = rust_string_literal(role),
-        denial = rust_string_literal(&format!(
+        role_quoted = rust_literal::string(role),
+        denial = rust_literal::string(&format!(
             "separation of duties: role `{role}` holds `{held}`, which is \
              `never_both` with `{}`",
             capabilities.join("`, `")
@@ -709,7 +710,7 @@ fn render_permit_arm(
     held: &[&String],
     lower: impl Fn(&str, &str) -> Result<String, String>,
 ) -> Result<String, String> {
-    let mut out = format!("        {} => {{\n", rust_string_literal(role));
+    let mut out = format!("        {} => {{\n", rust_literal::string(role));
     let mut conditions: Vec<String> = Vec::new();
     let mut unconditional = false;
     for capability in held {
@@ -742,7 +743,7 @@ fn render_permit_arm(
              return Err({}.to_string());\n            }}\n\
          Ok(())\n        }}\n",
         sources,
-        rust_string_literal(&format!(
+        rust_literal::string(&format!(
             "capability `{}`: `when` condition not met ({sources})",
             held.iter()
                 .map(|c| c.as_str())

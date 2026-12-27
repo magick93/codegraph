@@ -33,8 +33,7 @@ pub fn lower_client_guard(
     states: &[String],
     casing: DtoKeyCasing,
 ) -> Option<String> {
-    let parsed = phero_expr::parse(condition);
-    let ast = parsed.ast.filter(|_| parsed.errors.is_empty())?;
+    let ast = crate::authored_expr::parse(condition).ok()?;
     lower(&ast, fields, states, casing)
 }
 
@@ -65,7 +64,7 @@ fn operand(
         ExprKind::Bool(b) => Some(Operand::Literal(b.to_string(), Literal::Bool)),
         ExprKind::Null => Some(Operand::Literal("null".to_string(), Literal::Null)),
         ExprKind::Date { text: t, .. } => {
-            crate::db::expr_sql::parse_date_text(t)?;
+            crate::authored_expr::parse_date_text(t)?;
             Some(Operand::Literal(text(t)?, Literal::Text))
         }
         ExprKind::Unary {

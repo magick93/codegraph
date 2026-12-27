@@ -58,6 +58,7 @@
 
 use crate::api::include_path::ResolvedIncludePath;
 use crate::project_config::ProjectConfig;
+use crate::rust_literal;
 
 /// Which persistence provider backed the pre-rendered hydration blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,7 +429,7 @@ fn render_get_cornucopia(
             };
             out.push_str(&format!(
                 "            {} => {{\n",
-                rust_string_literal(&ipath.alias)
+                rust_literal::string(&ipath.alias)
             ));
             match shape {
                 CornucopiaIncludeShape::SingleArray => {
@@ -643,8 +644,8 @@ fn push_cornucopia_unsupported_guard(
     for entry in unsupported {
         out.push_str(&format!(
             "{pad}    {} => Some({}),\n",
-            rust_string_literal(&entry.alias),
-            rust_string_literal(&entry.reason)
+            rust_literal::string(&entry.alias),
+            rust_literal::string(&entry.reason)
         ));
     }
     out.push_str(&format!("{pad}    _ => None,\n"));
@@ -911,7 +912,7 @@ fn render_unsupported_guard(reason: &str) -> String {
     out.push_str("            code: \"NOT_IMPLEMENTED\",\n");
     out.push_str(&format!(
         "            message: {}.to_string(),\n",
-        rust_string_literal(&message)
+        rust_literal::string(&message)
     ));
     out.push_str("            details: None,\n");
     out.push_str("            correlation_id: Some(correlation_id),\n");
@@ -952,11 +953,6 @@ fn map_err_line(indent: usize, alias: &str) -> String {
         " ".repeat(indent),
         alias
     )
-}
-
-/// Escape a value for embedding in a generated Rust string literal.
-fn rust_string_literal(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 #[cfg(test)]

@@ -49,6 +49,7 @@ use serde::Serialize;
 
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
+use crate::authored_expr::{self, construct, source_text};
 use crate::ddd::design::FinderParam;
 
 /// What a predicated feature resolves to in the store.
@@ -532,9 +533,9 @@ fn scalar_column<'a>(label: &str, column: &'a QueryColumn) -> Result<&'a QueryCo
 }
 
 /// The shared refusal text for every out-of-subset construct.
-fn unsupported(label: &str, construct: &str) -> String {
+fn unsupported(label: &str, what: &str) -> String {
     format!(
-        "{label}: {construct} cannot be lowered to a SQL predicate; the supported subset is \
+        "{label}: {what} cannot be lowered to a SQL predicate; the supported subset is \
          stored scalar feature refs, operation parameters, string/number/boolean/date literals, \
          == != < <= > >=, && || !, parentheses, and null comparisons"
     )
@@ -612,7 +613,7 @@ impl PredicateContext<'_> {
                 // The upstream checker validated the calendar date; validate
                 // again so a hand-written artifact cannot smuggle arbitrary
                 // text into the SQL cast (the `expr_sql` rule).
-                if crate::db::expr_sql::parse_date_text(text).is_some() {
+                if authored_expr::parse_date_text(text).is_some() {
                     Ok(Side::Value(QueryOperand::Literal(QueryLiteral::Date(
                         text.clone(),
                     ))))
@@ -631,7 +632,7 @@ impl PredicateContext<'_> {
                 optional_safe,
             } => {
                 if *optional_safe {
-                    return Err(unsupported(self.label, "safe navigation (`?.`)"));
+                    return Err(unsupported(self.label, &construct(expr)));
                 }
                 match &receiver.kind {
                     // `self.<feature>` — the explicit feature spelling.
@@ -641,10 +642,7 @@ impl PredicateContext<'_> {
                         Ok(Side::Column(column))
                     }
                     // `<param>.<field>` — class-typed parameter navigation.
-                    _ => Err(unsupported(
-                        self.label,
-                        &format!("the navigation `{}.{}`", write_path(receiver), name.value),
-                    )),
+                    _ => Err(unsupported(self.label, &construct(expr))),
                 }
             }
             ExprKind::Unary {
@@ -669,27 +667,14 @@ impl PredicateContext<'_> {
                 self.label,
                 &format!("arithmetic (`{op}`) inside a comparison operand"),
             )),
-            ExprKind::Coalesce { .. } => Err(unsupported(self.label, "`?:`")),
-            ExprKind::Call { receiver, name, .. } => Err(unsupported(
-                self.label,
-                &format!(
-                    "an operation call (`{}.{}`)",
-                    write_path(receiver),
-                    name.value
-                ),
-            )),
-            ExprKind::FunctionCall { name, .. } => Err(unsupported(
-                self.label,
-                &format!("a package-function call (`{}`)", name.value),
-            )),
-            ExprKind::Algebra { kind, .. } => Err(unsupported(
-                self.label,
-                &format!("collection algebra `{kind}`"),
-            )),
-            ExprKind::If { .. } => Err(unsupported(self.label, "`if`")),
-            ExprKind::Let { .. } => Err(unsupported(self.label, "`let`")),
-            ExprKind::Lambda { .. } => Err(unsupported(self.label, "a lambda")),
-            ExprKind::ListLiteral(_) => Err(unsupported(self.label, "list literals")),
+            ExprKind::Coalesce { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::FunctionCall { .. }
+            | ExprKind::Algebra { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::ListLiteral(_) => Err(unsupported(self.label, &construct(expr))),
         }
     }
 
@@ -712,7 +697,7 @@ impl PredicateContext<'_> {
                     Ok(Some(self.comparison(*op, lhs, rhs)?))
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                    Err(unsupported(self.label, &format!("arithmetic (`{op}`)")))
+                    Err(unsupported(self.label, &construct(expr)))
                 }
             },
             ExprKind::Unary {
@@ -750,7 +735,7 @@ impl PredicateContext<'_> {
             }
             Side::Value(_) => Err(unsupported(
                 self.label,
-                &format!("`{}` used as a predicate", write_path(expr)),
+                &format!("`{}` used as a predicate", source_text(expr)),
             )),
         }
     }
@@ -850,33 +835,6 @@ impl PredicateContext<'_> {
     }
 }
 
-/// Render an expression path back to source-like text for diagnostics.
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        ExprKind::String(text) => format!("{text:?}"),
-        ExprKind::Int(value) => value.to_string(),
-        ExprKind::Float(value) => value.to_string(),
-        ExprKind::Bool(value) => value.to_string(),
-        ExprKind::Null => "null".to_string(),
-        ExprKind::Call { receiver, name, .. } => {
-            format!("{}.{}()", write_path(receiver), name.value)
-        }
-        ExprKind::FunctionCall { name, .. } => format!("{}()", name.value),
-        _ => "<expression>".to_string(),
-    }
-}
-
 /// Lower a `QuerySpec`'s predicate source text, sort keys, and pagination.
 ///
 /// `label` is the human prefix embedded in every refusal — the caller passes
@@ -899,23 +857,13 @@ pub fn lower_query_spec(
         params,
         columns,
     };
-    let parsed = phero_expr::parse(&spec.predicate);
-    let ast = match (parsed.ast, parsed.errors.is_empty()) {
-        (Some(ast), true) => ast,
-        _ => {
-            let detail = parsed
-                .errors
-                .iter()
-                .map(|error| error.message.clone())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(format!(
-                "{label}: the predicate is not valid pherolang expression syntax \
-                 ({}): {detail}",
-                spec.predicate
-            ));
-        }
-    };
+    let ast = authored_expr::parse(&spec.predicate).map_err(|detail| {
+        format!(
+            "{label}: the predicate is not valid pherolang expression syntax \
+             ({}): {detail}",
+            spec.predicate
+        )
+    })?;
     let Some(predicate) = context.predicate(&ast)? else {
         // A bare boolean column is the only non-Binary predicate the subset
         // admits; anything else is not a predicate at all.

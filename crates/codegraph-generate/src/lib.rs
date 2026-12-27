@@ -56,6 +56,7 @@ pub mod test;
 pub mod ui;
 pub mod webhook;
 
+mod authored_expr;
 mod capabilities;
 mod context;
 mod fk;
@@ -65,6 +66,7 @@ mod output;
 mod pipeline;
 mod project_config;
 mod registry;
+mod rust_literal;
 
 #[cfg(test)]
 mod tests;

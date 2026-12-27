@@ -35,6 +35,9 @@ use std::collections::HashMap;
 use codegraph_naming::quote_pg_column;
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
+use crate::authored_expr::{self, construct, parse_date_text, source_text};
+use crate::rust_literal;
+
 /// Lower `source` (a pherolang expression) to a Postgres predicate.
 ///
 /// `capability` and `class` appear verbatim in refusal diagnostics.
@@ -47,14 +50,13 @@ pub fn lower_when_expr(
     class: &str,
     fields: &HashMap<String, String>,
 ) -> Result<String, String> {
-    let parsed = phero_expr::parse(source);
-    match parsed.ast {
-        Some(ast) if parsed.errors.is_empty() => lower(&ast, capability, class, fields),
-        _ => Err(format!(
+    let ast = authored_expr::parse(source).map_err(|_| {
+        format!(
             "capability `{capability}`: `when` condition is not valid \
              pherolang expression syntax: {source:?}"
-        )),
-    }
+        )
+    })?;
+    lower(&ast, capability, class, fields)
 }
 
 /// Renders one expression as a fully parenthesized SQL predicate, refusing
@@ -65,9 +67,9 @@ fn lower(
     class: &str,
     fields: &HashMap<String, String>,
 ) -> Result<String, String> {
-    let reject = |construct: &str| {
+    let reject = |what: &str| {
         Err(format!(
-            "capability `{capability}`: `when` condition uses {construct}, \
+            "capability `{capability}`: `when` condition uses {what}, \
              which cannot be lowered to a Postgres RLS predicate; the \
              supported subset is own-table field refs, string/number/boolean/\
              date literals, comparisons, && || !, parentheses, and null \
@@ -76,11 +78,11 @@ fn lower(
     };
     match &expr.kind {
         ExprKind::Int(value) => Ok(value.to_string()),
-        ExprKind::Float(value) => Ok(float_literal(*value)),
+        ExprKind::Float(value) => Ok(rust_literal::float(*value)),
         ExprKind::String(text) => Ok(string_literal(text)),
         ExprKind::Bool(true) => Ok("TRUE".to_string()),
         ExprKind::Bool(false) => Ok("FALSE".to_string()),
-        ExprKind::Null => reject("`null` (compare a field to null instead)"),
+        ExprKind::Null => reject(&construct(expr)),
         ExprKind::Date { text, .. } => date_literal(text, capability),
         ExprKind::Name(name) => column_for(name, capability, class, fields),
         ExprKind::Unary { op, expr } => {
@@ -95,7 +97,7 @@ fn lower(
                     // anything else is arithmetic.
                     match &expr.kind {
                         ExprKind::Int(value) => Ok(format!("-{value}")),
-                        ExprKind::Float(value) => Ok(format!("-{}", float_literal(*value))),
+                        ExprKind::Float(value) => Ok(format!("-{}", rust_literal::float(*value))),
                         _ => reject("negation of a non-literal (arithmetic)"),
                     }
                 }
@@ -135,7 +137,7 @@ fn lower(
                 BinOp::And => "AND",
                 BinOp::Or => "OR",
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                    return reject(&format!("arithmetic (`{op}`)"));
+                    return reject(&construct(expr));
                 }
             };
             Ok(format!(
@@ -150,25 +152,23 @@ fn lower(
             optional_safe,
         } => {
             if *optional_safe {
-                return reject("`?.` (safe navigation)");
+                return reject(&construct(expr));
             }
-            let receiver_text = write_path(receiver);
+            let receiver_text = source_text(receiver);
             reject(&format!(
                 "field access `{receiver_text}.{}`, which is not an \
                  own-table column; only bare field references are supported",
                 name.value
             ))
         }
-        ExprKind::Coalesce { .. } => reject("`?:`"),
-        ExprKind::Call { .. } => reject("an operation call"),
-        ExprKind::FunctionCall { name, .. } => {
-            reject(&format!("a package-function call (`{}`)", name.value))
-        }
-        ExprKind::Algebra { kind, .. } => reject(&format!("collection algebra `{kind}`")),
-        ExprKind::If { .. } => reject("`if`"),
-        ExprKind::Let { .. } => reject("`let`"),
-        ExprKind::Lambda { .. } => reject("a lambda"),
-        ExprKind::ListLiteral(_) => reject("list literals"),
+        ExprKind::Coalesce { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::FunctionCall { .. }
+        | ExprKind::Algebra { .. }
+        | ExprKind::If { .. }
+        | ExprKind::Let { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::ListLiteral(_) => reject(&construct(expr)),
     }
 }
 
@@ -191,38 +191,9 @@ fn column_for(
     Ok(quote_pg_column(column))
 }
 
-/// Render an expression path back to source-like text for diagnostics.
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        _ => "<expression>".to_string(),
-    }
-}
-
 /// Render `text` as a Postgres string literal, doubling single quotes.
 fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
-}
-
-/// Lower a float literal to a Postgres numeric literal. `42.0_f64` would
-/// format as `42` — still a valid numeric constant, but the decimal point
-/// is kept so the literal reads as the float the DSL authored.
-fn float_literal(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{value}.0")
-    } else {
-        format!("{value}")
-    }
 }
 
 /// Lower a `date("...")` literal to a Postgres `DATE '...'` literal.
@@ -240,46 +211,6 @@ fn date_literal(text: &str, capability: &str) -> Result<String, String> {
              literal {text:?}, which is not a calendar date `YYYY-MM-DD`"
         ))
     }
-}
-
-/// Validate `YYYY-MM-DD` (extended ISO-8601 calendar date, proleptic
-/// Gregorian, optional `-` year sign) and return the components.
-///
-/// Mirrors phero-expr's private `parse_date_text` / `phero_runtime::Date::from_str`
-/// calendar rules so both sides accept exactly the same literal text.
-pub(crate) fn parse_date_text(text: &str) -> Option<(i32, u32, u32)> {
-    let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1i64, rest),
-        None => (1, text),
-    };
-    let mut parts = rest.split('-');
-    let (year_text, month_text, day_text) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    let number = |part: &str, min_width: usize| -> Option<i64> {
-        if part.len() < min_width || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        part.parse::<i64>().ok()
-    };
-    let year = i32::try_from(sign * number(year_text, 4)?).ok()?;
-    let month = u32::try_from(number(month_text, 2)?).ok()?;
-    let day = u32::try_from(number(day_text, 2)?).ok()?;
-    if month == 0 || month > 12 {
-        return None;
-    }
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let length = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if day == 0 || day > length {
-        return None;
-    }
-    Some((year, month, day))
 }
 
 #[cfg(test)]

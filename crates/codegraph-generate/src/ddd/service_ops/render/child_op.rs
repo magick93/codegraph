@@ -160,7 +160,7 @@ fn root_guard_block(
         "AppError::not_found(format!(\"{entity} {{parent_id}} not found\")).with_correlation_id(correlation_id)",
         entity = load.entity
     );
-    let sql = super::super::rust_string_literal(&format!(
+    let sql = crate::rust_literal::string(&format!(
         "SELECT 1 FROM {} WHERE \"id\" = $1 {}",
         guard.lock_table,
         mode.clause()
@@ -206,7 +206,7 @@ fn root_guard_block(
         ),
     };
     let audit = if load.auditable { ", false" } else { "" };
-    let message = super::super::rust_string_literal(&format!(
+    let message = crate::rust_literal::string(&format!(
         "operation `{}`: `when` condition not met ({})",
         op.op_name, guard.condition
     ));

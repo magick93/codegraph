@@ -17,7 +17,7 @@
 //! hand-rendered `match current_state` arms are retired; the kernel
 //! decides.
 
-use crate::ddd::service_ops::rust_string_literal;
+use crate::rust_literal;
 
 /// The runtime construction both machine arms share: load the registry
 /// embed, parse it, and build the fail-closed
@@ -27,12 +27,13 @@ use crate::ddd::service_ops::rust_string_literal;
 /// first line (`    ` in the update arm; deeper inside a body block).
 #[must_use]
 pub fn runtime_construction(domain_types_crate: &str, machine_id: &str, indent: &str) -> String {
-    let id_literal = rust_string_literal(machine_id);
-    let missing = rust_string_literal(&format!(
+    let id_literal = rust_literal::string(machine_id);
+    let missing = rust_literal::string(&format!(
         "machine `{machine_id}` is not in the machines registry"
     ));
-    let unparseable = rust_string_literal(&format!("machine `{machine_id}` does not parse: {{e}}"));
-    let invalid = rust_string_literal(&format!("machine `{machine_id}` is invalid: {{e}}"));
+    let unparseable =
+        rust_literal::string(&format!("machine `{machine_id}` does not parse: {{e}}"));
+    let invalid = rust_literal::string(&format!("machine `{machine_id}` is invalid: {{e}}"));
     format!(
         concat!(
             "{i}// Kernel transition (issue #818, Option A): the machine decides —\n",
@@ -73,7 +74,7 @@ pub fn runtime_construction(domain_types_crate: &str, machine_id: &str, indent: 
 /// care, the contract pins the shape).
 #[must_use]
 pub fn probe_legal_block(candidates: &[String], indent: &str) -> String {
-    let literals: Vec<String> = candidates.iter().map(|c| rust_string_literal(c)).collect();
+    let literals: Vec<String> = candidates.iter().map(|c| rust_literal::string(c)).collect();
     format!(
         concat!(
             "{i}let legal: Vec<&str> = [{cands}]\n",

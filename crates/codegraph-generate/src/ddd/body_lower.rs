@@ -58,10 +58,10 @@ use std::collections::{BTreeMap, HashMap};
 use phero_expr::stmt::{BodyRaise, Stmt, StmtBody};
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
-use crate::ddd::service_ops::{
-    FieldInfo, FieldKind, ServiceOpState, dto_wire_key, rust_string_literal,
-};
+use crate::authored_expr::{self, construct, source_text};
+use crate::ddd::service_ops::{FieldInfo, FieldKind, ServiceOpState, dto_wire_key};
 use crate::project_config::DtoKeyCasing;
+use crate::rust_literal;
 
 /// The declared error vocabulary one body lowers against (DD7).
 ///
@@ -961,7 +961,7 @@ impl<'a> Lowerer<'a> {
         let mut out = format!("    {local}.{} = {};\n", field.rust_name, value.text);
         out.push_str(&format!(
             "    patch.insert({key}.to_string(), serde_json::json!(&{local}.{field}));\n",
-            key = rust_string_literal(wire_key.as_str()),
+            key = rust_literal::string(wire_key.as_str()),
             field = field.rust_name,
         ));
         Ok(out)
@@ -1072,7 +1072,7 @@ impl<'a> Lowerer<'a> {
             RaiseTarget::Declared(error) => {
                 let joined = args.join(", ");
                 if joined.is_empty() {
-                    rust_string_literal(&format!(
+                    rust_literal::string(&format!(
                         "{}: operation `{}` refused",
                         error.variant, self.scope.op_name
                     ))
@@ -1108,7 +1108,7 @@ impl<'a> Lowerer<'a> {
                         .map(|(field, value)| {
                             format!(
                                 "crate::error::FieldError {{ field: {field}.to_string(), message: {value}.to_string() }}",
-                                field = rust_string_literal(&field.name),
+                                field = rust_literal::string(&field.name),
                             )
                         })
                         .collect();
@@ -1130,7 +1130,7 @@ impl<'a> Lowerer<'a> {
                             "axum::http::StatusCode::from_u16({}).unwrap_or(axum::http::StatusCode::UNPROCESSABLE_ENTITY)",
                             error.status
                         ),
-                        rust_string_literal(&error.code),
+                        rust_literal::string(&error.code),
                     )
                 };
                 format!(
@@ -1236,13 +1236,11 @@ impl<'a> Lowerer<'a> {
     // ── Expressions ─────────────────────────────────────────────────────
 
     fn parse_expr(&self, source: &str) -> Result<Expr, Refusal> {
-        let parsed = phero_expr::parse(source);
-        match parsed.ast {
-            Some(ast) if parsed.errors.is_empty() => Ok(ast),
-            _ => Err(self.refuse(&format!(
+        authored_expr::parse(source).map_err(|_| {
+            self.refuse(&format!(
                 "`{source}`, which is not valid pherolang expression syntax"
-            ))),
-        }
+            ))
+        })
     }
 
     fn lower_value(&mut self, expr: &Expr) -> Result<Val, Refusal> {
@@ -1252,7 +1250,7 @@ impl<'a> Lowerer<'a> {
                 kind: ValKind::Copy,
             }),
             ExprKind::String(text) => Ok(Val {
-                text: rust_string_literal(text),
+                text: rust_literal::string(text),
                 kind: ValKind::Str,
             }),
             ExprKind::Date { .. } => Err(self
@@ -1279,19 +1277,19 @@ impl<'a> Lowerer<'a> {
                 optional_safe,
             } => {
                 if *optional_safe {
-                    return Err(self.refuse("`?.` (safe navigation)"));
+                    return Err(self.refuse(&construct(expr)));
                 }
                 let ExprKind::Name(root) = &receiver.kind else {
                     return Err(self.refuse(&format!(
                         "the nested feature access `{}` (one hop off a loaded aggregate)",
-                        write_path(expr)
+                        source_text(expr)
                     )));
                 };
                 if !matches!(self.bindings.get(root), Some(Binding::Record)) {
                     return Err(self.refuse(&format!(
                         "the feature access `{}`, whose receiver `{root}` is not a \
                          loaded aggregate",
-                        write_path(expr)
+                        source_text(expr)
                     )));
                 }
                 let Some(field) = self.scope.fields.get(&name.value).cloned() else {
@@ -1334,19 +1332,17 @@ impl<'a> Lowerer<'a> {
                 "a binary expression in a value slot (arithmetic is outside the \
                  body subset)",
             )),
-            ExprKind::Coalesce { .. } => Err(self.refuse("`?:`")),
             ExprKind::Call { .. } => match self.lower_domain_op_call(expr) {
                 Some(result) => result,
                 None => Err(self.refuse("a call in a value slot")),
             },
             ExprKind::FunctionCall { .. } => Err(self.refuse("a call in a value slot")),
-            ExprKind::Algebra { kind, .. } => {
-                Err(self.refuse(&format!("collection algebra `{kind}`")))
-            }
-            ExprKind::If { .. } => Err(self.refuse("`if` as an expression")),
-            ExprKind::Let { .. } => Err(self.refuse("an expression-level `let`")),
-            ExprKind::Lambda { .. } => Err(self.refuse("a lambda")),
-            ExprKind::ListLiteral(_) => Err(self.refuse("a list literal")),
+            ExprKind::Coalesce { .. }
+            | ExprKind::Algebra { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::ListLiteral(_) => Err(self.refuse(&construct(expr))),
         }
     }
 
@@ -1387,7 +1383,7 @@ impl<'a> Lowerer<'a> {
             _ => Err(self.refuse(&format!(
                 "`{}` as a condition (only comparisons, `&&`, `||`, `!`, and \
                  boolean locals are supported)",
-                write_path(expr)
+                source_text(expr)
             ))),
         }
     }
@@ -1524,7 +1520,7 @@ impl<'a> Lowerer<'a> {
             _ => Err(self.refuse(&format!(
                 "a comparison of `{}` against the enum literal `{variant}` — only a \
                  codelist field compares to an enum member",
-                write_path(field_side)
+                source_text(field_side)
             ))),
         }
     }
@@ -1650,7 +1646,7 @@ impl<'a> Lowerer<'a> {
             "`self.findById({})` — the action route is addressed by id, so the \
              body loads the addressed aggregate: pass `\"current\"` (or `{}`), or a \
              parameter naming the entity's sole `id` business identity",
-            write_path(argument),
+            source_text(argument),
             self.scope.id_param
         )))
     }
@@ -1730,7 +1726,7 @@ impl<'a> Lowerer<'a> {
             ));
             out.push_str(&format!(
                 "    patch.insert({}.to_string(), serde_json::Value::String(target_state.to_string()));\n",
-                rust_string_literal(state.wire_key.as_str())
+                rust_literal::string(state.wire_key.as_str())
             ));
         }
         out
@@ -1940,49 +1936,9 @@ fn kind_name(kind: &ValKind) -> &'static str {
 fn literal_text(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Int(value) => value.to_string(),
-        ExprKind::Float(value) => {
-            if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-                format!("{value}.0")
-            } else {
-                format!("{value}")
-            }
-        }
+        ExprKind::Float(value) => rust_literal::float(*value),
         ExprKind::Bool(value) => value.to_string(),
         _ => String::new(),
-    }
-}
-
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::String(text) => format!("{text:?}"),
-        ExprKind::Int(value) => value.to_string(),
-        ExprKind::Float(value) => value.to_string(),
-        ExprKind::Bool(value) => value.to_string(),
-        ExprKind::Null => "null".to_string(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        ExprKind::Call {
-            receiver,
-            name,
-            args,
-            optional_safe,
-        } => format!(
-            "{}{}{}({})",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value,
-            args.iter().map(write_path).collect::<Vec<_>>().join(", ")
-        ),
-        _ => "<expression>".to_string(),
     }
 }
 
