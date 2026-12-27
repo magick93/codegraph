@@ -106,32 +106,34 @@ async fn generation_stops_before_writing_an_incomplete_tree() {
     let out = tempfile::tempdir().unwrap();
     let tera = codegraph::generate::template_engine::create_tera(std::path::Path::new("templates"))
         .unwrap();
-    let error = codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
-        db: &engine,
-        config: &config,
-        output_dir: out.path(),
-        tera: &tera,
-        ui_overrides: &Default::default(),
-        ui_domains: &Default::default(),
-        schema_base_dir: std::path::Path::new(""),
-        seed_config: None,
-        domain_types_base: None,
-        hooks_base: None,
-        ext_points: None,
-        integration_manifests: None,
-        build_plan: None,
-        profile_name: "default",
-        ifml_frameworks: Vec::new(),
-        ifml_components: None,
-        ux_rules: None,
-        project_config: None,
-        emdash_plugins: None,
-        domain_config_dir: None,
-    })
-    .await
-    .err()
-    .expect("a failed read must stop the run")
-    .to_string();
+    let result =
+        codegraph::generate::run_generators_with_opts(codegraph::generate::GeneratorOpts {
+            db: &engine,
+            config: &config,
+            output_dir: out.path(),
+            tera: &tera,
+            ui_overrides: &Default::default(),
+            ui_domains: &Default::default(),
+            schema_base_dir: std::path::Path::new(""),
+            seed_config: None,
+            domain_types_base: None,
+            hooks_base: None,
+            ext_points: None,
+            integration_manifests: None,
+            build_plan: None,
+            profile_name: "default",
+            ifml_frameworks: Vec::new(),
+            ifml_components: None,
+            ux_rules: None,
+            project_config: None,
+            emdash_plugins: None,
+            domain_config_dir: None,
+        })
+        .await;
+    let Err(error) = result else {
+        panic!("a failed read must stop the run");
+    };
+    let error = error.to_string();
     assert!(
         error.contains("get_composite_columns: Query failed: store unavailable"),
         "{error}"

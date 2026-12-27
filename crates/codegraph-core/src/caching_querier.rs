@@ -468,7 +468,17 @@ impl GraphQuerier for CachingQuerier<'_> {
             "get_properties_in_domain",
             schema_title,
             domain,
-            self.inner.get_properties_in_domain(schema_title, domain)
+            async {
+                let mut props = self
+                    .inner
+                    .get_properties_in_domain(schema_title, domain)
+                    .await?;
+                // The engine's domain query sorts by name; generated forms
+                // follow the order `get_properties` gives.
+                let order = self.get_properties(schema_title).await?;
+                props.sort_by_key(|p| order.iter().position(|o| o.name == p.name));
+                Ok(props)
+            }
         )
     }
 
