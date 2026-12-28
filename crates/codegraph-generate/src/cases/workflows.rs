@@ -738,9 +738,9 @@ mod tests {
             serde_json::from_str(content(&files, "out/workers/support-cases/package.json"))
                 .unwrap();
         let dev = &package["devDependencies"];
-        assert_eq!(dev["@cloudflare/vitest-plugin"], "1.8.2");
-        assert_eq!(dev["vitest"], "5.1.0");
-        assert_eq!(dev["vite"], "8.3.8");
+        assert_eq!(dev["@cloudflare/vitest-plugin"], "1.11.3");
+        assert_eq!(dev["vitest"], "5.1.2");
+        assert_eq!(dev["vite"], "8.4.3");
         assert_eq!(package["scripts"]["test"], "vitest run");
         assert!(
             content(&files, "out/workers/support-cases/.npmrc").contains("legacy-peer-deps=true")

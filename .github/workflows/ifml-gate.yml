@@ -55,7 +55,7 @@ jobs:
       - name: Install psql
         run: scripts/ci/apt-install.sh --if-missing psql postgresql-client
       - name: Install Playwright chromium
-        run: npx --yes playwright@1.62.0 install --with-deps chromium
+        run: npx --yes playwright@1.66.0 install --with-deps chromium
       - name: Run IFML codegen gate
         run: cargo test -p codegraph --test ifml_codegen_gate -- --ignored --nocapture
       # Issue #700: child-table tenancy at the DB tier. It generates its own

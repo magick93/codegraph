@@ -49,7 +49,7 @@ http-body-util = "0.1"
 futures-channel = "0.3"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 wasm-bindgen-futures = "0.4"
-worker = { version = "0.9", default-features = false }
+worker = { version = "0.10", default-features = false }
 # Wasm-only panic hook; no-op on native targets. worker-rs 0.8 ships its own
 # `console_log!`/`console_error!` macros unconditionally, so console logging
 # needs no feature gate — only the panic hook is a separate crate.

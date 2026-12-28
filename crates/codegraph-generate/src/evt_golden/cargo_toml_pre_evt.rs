@@ -118,7 +118,7 @@ grpc = ["tonic", "tonic-prost", "prost", "prost-types", "tokio-stream"]
 [dev-dependencies]
 axum-test = "21"
 wiremock = "0.6"
-testcontainers = "0.28"
+testcontainers = "0.29"
 rstest = "0.29"
 pretty_assertions = "1"
 tokio-test = "0.4"

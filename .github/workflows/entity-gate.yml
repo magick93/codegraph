@@ -71,7 +71,7 @@ jobs:
       - name: Install psql
         run: scripts/ci/apt-install.sh --if-missing psql postgresql-client
       - name: Install Playwright chromium
-        run: npx --yes playwright@1.62.0 install --with-deps chromium
+        run: npx --yes playwright@1.66.0 install --with-deps chromium
       - name: Run entity codegen gate (build + typecheck + sessionless spec lane)
         run: cargo test -p codegraph --test entity_codegen_gate -- --ignored --nocapture
       - name: Install pnpm

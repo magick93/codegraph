@@ -277,7 +277,6 @@
       {nodeTypes}
       {edgeTypes}
       fitView
-      colorMode="system"
       onnodeclick={onNodeClick}
       onedgeclick={onEdgeClick}
       onnodedragstop={onNodeDragStop}

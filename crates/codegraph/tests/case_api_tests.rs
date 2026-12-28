@@ -248,7 +248,7 @@ async fn the_gate_resolves_capabilities_and_performer_roles_through_the_actor_po
     assert!(!policies.contains("Cases::Task::\"RefundDesk/ReviewTicket\""));
     // The emitted Cargo carries the engine.
     let cargo = generated.read("Cargo.toml");
-    assert!(cargo.contains("cedar-policy = \"~4.15\""));
+    assert!(cargo.contains("cedar-policy = \"~4.16\""));
     assert!(authz.contains("AppError::forbidden"));
 }
 

@@ -242,8 +242,9 @@ pub const GRAPH_FORMAT_VERSION: u32 = 40;
 /// release whose query semantics change what an ingest writes (0.6.2: a
 /// string never equals a number, `{k: NULL}` matches nothing, wrong-kind
 /// operands raise 22G12), so a warm cache never serves a graph the old
-/// engine built.
-pub const GRAFEO_STORAGE_GENERATION: u32 = 3;
+/// engine built. Generation 4 is 0.6.4: a file it has checkpointed no longer
+/// opens in 0.6.3.
+pub const GRAFEO_STORAGE_GENERATION: u32 = 4;
 
 /// Returns GQL DDL statements for node types and edge types.
 /// These match the `codegraph-core` shared types (derived from `db/schema.hx`).

@@ -768,7 +768,7 @@ path = "kat.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde"] }
-garde = { version = "0.22", features = ["derive"] }
+garde = { version = "0.23", features = ["derive"] }
 "#,
     )
     .unwrap();
@@ -1138,7 +1138,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-garde = { version = "0.22", features = ["derive", "regex"] }
+garde = { version = "0.23", features = ["derive", "regex"] }
 utoipa = { version = "6", features = ["chrono", "uuid"] }
 "#,
     )
