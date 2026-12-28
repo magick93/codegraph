@@ -2,8 +2,8 @@
 
 This page explains how codegraph turns the type of a `.mox` feature into a
 Postgres column type and a Rust field type. It covers primitives, datatypes
-(`type X wraps …`), and interfaces. Enums, vocabularies and class references
-are described with the classifier.
+(`type X wraps …`), and interfaces. Enums and class references are described
+with the classifier.
 
 The rules live in `crates/codegraph/src/ingest/mox_ingest/mod.rs`
 (`primitive_scalar`, `DatatypeFacts`, `datatype_scalar`, `feature_property`).
@@ -20,6 +20,8 @@ They produce a target-neutral `ScalarType`, which
 - **The `format` hint decides first**, then the primitive the datatype
   `wraps`, and if neither applies the result is `TEXT` / `String` with a
   warning.
+- **Vocabularies are stored like enums**: a seeded reference table and a
+  foreign key to it.
 - **Interface-typed features are dropped**: no column is generated, and a
   warning is printed.
 
@@ -112,6 +114,33 @@ In `.ddd` service and repository signatures (`codegraph-generate/src/ddd/design.
 **by name**, whatever its declaration says. So in a signature, an opaque `Date`
 becomes `NaiveDate` even though the same datatype is a `TEXT` column in the
 entity. Prefer `format "date"` so both places agree.
+
+## Vocabularies
+
+```mox
+vocabulary Country from "iso:3166" {
+    version "2024-01-01"
+    key code
+    facet String name
+}
+
+class Firm {
+    Country country
+}
+```
+
+A vocabulary generates what an enum does: a `common.country` table seeded with
+one row per snapshot entry, a `Country` Rust enum, and a
+`REFERENCES common.country(code)` foreign key on `firm.country`. The entry key
+is the stored code. The display name is the entry's `name` or `label` facet if
+it has one, otherwise the key. Other facets stay in the graph and reach no
+table.
+
+- The entries come from the snapshot vendored beside the model
+  (`vocab/iso-3166@2024-01-01.json`). A missing or empty snapshot is a compile
+  error.
+- Two keys that become the same Rust variant, such as `Pa` and `PA`, are
+  refused on `run` and by `codegraph doctor`.
 
 ## Interfaces
 

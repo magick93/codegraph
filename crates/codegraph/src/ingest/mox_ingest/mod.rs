@@ -18,8 +18,9 @@
 //! `SchemaNode` with `PropertyNode`s per class, a `CodeList` with
 //! `EnumValue`s per enum (plus a codelist `SchemaNode` with
 //! `classification=codelist`, the shape the JSON codelist path produces and
-//! that codelist DDL, FK resolution, and link generation key on),
-//! `ReferencesSchema`/`ItemsOf` edges for refers/contains/enum features and
+//! that codelist DDL, FK resolution, and link generation key on; a
+//! `vocabulary` lands the same way, one value per vendored entry),
+//! `ReferencesSchema`/`ItemsOf` edges for refers/contains/enum/vocabulary features and
 //! `ExtendsSchema` edges for `extends`. Classes whose name already exists as
 //! an ingested schema keep the JSON-authored node (the bridge never
 //! overrides); classes matching no schema get their own nodes, carrying the
@@ -76,6 +77,7 @@ use crate::error::{Error, Result};
 use crate::ingest::async_ingest::{sanitize_description, sanitize_rust_type_name};
 
 mod bridge;
+pub(crate) mod vocabulary;
 
 use bridge::MoxBridge;
 
@@ -465,6 +467,13 @@ pub async fn ingest_mox_files(
         return Err(Error::MoxModel { reason });
     };
 
+    let clashes = vocabulary::variant_clashes(&model);
+    if !clashes.is_empty() {
+        return Err(Error::MoxModel {
+            reason: clashes.join("\n"),
+        });
+    }
+
     // Schema entities already in the graph: mox classes attach by NAME
     // (schema title or entity name). Warn on mismatch, never fail.
     let schemas = querier.list_schemas(None).await.unwrap_or_default();
@@ -491,6 +500,7 @@ pub async fn ingest_mox_files(
     bridge.scan_enum_universe();
     bridge.scan_containment_targets();
     bridge.bridge_enum_codelists().await?;
+    bridge.bridge_vocabulary_codelists().await?;
     bridge.bridge_register_codelists().await?;
     bridge.build_domain_model();
     bridge.bridge_class_schemas().await?;
@@ -656,9 +666,11 @@ impl ClassEntry<'_> {
     }
 }
 
-/// One mox enum flattened for ingestion (same shape as [`ClassEntry`]).
+/// One mox enum or vocabulary flattened for ingestion (same shape as
+/// [`ClassEntry`]).
 pub(super) struct EnumEntry<'a> {
-    pub(super) enum_def: &'a phero_ir::EnumDef,
+    pub(super) name: &'a str,
+    pub(super) description: Option<&'a str>,
     pub(super) domain: String,
     pub(super) schema_id: String,
     pub(super) namespace: Option<String>,
@@ -907,8 +919,7 @@ pub(super) fn class_schema_node(
 /// enum-valued schema (`classification=codelist`, `is_codelist=true`): the
 /// node codelist DDL, FK resolution, and link generation key on.
 pub(super) fn enum_schema_node(entry: &EnumEntry<'_>, type_suffix: &str) -> SchemaNode {
-    let enum_def = entry.enum_def;
-    let stripped = strip_suffix(&enum_def.name, type_suffix);
+    let stripped = strip_suffix(entry.name, type_suffix);
     let mut custom_annotations = HashMap::new();
     custom_annotations.insert(
         "source".to_string(),
@@ -917,8 +928,8 @@ pub(super) fn enum_schema_node(entry: &EnumEntry<'_>, type_suffix: &str) -> Sche
     SchemaNode {
         namespace: entry.namespace.clone(),
         schema_id: entry.schema_id.clone(),
-        title: enum_def.name.clone(),
-        description: enum_def.description.as_deref().map(sanitize_description),
+        title: entry.name.to_string(),
+        description: entry.description.map(sanitize_description),
         schema_type: "string".to_string(),
         classification: "codelist".to_string(),
         domain: Some(entry.domain.clone()),

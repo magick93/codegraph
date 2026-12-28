@@ -252,6 +252,17 @@ datatype_without_format_maps_by_its_wrapped_base`, the in-crate
 `platform_spellings_parse_into_primitives` + `evt_ingest ::
 payload_datatypes_lower_by_their_wrapped_base`.
 
+**Vocabularies are codelists (issue #1047)**: a `.mox` `vocabulary` bridges
+like an enum (`mox_ingest/vocabulary.rs` + the enum passes in `bridge.rs`): a
+`CodeList` with one `EnumValue` per vendored entry (key = code, snapshot
+order, the `name` or `label` facet as display name), a codelist `SchemaNode`,
+and the reference edges of every feature typed with it. So it gets the seeded
+`common.<table>`, the Rust enum, the FK and the hurl value. The `:Vocabulary`
+node keeps the typed facets; no table stores them. pherolang itself refuses a
+missing or empty snapshot; codegraph refuses two keys that become one Rust
+variant (`Pa`/`PA`), on the run path and in doctor. Gate: `cargo test -p
+codegraph --test mox_vocabulary_field_tests`.
+
 **Collection kinds (`{ unique }` / `{ set }`, issue #664)**: upstream DD6
 lowers `T[] { set }` to `Feature.collection = set` + `constraints.unique`,
 and `T[] { unique }` to `constraints.unique` only. The bridge maps them onto
@@ -8958,8 +8969,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `39` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v39.md`.
+  `40` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v40.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -8973,7 +8984,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 40` while the constant is 39), NOT derived from
+  (`formatVersion 41` while the constant is 40), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -8982,7 +8993,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   `kit_runner_rejects_a_failing_case`, whose literal must stay
   too-NEW (supported + 1) or the diagnostic-mismatch case stops firing —
   the five fixture-name sites do not cover either — the #665 bump shipped
-  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74, the #671 and the #1049 bumps moved both).
+  one stale and CI's `test` job caught it; the #815, #872 B1, #875, #898, #877, #896, #881, #664, the pherolang ff6dd74, the #671 and the #1049 and the #1047 bumps moved both).
   Only `crates/codegraph/tests/artifact_tests.rs`
   derives its too-new value (`FORMAT_VERSION + 1`), so a constant bump that
   forgets the fixture turns that rejection case into an ACCEPTED document
@@ -9044,7 +9055,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   37→38 IFML `BindsToEntity`/`BindsToProperty` edges linking to the resolved
   schema title instead of an assumed `{Entity}Type`,
   38→39 the experimental AT Protocol plane is removed (four node and four
-  edge types) —
+  edge types),
+  39→40 `.mox` vocabularies also land as codelists, with an edge from every
+  property typed with one (issue #1047) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
