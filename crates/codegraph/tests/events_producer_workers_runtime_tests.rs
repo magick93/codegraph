@@ -58,7 +58,7 @@ use std::process::Command;
 
 use test_framework::cornucopia_queries_stub;
 use test_framework::pgmq::{apply_pgmq_band, scalar};
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 const PAYROLL_MOX: &str = r#"
@@ -1049,10 +1049,6 @@ async fn producer_events_publish_inside_the_cornucopia_transaction() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     // 1. Generate the publishing fixture app (workers/cornucopia).
     let output = generate_tree().await;

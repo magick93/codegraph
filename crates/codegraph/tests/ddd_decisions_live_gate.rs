@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use test_framework::axum_server;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 fn gate_root() -> PathBuf {
@@ -249,10 +249,6 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     // 1. The fixture: the payroll design with an `annotate` op invoking a
     //    `.dmn` service whose input a manual Rune function supplies.

@@ -13,11 +13,13 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use codegraph_ops::db::{psql_exec, psql_query};
 use codegraph_ops::migrate::run_api_migrations;
 use codegraph_ops::pg::PgTarget;
+use codegraph_ops::supabase::require_supabase;
 
 use super::process;
 
@@ -174,22 +176,52 @@ async fn read_superuser(target: &PgTarget, what: &str) -> Result<bool, String> {
     })
 }
 
+/// A database name no other caller uses: gates run in parallel threads and in
+/// parallel test processes against one server, so the clock alone is not
+/// enough.
+fn unique_db_name(kind: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{DB_PREFIX}_{kind}{millis}_{}_{n}", std::process::id())
+}
+
 /// Resolve a usable base Postgres target. The configured DATABASE_URL wins
 /// when it can host per-run databases (CI service containers, local docker
 /// defaults). When it is unreachable or lacks CREATEDB (restricted shared
 /// instances), bootstraps a dedicated supabase postgres container on
 /// 127.0.0.1:15432 and reuses it across warm runs.
+///
+/// Most gates skip themselves on an `Err`, and a skipped test reports `ok`.
+/// Under `CODEGRAPH_REQUIRE_SUPABASE=1` (the CI ops lane) having no target is
+/// therefore a panic here, so no gate can pass without running.
 pub async fn resolve_base_target() -> Result<PgTarget, String> {
+    let resolved = find_base_target().await;
+    if let Err(reason) = &resolved {
+        assert!(
+            !require_supabase(),
+            "CODEGRAPH_REQUIRE_SUPABASE=1 but no Postgres can host this gate: {reason}"
+        );
+    }
+    resolved
+}
+
+async fn find_base_target() -> Result<PgTarget, String> {
     if let Some(target) = base_target() {
         if database_reachable(&target).await {
-            let probe = format!("CREATE DATABASE {DB_PREFIX}_probe;");
-            if psql_exec(&target, &probe).await.is_ok() {
-                let _ = psql_exec(&target, &format!("DROP DATABASE {DB_PREFIX}_probe;")).await;
-                return Ok(target);
+            let probe = unique_db_name("probe_");
+            match psql_exec(&target, &format!("CREATE DATABASE {probe};")).await {
+                Ok(_) => {
+                    let _ = psql_exec(&target, &format!("DROP DATABASE {probe};")).await;
+                    return Ok(target);
+                }
+                Err(e) => println!(
+                    "gate: DATABASE_URL target cannot create databases ({e}) — falling back to \
+                     the gate postgres container"
+                ),
             }
-            println!(
-                "gate: DATABASE_URL target lacks CREATEDB — falling back to the gate postgres container"
-            );
         } else {
             println!(
                 "gate: DATABASE_URL unreachable — falling back to the gate postgres container"
@@ -459,13 +491,7 @@ pub struct GateDb {
 
 impl GateDb {
     pub async fn create(base: PgTarget) -> Result<Self, String> {
-        let name = format!(
-            "{DB_PREFIX}_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_millis()
-        );
+        let name = unique_db_name("");
         let mut target = base.clone();
         target.db = name.clone();
         target.role = DB_ROLE.to_string();
@@ -591,6 +617,16 @@ $fn$ LANGUAGE plpgsql;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two gates probing at once used one fixed name: the loser read the
+    /// clash as "no usable postgres" and skipped itself, reported as `ok`.
+    #[test]
+    fn database_names_are_unique_within_one_millisecond() {
+        let names: std::collections::HashSet<_> =
+            (0..1000).map(|_| unique_db_name("probe_")).collect();
+        assert_eq!(names.len(), 1000);
+        assert!(names.iter().all(|name| name.len() <= 63));
+    }
 
     /// #727: the prelude's admin role follows the BASE target's privilege, so
     /// a superuser base (plain `postgres:<n>`, the ops lane) keeps running the

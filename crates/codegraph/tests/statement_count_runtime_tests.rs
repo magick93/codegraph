@@ -55,7 +55,7 @@ use std::time::Duration;
 use test_framework::axum_server;
 use test_framework::personas;
 use test_framework::pgmq::apply_pgmq_band;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 use test_framework::statement_counter::{
     ConnParser, ParsedEvent, StatementCounter, StatementKind, WireReport, rewrite_host_port,
@@ -1964,12 +1964,9 @@ async fn statement_counts_stay_within_the_baseline() {
         println!("SKIPPING statement_count_runtime_tests: {reason}");
         return;
     }
-    match resolve_base_target().await {
-        Ok(base) if database_reachable(&base).await => {}
-        _ => {
-            println!("SKIPPING statement_count_runtime_tests: no reachable postgres");
-            return;
-        }
+    if resolve_base_target().await.is_err() {
+        println!("SKIPPING statement_count_runtime_tests: no reachable postgres");
+        return;
     }
 
     let mut measured = Baseline::new();

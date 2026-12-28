@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use test_framework::axum_server;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 fn gate_root() -> PathBuf {
@@ -342,10 +342,6 @@ async fn design_invariants_enforce_over_http() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     // 1. Generate the invariant fixture app (the compile-gate recipe).
     println!("generating the design-invariant fixture app…");
