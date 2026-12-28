@@ -1911,7 +1911,7 @@ is a public BODY operation of an injected service with one DTO input
     …) -> Result<{Entity}Response, AppError>` (`render_exec_in_block`, the
     create arm ending `Ok(response)`), only when some composite runs it, so
     other trees stay byte-identical. `thread_unit` leaves a fn with that
-    parameter uncommitted (its calls move onto `unit`); a fn calling
+    parameter as it is; a fn calling
     `_exec_in(&unit,` opens one unit and commits it once.
   - A bound member (`register.person`) is filled with the earlier step's
     record `id` (wire key under the DTO casing); a client value for it, a
@@ -9407,18 +9407,18 @@ and its inputs and its write were not one snapshot or one rollback scope.
   effects (`after_*_commit` hooks, extension-point `notify`, the
   created/updated/deleted log line) with `after_commit`. `bulk_create` keeps
   per-item transactions.
-- **The HTTP plane** (`api/unit_of_work.rs::thread_unit`, a post-pass over the
-  rendered handler, workflow-action and machine-read modules): in a fn
-  returning `Result<_, AppError>` that binds `let correlation_id = …;`, every
-  `state.{d}_{m}_{queries|commands}.x(…, <principal>)` becomes
-  `x_in(&unit, …)` (a command's `correlation_id` argument goes with the
-  principal), and the rest of the body runs inside an `async` block: `Ok`
-  commits (the body calls a command) or releases (a read); `Err` and early
-  returns roll back. Service ops, guards, invariants, decisions, includes and
-  `_exec` callables are covered by the same rule. SeaORM include fetches and
-  the SeaORM tree handler use `unit.conn()` instead of their own transactions.
-  Helper fns without the anchor (async injected-guard `authorize`) keep the
-  wrappers.
+- **The HTTP plane**: templates and Rust-rendered blocks call
+  `state.{d}_{m}_{queries|commands}.x_in(&unit, …)` themselves, without the
+  principal or `correlation_id`. `api/unit_of_work.rs::thread_unit`, a
+  post-pass over the rendered handler, workflow-action and machine-read
+  modules, gives each handler that names `unit` the code around it: in a fn
+  returning `Result<_, AppError>` that binds `let correlation_id = …;`, the
+  rest of the body runs inside an `async` block: `Ok` commits (the body calls
+  a command) or releases (a read); `Err` and early returns roll back. A new
+  handler call must use the `_in` form; the wrapper form opens a second
+  transaction. SeaORM include fetches and the SeaORM tree handler use
+  `unit.conn()`. The async injected-guard `authorize` has no unit and keeps
+  the wrappers, as does `bulk_create`.
 - **Behaviour changes**: a failure after a write now rolls the write back
   (statement bodies — the #844 "a raise after the save leaves the write
   committed" note no longer holds; create guards' compensating delete is
@@ -11894,6 +11894,15 @@ title plus `defaults.type_suffix`.
   `machines.rs` resolves codelists.
 - Gate: `ddd_pipeline_tests ::
   bare_and_suffixed_titles_generate_the_same_backend`.
+
+### Authored expressions and Rust literals
+
+- `codegraph_generate::authored_expr` reads the expressions a model author
+  wrote: `parse` (refuses text the parser only recovered from),
+  `source_text`, `construct` (what a refusal calls a construct) and
+  `parse_date_text`. Each target language keeps its own lowering, because
+  each has its own typing rules.
+- `codegraph_generate::rust_literal` writes Rust string and float literals.
 
 ### Size budgets (issue #751)
 

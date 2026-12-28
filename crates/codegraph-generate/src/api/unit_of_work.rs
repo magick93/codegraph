@@ -1,33 +1,18 @@
 //! One transaction per request in the generated HTTP plane (issue #1086).
 //!
-//! Every query/command handler method has a `*_in` twin that runs on the
-//! request's unit of work (`crate::uow::Tx`, `templates/scaffold/uow.tera`).
-//! [`thread_unit`] rewrites a rendered handler module so each handler opens
-//! ONE unit, routes every query/command call through it, and commits once:
+//! A handler's queries and commands run on the request's unit of work: the
+//! templates and the Rust-rendered blocks call the `*_in(&unit, …)` methods
+//! (`crate::uow::Tx`, `templates/scaffold/uow.tera`). [`thread_unit`] gives
+//! each handler that names `unit` the code that opens and ends it.
 //!
-//! - inside a handler body (a `fn` returning `Result<_, AppError>` whose body
-//!   binds `let correlation_id = …;`), a call
-//!   `state.{d}_{m}_{queries|commands}.{method}(args, <principal>)` becomes
-//!   `….{method}_in(&unit, args)`; a command's trailing `correlation_id`
-//!   argument goes too, since the unit's session carries it;
-//! - the body after the `correlation_id` binding moves into an `async` block
-//!   whose result decides the unit: `Ok` commits (a handler that writes) or
-//!   releases (a read), `Err` and every early return drop the unit, which
-//!   rolls it back.
+//! A handler is a `fn` returning `Result<_, AppError>` whose body binds
+//! `let correlation_id = …;`. What follows that binding moves into an
+//! `async` block whose result decides the unit: `Ok` commits (a handler that
+//! writes) or releases (a read); `Err` and every early return drop the unit,
+//! which rolls it back.
 //!
-//! The pass runs on the RENDERED module, so templates and the Rust-rendered
-//! blocks (service ops, guards, invariants, includes, decisions) are covered
-//! by one rule. `bulk_create` keeps its per-item transactions.
-
-/// The principal argument tail every query/command handler wrapper takes.
-const PRINCIPAL: &str = ", api_key_info.api_key_id, api_key_info.organization_id, \
-                         api_key_info.user_id, api_key_info.role.clone()";
-
-/// Methods whose wrapper keeps its own transactions.
-const KEEP_OWN_TRANSACTIONS: &[&str] = &["bulk_create"];
-
-/// The unit's local names in a rewritten handler.
-pub const UNIT: &str = "unit";
+//! `bulk_create` keeps its per-item transactions, so it is called without
+//! the unit.
 
 /// The parameter a composite step's `_exec_in` callable takes (issue #1104):
 /// its caller's unit.
@@ -36,7 +21,7 @@ pub const STEP_UNIT_PARAM: &str = "unit: &crate::uow::Tx<'_>";
 /// A composite's call into a step's `_exec_in` callable (issue #1104).
 const STEP_CALL: &str = "_exec_in(&unit,";
 
-/// Rewrite every handler of a rendered module onto one unit of work.
+/// Open and end the unit of every handler of a rendered module that names it.
 pub fn thread_unit(content: &str) -> String {
     let mut out = String::with_capacity(content.len() + 1024);
     let mut rest = content;
@@ -100,33 +85,25 @@ fn thread_fn(item: &str) -> String {
     };
     let split = body_start + anchor;
     let (head, tail) = item.split_at(split);
-    let Some(close) = tail.strip_suffix("}\n").or_else(|| tail.strip_suffix('}')) else {
+    let Some(body) = tail.strip_suffix("}\n").or_else(|| tail.strip_suffix('}')) else {
         return item.to_string();
     };
-    let (rewritten, calls) = rewrite_calls(close);
     // A composite service operation (issue #1104) runs its steps' `_exec_in`
     // callables on the unit it opens here.
-    let composite = rewritten.contains(STEP_CALL);
+    let composite = body.contains(STEP_CALL);
     // A hand-written operation body (issue #1115) runs on the unit too, and
     // may write through it.
-    let manual = rewritten.contains(crate::ddd::service_ops::render::MANUAL_CONTEXT);
-    if calls == 0 && !rewritten.contains("unit.conn()") && !composite && !manual {
+    let manual = body.contains(crate::ddd::service_ops::render::MANUAL_CONTEXT);
+    let names_unit = body.contains("(&unit") || body.contains("unit.conn()") || manual;
+    // A composite step's callable runs on its caller's unit (issue #1104).
+    if !names_unit || signature.contains(STEP_UNIT_PARAM) {
         return item.to_string();
-    }
-    if signature.contains(STEP_UNIT_PARAM) {
-        // A composite step's callable runs on its caller's unit: it opens,
-        // commits and releases nothing (issue #1104).
-        let mut out = String::with_capacity(item.len());
-        out.push_str(head);
-        out.push_str(&rewritten);
-        out.push_str("}\n");
-        return out;
     }
     // A handler that writes, or queues work for after the commit (a case
     // domain-event signal), commits; a pure read releases.
-    let writes = rewritten.contains("_commands.")
-        || rewritten.contains("_commands\n")
-        || rewritten.contains("unit.after_commit(")
+    let writes = body.contains("_commands.")
+        || body.contains("_commands\n")
+        || body.contains("unit.after_commit(")
         || composite
         || manual;
     let mut out = String::with_capacity(item.len() + 1024);
@@ -140,7 +117,7 @@ fn thread_fn(item: &str) -> String {
          \x20       .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;\n",
     );
     out.push_str(&format!("    let unit_result: {ret} = async {{\n"));
-    for line in rewritten.split_inclusive('\n') {
+    for line in body.split_inclusive('\n') {
         if line.trim().is_empty() {
             out.push_str(line);
         } else {
@@ -148,7 +125,7 @@ fn thread_fn(item: &str) -> String {
             out.push_str(line);
         }
     }
-    if !rewritten.ends_with('\n') {
+    if !body.ends_with('\n') {
         out.push('\n');
     }
     out.push_str("    }\n    .await;\n");
@@ -182,116 +159,6 @@ fn correlation_binding(body: &str) -> Option<usize> {
     None
 }
 
-/// Rewrite every principal-passing query/command call of `body`; returns the
-/// rewritten text and the number of calls rewritten.
-fn rewrite_calls(body: &str) -> (String, usize) {
-    let bytes = body.as_bytes();
-    let mut out = String::with_capacity(body.len());
-    let mut copied = 0;
-    let mut count = 0;
-    let mut search = 0;
-    while let Some(found) = body[search..].find("state.") {
-        let at = search + found;
-        search = at + "state.".len();
-        // `state.` must start an expression (not `self.state.` / `xstate.`).
-        if at > 0
-            && (bytes[at - 1].is_ascii_alphanumeric()
-                || bytes[at - 1] == b'_'
-                || bytes[at - 1] == b'.')
-        {
-            continue;
-        }
-        let field_start = at + "state.".len();
-        let field_len = body[field_start..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(body.len() - field_start);
-        let field = &body[field_start..field_start + field_len];
-        if !(field.ends_with("_queries") || field.ends_with("_commands")) {
-            continue;
-        }
-        let mut cursor = field_start + field_len;
-        cursor += body[cursor..].len() - body[cursor..].trim_start().len();
-        if !body[cursor..].starts_with('.') {
-            continue;
-        }
-        let method_start = cursor + 1;
-        let method_len = body[method_start..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(0);
-        let method = &body[method_start..method_start + method_len];
-        let paren = method_start + method_len;
-        if method.is_empty()
-            || !body[paren..].starts_with('(')
-            || KEEP_OWN_TRANSACTIONS.contains(&method)
-        {
-            continue;
-        }
-        let Some(close) = matching_paren(body, paren) else {
-            continue;
-        };
-        let args = &body[paren + 1..close];
-        let flat: String = args.split_whitespace().collect::<Vec<_>>().join(" ");
-        let principal = PRINCIPAL.split_whitespace().collect::<Vec<_>>().join(" ");
-        let Some(cut) = flat.find(&principal) else {
-            continue;
-        };
-        let mut before = flat[..cut].to_string();
-        let after = &flat[cut + principal.len()..];
-        if field.ends_with("_commands")
-            && let Some(trimmed) = before.strip_suffix(", correlation_id")
-        {
-            before = trimmed.to_string();
-        }
-        let new_args = if before.is_empty() {
-            format!("&{UNIT}{after}")
-        } else {
-            format!("&{UNIT}, {before}{after}")
-        };
-        out.push_str(&body[copied..method_start]);
-        out.push_str(method);
-        out.push_str("_in(");
-        out.push_str(&new_args);
-        out.push(')');
-        copied = close + 1;
-        search = copied;
-        count += 1;
-    }
-    out.push_str(&body[copied..]);
-    (out, count)
-}
-
-/// The index of the `)` closing the `(` at `open`, skipping string literals.
-fn matching_paren(text: &str, open: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = open;
-    let mut in_str = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_str {
-            if b == b'\\' {
-                i += 1;
-            } else if b == b'"' {
-                in_str = false;
-            }
-        } else {
-            match b {
-                b'"' => in_str = true,
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,7 +171,7 @@ pub async fn get_by_id(
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    let response = state.payroll_pay_run_queries.find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let response = state.payroll_pay_run_queries.find_by_id_in(&unit, id, false).await
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::not_found(\"PayRun not found\"))?;
     Ok(Json(serde_json::json!({ \"data\": response })))
@@ -319,7 +186,6 @@ pub async fn get_by_id(
             out.contains(".find_by_id_in(&unit, id, false).await"),
             "{out}"
         );
-        assert!(!out.contains("find_by_id(id, false, api_key_info"), "{out}");
         assert!(
             out.contains("let unit_result: Result<Json<serde_json::Value>, AppError> = async {"),
             "{out}"
@@ -332,7 +198,7 @@ pub async fn get_by_id(
     }
 
     #[test]
-    fn a_write_drops_the_command_correlation_and_commits_once() {
+    fn a_write_commits_once() {
         let src = "\
 pub async fn update(
     State(state): State<AppState>,
@@ -340,9 +206,9 @@ pub async fn update(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    state.payroll_pay_run_commands.update(id, body, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await?;
+    state.payroll_pay_run_commands.update_in(&unit, id, body, domain_types::SourceContext::api()).await?;
     let response = state.payroll_pay_run_queries
-        .find_by_id(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())
+        .find_by_id_in(&unit, id)
         .await?;
     Ok(Json(response))
 }
@@ -394,7 +260,7 @@ pub async fn service_op_enrol_exec_in(
     body: Option<Json<serde_json::Value>>,
 ) -> Result<PersonResponse, AppError> {
     let correlation_id = extract_correlation_id(&headers);
-    let id = state.hiring_person_commands.create(item, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await?;
+    let id = state.hiring_person_commands.create_in(&unit, item, domain_types::SourceContext::api()).await?;
     Ok(response)
 }
 ";

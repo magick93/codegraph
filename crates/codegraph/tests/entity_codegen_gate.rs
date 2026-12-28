@@ -1301,9 +1301,10 @@ async fn entity_specs_run_green() {
         assert!(built, "vite build failed before the spec run");
         let preview_port = process::free_port();
         let preview_log = logs_dir().join("vite-preview.log");
-        let mut cmd = Command::new("npx");
+        // Not through `npx`: stopping that leaves the server running, and
+        // Vite then refuses the next run's preview of this project.
+        let mut cmd = Command::new(ui_dir().join("node_modules/.bin/vite"));
         cmd.args([
-            "vite",
             "preview",
             "--host",
             "127.0.0.1",

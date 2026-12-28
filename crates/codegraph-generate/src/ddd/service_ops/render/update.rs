@@ -239,9 +239,9 @@ pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
     let facts = &op.render_facts;
     let domain_error = format!("{}Error", to_pascal_case(&facts.domain));
     let mut reload_call = if facts.nested_child {
-        format!("find_by_id_scoped({}, parent_id", facts.id_param)
+        format!("find_by_id_scoped_in(&unit, {}, parent_id", facts.id_param)
     } else {
-        format!("find_by_id({}", facts.id_param)
+        format!("find_by_id_in(&unit, {}", facts.id_param)
     };
     if facts.auditable {
         reload_call.push_str(", false");
@@ -258,7 +258,7 @@ pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
     // context (issue #820 slice b); the command publishes inside its own
     // transaction. Flag-off / no-plan ops render the historical call.
     let publish_args = match &op.publish_arg {
-        Some(arg) => format!("        {arg},\n        extract_traceparent(&headers),\n"),
+        Some(arg) => format!(", {arg}, extract_traceparent(&headers)"),
         None => String::new(),
     };
     format!(
@@ -268,22 +268,12 @@ pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
             "            AppError::bad_request(format!(\"invalid {entity} update body: {{e}}\"))\n",
             "                .with_correlation_id(correlation_id)\n",
             "        }})?;\n",
-            "    state.{domain}_{table}_commands.{method}(\n",
-            "        {param},\n",
-            "        cmd,\n",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "{publish_args}",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    state.{domain}_{table}_commands.{method}_in(&unit, {param}, cmd, {types}::SourceContext::api(){publish_args}).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?;\n",
             "    let updated = state.{domain}_{table}_queries\n",
-            "        .{reload}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .{reload})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload {entity}\")\n",
@@ -317,15 +307,11 @@ fn update_returning_tail(
     publish_arg: Option<&str>,
     domain_error: &str,
 ) -> String {
-    let expected = if facts.optimistic_lock {
-        "        None,\n"
-    } else {
-        ""
-    };
+    let expected = if facts.optimistic_lock { "None, " } else { "" };
     let (method, publish_args) = match publish_arg {
         Some(arg) => (
             "update_with_events_returning",
-            format!("        {arg},\n        extract_traceparent(&headers),\n"),
+            format!(", {arg}, extract_traceparent(&headers)"),
         ),
         None => ("update_returning", String::new()),
     };
@@ -337,18 +323,7 @@ fn update_returning_tail(
             "                .with_correlation_id(correlation_id)\n",
             "        }})?;\n",
             "    // One statement-function call writes and returns the row (issue #1091).\n",
-            "    let updated = state.{domain}_{table}_commands.{method}(\n",
-            "        {param},\n",
-            "        cmd,\n",
-            "{expected}",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "{publish_args}",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    let updated = state.{domain}_{table}_commands.{method}_in(&unit, {param}, cmd, {expected}{types}::SourceContext::api(){publish_args}).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?\n",
@@ -779,9 +754,7 @@ mod tests {
         );
         assert!(block.contains("MachineRuntime::from_json(&machine_ir)"));
         assert!(
-            block.contains(
-                "        .find_by_id_scoped(task_note_id, parent_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains("        .find_by_id_scoped_in(&unit, task_note_id, parent_id)"),
             "a nested child reloads through the scoped read: {block}"
         );
     }
@@ -850,18 +823,14 @@ mod tests {
         op.render_facts.auditable = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                "        .find_by_id(task_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains("        .find_by_id_in(&unit, task_id, false)"),
             "an auditable root passes `, false`: {block}"
         );
 
         op.render_facts.nested_child = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                "        .find_by_id_scoped(task_id, parent_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains("        .find_by_id_scoped_in(&unit, task_id, parent_id, false)"),
             "an auditable child passes `, false` after the parent id: {block}"
         );
     }
@@ -929,7 +898,7 @@ mod tests {
         op.render_facts.update_returning = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains("let updated = state.common_task_commands.update_returning(\n        task_id,\n        cmd,\n        domain_types::SourceContext::api(),"),
+            block.contains("let updated = state.common_task_commands.update_returning_in(&unit, task_id, cmd, domain_types::SourceContext::api())"),
             "{block}"
         );
         assert!(!block.contains("_queries"), "{block}");
@@ -938,9 +907,7 @@ mod tests {
         op.render_facts.optimistic_lock = true;
         let locked = render_execution_block(&op);
         assert!(
-            locked.contains(
-                "        cmd,\n        None,\n        domain_types::SourceContext::api(),"
-            ),
+            locked.contains("(&unit, task_id, cmd, None, domain_types::SourceContext::api())"),
             "{locked}"
         );
 
@@ -950,14 +917,12 @@ mod tests {
         let publishing = render_execution_block(&op);
         assert!(
             publishing.contains(
-                "let updated = state.common_task_commands.update_with_events_returning(\n"
+                "let updated = state.common_task_commands.update_with_events_returning_in(&unit, "
             ),
             "{publishing}"
         );
         assert!(
-            publishing.contains(
-                "        api_key_info.role.clone(),\n        &[],\n        extract_traceparent(&headers),\n    ).await"
-            ),
+            publishing.contains("SourceContext::api(), &[], extract_traceparent(&headers)).await"),
             "{publishing}"
         );
         assert!(!publishing.contains("_queries"), "{publishing}");
@@ -967,7 +932,7 @@ mod tests {
         op.render_facts.update_returning = false;
         let expanded = render_execution_block(&op);
         assert!(
-            expanded.contains("_commands.update_with_events("),
+            expanded.contains("_commands.update_with_events_in("),
             "{expanded}"
         );
         assert!(expanded.contains("_queries"), "{expanded}");

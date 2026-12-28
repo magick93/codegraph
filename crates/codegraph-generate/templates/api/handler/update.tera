@@ -43,7 +43,7 @@ pub async fn update(
 {% if optimistic_lock %}    let expected_version = if_match_version(&headers).map_err(|e| e.with_correlation_id(correlation_id))?;
 {% endif %}{% if role == "child" %}
     // Verify ownership before update: entity must belong to the parent
-    {{ update_ownership_prefix | default(value="") }}state.{{ domain }}_{{ module_name }}_queries.find_by_id_scoped(id, parent_id{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    {{ update_ownership_prefix | default(value="") }}state.{{ domain }}_{{ module_name }}_queries.find_by_id_scoped_in(&unit, id, parent_id{% if is_auditable %}, false{% endif %}).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
                         .with_correlation_id(correlation_id)
@@ -67,24 +67,24 @@ pub async fn update(
 {% if machine_update_guard %}{{ machine_update_guard }}
 {% endif %}{{ update_invariant_block | default(value="") }}
 {% if one_statement_update %}    // The write and the read-back are one statement function call (issue #1091).
-    let response = state.{{ domain }}_{{ module_name }}_commands.update_returning(id, body, {% if optimistic_lock %}expected_version, {% endif %}{{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let response = state.{{ domain }}_{{ module_name }}_commands.update_returning_in(&unit, id, body, {% if optimistic_lock %}expected_version, {% endif %}{{ project.domain_types_crate }}::SourceContext::api()).await
 {% if optimistic_lock %}{{ update_error_map }}{% else %}        .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 }){% endif %}?
-{% elif optimistic_lock %}    state.{{ domain }}_{{ module_name }}_commands.update_if_match(id, body, expected_version, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+{% elif optimistic_lock %}    state.{{ domain }}_{{ module_name }}_commands.update_if_match_in(&unit, id, body, expected_version, {{ project.domain_types_crate }}::SourceContext::api()).await
 {{ update_error_map }}?;
-    let response = state.{{ domain }}_{{ module_name }}_queries.find_by_id(id{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let response = state.{{ domain }}_{{ module_name }}_queries.find_by_id_in(&unit, id{% if is_auditable %}, false{% endif %}).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 })?
-{% else %}    state.{{ domain }}_{{ module_name }}_commands.update(id, body, {{ project.domain_types_crate }}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+{% else %}    state.{{ domain }}_{{ module_name }}_commands.update_in(&unit, id, body, {{ project.domain_types_crate }}::SourceContext::api()).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
                         .with_correlation_id(correlation_id)
                 })?;
-    let response = state.{{ domain }}_{{ module_name }}_queries.find_by_id(id{% if is_auditable %}, false{% endif %}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let response = state.{{ domain }}_{{ module_name }}_queries.find_by_id_in(&unit, id{% if is_auditable %}, false{% endif %}).await
         .map_err(|e: {{ domain | pascal_case }}Error| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
                         .with_correlation_id(correlation_id)

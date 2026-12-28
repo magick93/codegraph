@@ -178,7 +178,7 @@ impl MachineField {
                 "    // The machine owns `{field}` (crewbase#134): an update may resend the\n",
                 "    // record's current state, but only a transition operation moves it.\n",
                 "    if let Some(requested_state) = &body.{field} {{\n",
-                "        let existing_record = state.{domain}_{module}_queries.find_by_id(id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                "        let existing_record = state.{domain}_{module}_queries.find_by_id_in(&unit, id{audit}).await\n",
                 "            .map_err(|e: {err}| {{\n",
                 "                AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
                 "                    .with_correlation_id(correlation_id)\n",
@@ -280,11 +280,7 @@ mod tests {
             .update_guard("time", "timecard", "Timecard", true)
             .expect("the Update DTO carries the field");
         assert!(block.contains("if let Some(requested_state) = &body.timecard_status {"));
-        assert!(
-            block.contains(
-                "state.time_timecard_queries.find_by_id(id, false, api_key_info.api_key_id"
-            )
-        );
+        assert!(block.contains("state.time_timecard_queries.find_by_id_in(&unit, id, false)"));
         assert!(block.contains(
             "let current_state = serde_json::to_value(&existing_record.timecard_status)"
         ));
@@ -302,7 +298,7 @@ mod tests {
         let block = field(Some(false), true)
             .update_guard("time", "timecard", "Timecard", false)
             .expect("the Update DTO carries the field");
-        assert!(block.contains("find_by_id(id, api_key_info.api_key_id"));
+        assert!(block.contains("find_by_id_in(&unit, id)"));
     }
 
     #[test]

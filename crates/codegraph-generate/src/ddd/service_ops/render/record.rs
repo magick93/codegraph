@@ -109,7 +109,7 @@ mod tests {
         assert!(block.ends_with("    Ok(updated)"), "{block}");
         assert!(!block.contains("into_response"), "{block}");
         assert_eq!(
-            block.matches("_commands.update(").count(),
+            block.matches("_commands.update_in(").count(),
             1,
             "one write, as the route: {block}"
         );

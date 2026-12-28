@@ -104,13 +104,11 @@ fn invariant_load_or_404(
     domain_pascal: &str,
 ) -> String {
     let audit_arg = if is_auditable { ", false" } else { "" };
-    let session_args = "api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()";
     format!(
-        "    // Invariant enforcement (issue #666 slice 4d): the candidate is the\n    // loaded record with the request patch applied — load-or-404 first.\n    let existing = state.{domain}_{module}_queries.find_by_id(id{audit}, {session}).await\n        .map_err(|e: {domain_pascal}Error| {{\n                    AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n                        .with_correlation_id(correlation_id)\n                }})?\n        .ok_or_else(|| AppError::not_found(format!(\"{entity} {{id}} not found\"))\n            .with_correlation_id(correlation_id))?;",
+        "    // Invariant enforcement (issue #666 slice 4d): the candidate is the\n    // loaded record with the request patch applied — load-or-404 first.\n    let existing = state.{domain}_{module}_queries.find_by_id_in(&unit, id{audit}).await\n        .map_err(|e: {domain_pascal}Error| {{\n                    AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n                        .with_correlation_id(correlation_id)\n                }})?\n        .ok_or_else(|| AppError::not_found(format!(\"{entity} {{id}} not found\"))\n            .with_correlation_id(correlation_id))?;",
         domain = domain,
         module = module_name,
         audit = audit_arg,
-        session = session_args,
         domain_pascal = domain_pascal,
         entity = entity,
     )
@@ -128,7 +126,7 @@ fn member_lines(members: &[InvariantMember], root_entity: &str) -> String {
             member = member.class,
         ));
         out.push_str(&format!(
-            "    let mut member_filters_{module} = std::collections::HashMap::new();\n    member_filters_{module}.insert(\"{fk}\".to_string(), id.to_string());\n    let (member_rows_{module}, _) = state.{domain}_{module}_queries.list_filtered(0, 1000, &member_filters_{module}{audit}{sort}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n        .map_err(|e: {domain_pascal}Error| {{\n            AppError::internal(format!(\"Failed to load {class} members for invariant validation: {{e}}\"))\n                .with_correlation_id(correlation_id)\n        }})?;\n    for member_row in &member_rows_{module} {{\n{checks}\n    }}",
+            "    let mut member_filters_{module} = std::collections::HashMap::new();\n    member_filters_{module}.insert(\"{fk}\".to_string(), id.to_string());\n    let (member_rows_{module}, _) = state.{domain}_{module}_queries.list_filtered_in(&unit, 0, 1000, &member_filters_{module}{audit}{sort}).await\n        .map_err(|e: {domain_pascal}Error| {{\n            AppError::internal(format!(\"Failed to load {class} members for invariant validation: {{e}}\"))\n                .with_correlation_id(correlation_id)\n        }})?;\n    for member_row in &member_rows_{module} {{\n{checks}\n    }}",
             module = member.module,
             fk = member.fk_column,
             audit = if member.auditable { ", false" } else { "" },
@@ -191,7 +189,6 @@ pub(super) fn build_invariant_blocks(
     }
     let domain_pascal = codegraph_naming::to_pascal_case(domain);
     let crate_name = domain_types_crate;
-    let session_args = "api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()";
 
     // The member 409s name the ROOT's designed class (the schema title
     // when this root carries no invariants of its own — for mox-first
@@ -204,11 +201,10 @@ pub(super) fn build_invariant_blocks(
     if !enforcement.is_empty() || !members.is_empty() {
         let compensation = if has_delete {
             format!(
-                "        tracing::warn!(entity_id = %id, \"design invariant violated on create — compensating\");\n        if let Err(comp_err) = state.{domain}_{module}_commands.delete(id, {crate}::SourceContext::api(), correlation_id, {session}).await {{\n            tracing::error!(entity_id = %id, \"invariant compensation delete failed: {{comp_err}}\");\n        }}\n",
+                "        tracing::warn!(entity_id = %id, \"design invariant violated on create — compensating\");\n        if let Err(comp_err) = state.{domain}_{module}_commands.delete_in(&unit, id, {crate}::SourceContext::api()).await {{\n            tracing::error!(entity_id = %id, \"invariant compensation delete failed: {{comp_err}}\");\n        }}\n",
                 domain = domain,
                 module = module_name,
                 crate = crate_name,
-                session = session_args,
             )
         } else {
             "        // No delete command on this entity — the violating row is NOT\n        // compensated (recorded v1 gap, issue #666).\n".to_string()

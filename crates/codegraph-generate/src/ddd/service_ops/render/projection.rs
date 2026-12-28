@@ -51,7 +51,7 @@ fn collection_read(facts: &ExecutionRenderFacts, plan: &ProjectionReadPlan) -> S
     format!(
         concat!(
             "    let (rows, _) = state.{domain}_{table}_queries\n",
-            "        .list_filtered(0, 1000, &std::collections::HashMap::new(){audit}{sort}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .list_filtered_in(&unit, 0, 1000, &std::collections::HashMap::new(){audit}{sort})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to list {entity}\")\n",
@@ -154,7 +154,7 @@ mod tests {
         "    // follows Rust division semantics.\n",
         "\n",
         "    let (rows, _) = state.common_task_queries\n",
-        "        .list_filtered(0, 1000, &std::collections::HashMap::new(), None, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .list_filtered_in(&unit, 0, 1000, &std::collections::HashMap::new(), None)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to list Task\")\n",
@@ -197,9 +197,7 @@ mod tests {
         let op = projection_route("summariseAll", collection_plan());
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                ".list_filtered(0, 1000, &std::collections::HashMap::new(), api_key_info.api_key_id,"
-            ),
+            block.contains(".list_filtered_in(&unit, 0, 1000, &std::collections::HashMap::new())"),
             "no sort argument without a ux plan: {block}"
         );
     }
@@ -214,7 +212,7 @@ mod tests {
         let block = render_execution_block(&op);
         assert!(
             block.contains(
-                ".list_filtered(0, 1000, &std::collections::HashMap::new(), false, None, api_key_info.api_key_id,"
+                ".list_filtered_in(&unit, 0, 1000, &std::collections::HashMap::new(), false, None)"
             ),
             "auditable + ux sort renders `, false, None`: {block}"
         );

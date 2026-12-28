@@ -81,12 +81,12 @@ fn create_call(facts: &ExecutionRenderFacts, guarded: bool) -> String {
     }
     format!(
         concat!(
-            "    let id = state.{domain}_{table}_commands.create(item, {types}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "    let id = state.{domain}_{table}_commands.create_in(&unit, item, {types}::SourceContext::api()).await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to create {entity}\")\n",
             "                .with_correlation_id(correlation_id)\n",
             "        }})?;\n",
-            "    let response = state.{domain}_{table}_queries.find_by_id(id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "    let response = state.{domain}_{table}_queries.find_by_id_in(&unit, id{audit}).await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
             "                .with_correlation_id(correlation_id)\n",
@@ -116,7 +116,7 @@ fn create_returning_call(facts: &ExecutionRenderFacts, guarded: bool) -> String 
     format!(
         concat!(
             "    // One statement-function call creates and returns the row (issue #1091).\n",
-            "    let response = state.{domain}_{table}_commands.create_returning(item, {types}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "    let response = state.{domain}_{table}_commands.create_returning_in(&unit, item, {types}::SourceContext::api()).await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to create {entity}\")\n",
             "                .with_correlation_id(correlation_id)\n",
@@ -181,7 +181,7 @@ mod tests {
         "    // record. A violation COMPENSATES before the 409.\n",
         "    if !crate::domain::common::rules::task_invariant_0(&response) {\n",
         "        tracing::warn!(entity_id = %id, \"design invariant violated on create — compensating\");\n",
-        "        if let Err(comp_err) = state.common_task_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {\n",
+        "        if let Err(comp_err) = state.common_task_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await {\n",
         "            tracing::error!(entity_id = %id, \"invariant compensation delete failed: {comp_err}\");\n",
         "        }\n",
         "        return Err(AppError { status: axum::http::StatusCode::CONFLICT, code: \"INVARIANT_VIOLATION\", message: format!(\"Invariant {} of `Task` violated: total > 0\", 0usize), details: Some(vec![crate::error::FieldError { field: \"Task\".to_string(), message: \"invariantIndex: 0\".to_string() }]), correlation_id: Some(correlation_id) });\n",
@@ -212,12 +212,12 @@ mod tests {
         "        return Err(AppError::validation(\"Request validation failed\", details)\n",
         "            .with_correlation_id(correlation_id));\n",
         "    }\n",
-        "    let id = state.common_task_commands.create(item, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+        "    let id = state.common_task_commands.create_in(&unit, item, domain_types::SourceContext::api()).await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to create Task\")\n",
         "                .with_correlation_id(correlation_id)\n",
         "        })?;\n",
-        "    let response = state.common_task_queries.find_by_id(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+        "    let response = state.common_task_queries.find_by_id_in(&unit, id).await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find Task\")\n",
         "                .with_correlation_id(correlation_id)\n",
@@ -229,7 +229,7 @@ mod tests {
         "    // record. A violation COMPENSATES before the 409.\n",
         "    if !crate::domain::common::rules::task_invariant_0(&response) {\n",
         "        tracing::warn!(entity_id = %id, \"design invariant violated on create — compensating\");\n",
-        "        if let Err(comp_err) = state.common_task_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {\n",
+        "        if let Err(comp_err) = state.common_task_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await {\n",
         "            tracing::error!(entity_id = %id, \"invariant compensation delete failed: {comp_err}\");\n",
         "        }\n",
         "        return Err(AppError { status: axum::http::StatusCode::CONFLICT, code: \"INVARIANT_VIOLATION\", message: format!(\"Invariant {} of `Task` violated: total > 0\", 0usize), details: Some(vec![crate::error::FieldError { field: \"Task\".to_string(), message: \"invariantIndex: 0\".to_string() }]), correlation_id: Some(correlation_id) });\n",
@@ -248,7 +248,7 @@ mod tests {
         "\n    // Eligibility rule 'PositiveTotal' (issue #338): deny with 403 when it fails.\n",
         "    if !crate::domain::common::rules::task_positive_total(&response) {\n",
         "        tracing::warn!(entity_id = %id, \"eligibility rule denied create — compensating\");\n",
-        "        if let Err(comp_err) = state.common_task_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {\n",
+        "        if let Err(comp_err) = state.common_task_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await {\n",
         "            tracing::error!(entity_id = %id, \"eligibility-rule compensation delete failed: {comp_err}\");\n",
         "        }\n",
         "        return Err(AppError::forbidden(format!(\"Eligibility rule 'PositiveTotal' denied this Task operation\"))\n",
@@ -318,9 +318,7 @@ mod tests {
         op.render_facts.auditable = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                ".find_by_id(id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains(".find_by_id_in(&unit, id, false)"),
             "an auditable create reload passes `, false`: {block}"
         );
     }
@@ -346,7 +344,7 @@ mod tests {
         op.render_facts.create_returning = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains("let response = state.common_task_commands.create_returning(item, domain_types::SourceContext::api(),"),
+            block.contains("let response = state.common_task_commands.create_returning_in(&unit, item, domain_types::SourceContext::api())"),
             "{block}"
         );
         assert!(!block.contains("_queries"), "{block}");

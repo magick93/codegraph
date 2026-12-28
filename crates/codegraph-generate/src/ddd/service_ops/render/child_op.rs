@@ -106,7 +106,7 @@ fn parent_load_block(load: &ChildParentLoad, facts: &ExecutionRenderFacts) -> St
             "    // for a bogus or foreign-org parent, and the route answers 404 (never\n",
             "    // Postgres 23503 as a 500).\n",
             "    state.{domain}_{module}_queries\n",
-            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, parent_id{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
@@ -224,7 +224,7 @@ fn root_guard_block(
             "        return Err({not_found});\n",
             "    }}\n",
             "    let {local} = state.{domain}_{module}_queries\n",
-            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, parent_id{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",
@@ -303,21 +303,12 @@ fn add_create_tail(facts: &ExecutionRenderFacts) -> String {
     }
     format!(
         concat!(
-            "    let created_id = state.{domain}_{table}_commands.create(\n",
-            "        item,\n",
-            "        parent_id,\n",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    let created_id = state.{domain}_{table}_commands.create_in(&unit, item, parent_id, {types}::SourceContext::api()).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {entity} child\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?;\n",
             "    let created = state.{domain}_{table}_queries\n",
-            "        .find_by_id(created_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, created_id{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the {entity} child\")\n",
@@ -397,21 +388,12 @@ fn save_tail(facts: &ExecutionRenderFacts) -> String {
     }
     format!(
         concat!(
-            "    state.{domain}_{table}_commands.update(\n",
-            "        {param},\n",
-            "        cmd,\n",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    state.{domain}_{table}_commands.update_in(&unit, {param}, cmd, {types}::SourceContext::api()).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to save the {entity} child\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?;\n",
             "    let saved = state.{domain}_{table}_queries\n",
-            "        .find_by_id({param}{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, {param}{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the {entity} child\")\n",
@@ -441,16 +423,7 @@ fn add_create_returning_tail(facts: &ExecutionRenderFacts) -> String {
         concat!(
             "    // One statement-function call creates, links and returns the child\n",
             "    // (issue #1091).\n",
-            "    let created = state.{domain}_{table}_commands.create_returning(\n",
-            "        item,\n",
-            "        parent_id,\n",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    let created = state.{domain}_{table}_commands.create_returning_in(&unit, item, parent_id, {types}::SourceContext::api()).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {entity} child\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?\n",
@@ -473,25 +446,11 @@ fn add_create_returning_tail(facts: &ExecutionRenderFacts) -> String {
 /// call. The scoped load above proved the parent owns the element; the
 /// function updates by id.
 fn save_returning_tail(facts: &ExecutionRenderFacts) -> String {
-    let expected = if facts.optimistic_lock {
-        "        None,\n"
-    } else {
-        ""
-    };
+    let expected = if facts.optimistic_lock { "None, " } else { "" };
     format!(
         concat!(
             "    // One statement-function call writes and returns the child (issue #1091).\n",
-            "    let saved = state.{domain}_{table}_commands.update_returning(\n",
-            "        {param},\n",
-            "        cmd,\n",
-            "{expected}",
-            "        {types}::SourceContext::api(),\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    let saved = state.{domain}_{table}_commands.update_returning_in(&unit, {param}, cmd, {expected}{types}::SourceContext::api()).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to save the {entity} child\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?\n",
@@ -520,7 +479,7 @@ fn remove_block(facts: &ExecutionRenderFacts) -> String {
             "    // `remove` deletes the element through the parent-scoped record the\n",
             "    // route already loaded — a child of another parent 404s above.\n",
             "    let _ = response;\n",
-            "    state.{domain}_{table}_commands.delete({param}, {types}::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "    state.{domain}_{table}_commands.delete_in(&unit, {param}, {types}::SourceContext::api()).await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to remove the {entity} child\")\n",
             "                .with_correlation_id(correlation_id)\n",
@@ -595,20 +554,12 @@ pub(super) fn contained_add_block(
     block.push_str(super::REQUEST_VALIDATE_BLOCK);
     block.push_str(&format!(
         concat!(
-            "    state.{domain}_{module}_commands.{method}(\n",
-            "        parent_id,\n",
-            "        item,\n",
-            "        correlation_id,\n",
-            "        api_key_info.api_key_id,\n",
-            "        api_key_info.organization_id,\n",
-            "        api_key_info.user_id,\n",
-            "        api_key_info.role.clone(),\n",
-            "    ).await.map_err(|e: {domain_error}| {{\n",
+            "    state.{domain}_{module}_commands.{method}_in(&unit, parent_id, item).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the {feature} row\")\n",
             "            .with_correlation_id(correlation_id)\n",
             "    }})?;\n",
             "    let latest = state.{domain}_{module}_queries\n",
-            "        .find_by_id(parent_id{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, parent_id{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload {entity}\")\n",
@@ -748,7 +699,7 @@ mod tests {
         "    // for a bogus or foreign-org parent, and the route answers 404 (never\n",
         "    // Postgres 23503 as a 500).\n",
         "    state.common_task_queries\n",
-        "        .find_by_id(parent_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, parent_id)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find Task\")\n",
@@ -778,21 +729,12 @@ mod tests {
         "        return Err(AppError::validation(\"Request validation failed\", details)\n",
         "            .with_correlation_id(correlation_id));\n",
         "    }\n",
-        "    let created_id = state.common_task_note_commands.create(\n",
-        "        item,\n",
-        "        parent_id,\n",
-        "        domain_types::SourceContext::api(),\n",
-        "        correlation_id,\n",
-        "        api_key_info.api_key_id,\n",
-        "        api_key_info.organization_id,\n",
-        "        api_key_info.user_id,\n",
-        "        api_key_info.role.clone(),\n",
-        "    ).await.map_err(|e: CommonError| {\n",
+        "    let created_id = state.common_task_note_commands.create_in(&unit, item, parent_id, domain_types::SourceContext::api()).await.map_err(|e: CommonError| {\n",
         "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the TaskNote child\")\n",
         "            .with_correlation_id(correlation_id)\n",
         "    })?;\n",
         "    let created = state.common_task_note_queries\n",
-        "        .find_by_id(created_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, created_id)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the TaskNote child\")\n",
@@ -819,7 +761,7 @@ mod tests {
         "    // for a bogus or foreign-org parent, and the route answers 404 (never\n",
         "    // Postgres 23503 as a 500).\n",
         "    state.common_task_queries\n",
-        "        .find_by_id(parent_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, parent_id, false)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find Task\")\n",
@@ -849,21 +791,12 @@ mod tests {
         "        return Err(AppError::validation(\"Request validation failed\", details)\n",
         "            .with_correlation_id(correlation_id));\n",
         "    }\n",
-        "    let created_id = state.common_task_note_commands.create(\n",
-        "        item,\n",
-        "        parent_id,\n",
-        "        domain_types::SourceContext::api(),\n",
-        "        correlation_id,\n",
-        "        api_key_info.api_key_id,\n",
-        "        api_key_info.organization_id,\n",
-        "        api_key_info.user_id,\n",
-        "        api_key_info.role.clone(),\n",
-        "    ).await.map_err(|e: CommonError| {\n",
+        "    let created_id = state.common_task_note_commands.create_in(&unit, item, parent_id, domain_types::SourceContext::api()).await.map_err(|e: CommonError| {\n",
         "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to add the TaskNote child\")\n",
         "            .with_correlation_id(correlation_id)\n",
         "    })?;\n",
         "    let created = state.common_task_note_queries\n",
-        "        .find_by_id(created_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, created_id)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the TaskNote child\")\n",
@@ -895,21 +828,12 @@ mod tests {
         "        body: payload.body,\n",
         "    };\n",
         "\n",
-        "    state.common_task_note_commands.update(\n",
-        "        task_note_id,\n",
-        "        cmd,\n",
-        "        domain_types::SourceContext::api(),\n",
-        "        correlation_id,\n",
-        "        api_key_info.api_key_id,\n",
-        "        api_key_info.organization_id,\n",
-        "        api_key_info.user_id,\n",
-        "        api_key_info.role.clone(),\n",
-        "    ).await.map_err(|e: CommonError| {\n",
+        "    state.common_task_note_commands.update_in(&unit, task_note_id, cmd, domain_types::SourceContext::api()).await.map_err(|e: CommonError| {\n",
         "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to save the TaskNote child\")\n",
         "            .with_correlation_id(correlation_id)\n",
         "    })?;\n",
         "    let saved = state.common_task_note_queries\n",
-        "        .find_by_id(task_note_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, task_note_id)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the TaskNote child\")\n",
@@ -940,21 +864,12 @@ mod tests {
         "                .with_correlation_id(correlation_id)\n",
         "        })?;\n",
         "\n",
-        "    state.common_task_note_commands.update(\n",
-        "        task_note_id,\n",
-        "        cmd,\n",
-        "        domain_types::SourceContext::api(),\n",
-        "        correlation_id,\n",
-        "        api_key_info.api_key_id,\n",
-        "        api_key_info.organization_id,\n",
-        "        api_key_info.user_id,\n",
-        "        api_key_info.role.clone(),\n",
-        "    ).await.map_err(|e: CommonError| {\n",
+        "    state.common_task_note_commands.update_in(&unit, task_note_id, cmd, domain_types::SourceContext::api()).await.map_err(|e: CommonError| {\n",
         "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to save the TaskNote child\")\n",
         "            .with_correlation_id(correlation_id)\n",
         "    })?;\n",
         "    let saved = state.common_task_note_queries\n",
-        "        .find_by_id(task_note_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+        "        .find_by_id_in(&unit, task_note_id)\n",
         "        .await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to reload the TaskNote child\")\n",
@@ -977,7 +892,7 @@ mod tests {
         "    // `remove` deletes the element through the parent-scoped record the\n",
         "    // route already loaded — a child of another parent 404s above.\n",
         "    let _ = response;\n",
-        "    state.common_task_note_commands.delete(task_note_id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+        "    state.common_task_note_commands.delete_in(&unit, task_note_id, domain_types::SourceContext::api()).await\n",
         "        .map_err(|e: CommonError| {\n",
         "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to remove the TaskNote child\")\n",
         "                .with_correlation_id(correlation_id)\n",
@@ -1083,13 +998,11 @@ mod tests {
         op.render_facts.auditable = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                ".find_by_id(created_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains(".find_by_id_in(&unit, created_id, false)"),
             "the add reload passes `, false`: {block}"
         );
         assert!(
-            block.contains(".find_by_id(parent_id, api_key_info.api_key_id,"),
+            block.contains(".find_by_id_in(&unit, parent_id)"),
             "the PARENT load keeps its own (non-auditable) arity: {block}"
         );
 
@@ -1097,9 +1010,7 @@ mod tests {
         op.render_facts.auditable = true;
         let block = render_execution_block(&op);
         assert!(
-            block.contains(
-                ".find_by_id(task_note_id, false, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains(".find_by_id_in(&unit, task_note_id, false)"),
             "the save reload passes `, false`: {block}"
         );
     }
@@ -1127,7 +1038,7 @@ mod tests {
         add.render_facts.create_returning = true;
         let block = render_execution_block(&add);
         assert!(
-            block.contains("let created = state.common_task_note_commands.create_returning(\n        item,\n        parent_id,"),
+            block.contains("let created = state.common_task_note_commands.create_returning_in(&unit, item, parent_id,"),
             "{block}"
         );
         assert!(!block.contains("state.common_task_note_queries"), "{block}");
@@ -1139,7 +1050,7 @@ mod tests {
         save.render_facts.optimistic_lock = true;
         let block = render_execution_block(&save);
         assert!(
-            block.contains("let saved = state.common_task_note_commands.update_returning(\n        task_note_id,\n        cmd,\n        None,"),
+            block.contains("let saved = state.common_task_note_commands.update_returning_in(&unit, task_note_id, cmd, None,"),
             "{block}"
         );
         assert!(!block.contains("_queries"), "{block}");
