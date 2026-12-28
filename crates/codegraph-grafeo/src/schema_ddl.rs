@@ -224,7 +224,12 @@
 ///
 /// Bumped to 39 for the removal of the experimental AT Protocol plane: four
 /// node types and four edge types are gone.
-pub const GRAPH_FORMAT_VERSION: u32 = 39;
+///
+/// Bumped to 40 for `.mox` vocabularies (issue #1047): each one also lands as
+/// a codelist, with an edge from every property typed with it. A pre-v40
+/// cached graph has neither, so those fields would keep a foreign key to a
+/// table nothing creates — cold re-ingest instead.
+pub const GRAPH_FORMAT_VERSION: u32 = 40;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

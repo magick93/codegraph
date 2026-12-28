@@ -38,6 +38,8 @@ pub(super) struct MoxBridge<'a> {
     // Universes (built by [`MoxBridge::scan_universes`]).
     class_index: Vec<ClassEntry<'a>>,
     enum_index: Vec<EnumEntry<'a>>,
+    /// The vocabularies in `enum_index`, which carry the codelist values.
+    vocabularies: Vec<&'a phero_ir::VocabularyDef>,
     class_schema_ids: HashMap<String, String>,
     datatype_facts: HashMap<(String, String), super::DatatypeFacts>,
     contains_targets: HashSet<String>,
@@ -75,6 +77,7 @@ impl<'a> MoxBridge<'a> {
             json_schema_ids,
             class_index: Vec::new(),
             enum_index: Vec::new(),
+            vocabularies: Vec::new(),
             class_schema_ids: HashMap::new(),
             datatype_facts: HashMap::new(),
             contains_targets: HashSet::new(),
@@ -164,6 +167,8 @@ impl<'a> MoxBridge<'a> {
 
     /// Enum universe: enums bridge to codelist Schema nodes (issue #233) so
     /// the graph carries the same shapes the JSON codelist path produces.
+    /// A vocabulary is a closed set of codes too, so it joins them (issue
+    /// #1047); an enum wins a name both declare.
     pub(super) fn scan_enum_universe(&mut self) {
         let mut seen_enums: HashSet<String> = HashSet::new();
         for package in &self.model.packages {
@@ -174,11 +179,27 @@ impl<'a> MoxBridge<'a> {
                 let domain = self.domain_for(&package.name);
                 let schema_id = format!("{}/{}", package.name, enum_def.name);
                 self.enum_index.push(EnumEntry {
-                    enum_def,
+                    name: &enum_def.name,
+                    description: enum_def.description.as_deref(),
                     domain,
                     schema_id,
                     namespace: non_empty_namespace(&package.name),
                 });
+            }
+        }
+        for package in &self.model.packages {
+            for vocabulary in &package.vocabularies {
+                if !seen_enums.insert(vocabulary.name.clone()) {
+                    continue;
+                }
+                self.enum_index.push(EnumEntry {
+                    name: &vocabulary.name,
+                    description: vocabulary.description.as_deref(),
+                    domain: self.domain_for(&package.name),
+                    schema_id: format!("{}/{}", package.name, vocabulary.name),
+                    namespace: non_empty_namespace(&package.name),
+                });
+                self.vocabularies.push(vocabulary);
             }
         }
     }
@@ -211,33 +232,60 @@ impl<'a> MoxBridge<'a> {
     pub(super) async fn bridge_enum_codelists(&mut self) -> Result<()> {
         for package in &self.model.packages {
             for enum_def in &package.enums {
-                let codelist = CodeList {
-                    name: enum_def.name.clone(),
-                    description: enum_def.description.as_deref().map(sanitize_description),
-                    table_name: Some(to_snake_case(&strip_suffix(
-                        &enum_def.name,
-                        self.type_suffix,
-                    ))),
-                    render_as: "codelist".to_string(),
-                }
-                .normalized();
-                self.ingestor
-                    .ingest_codelist(&codelist)
-                    .await
-                    .map_err(Error::Graph)?;
+                let values = enum_def.literals.iter().map(|literal| EnumValue {
+                    value: literal.name.clone(),
+                    display_name: literal.label.clone(),
+                    sort_order: literal.value.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                });
+                self.ingest_codelist_values(
+                    &enum_def.name,
+                    enum_def.description.as_deref(),
+                    values,
+                )
+                .await?;
                 self.stats.enums += 1;
-                for literal in &enum_def.literals {
-                    let ev = EnumValue {
-                        value: literal.name.clone(),
-                        display_name: literal.label.clone(),
-                        sort_order: literal.value.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                    };
-                    self.ingestor
-                        .ingest_enum_value(&enum_def.name, &ev)
-                        .await
-                        .map_err(Error::Graph)?;
-                }
             }
+        }
+        Ok(())
+    }
+
+    /// Vocabularies → CodeList + EnumValue nodes, one value per vendored
+    /// entry in snapshot order (issue #1047). The `Vocabulary` node keeps the
+    /// typed facets; this is the plane the generators read.
+    pub(super) async fn bridge_vocabulary_codelists(&mut self) -> Result<()> {
+        for vocabulary in &self.vocabularies {
+            self.ingest_codelist_values(
+                &vocabulary.name,
+                vocabulary.description.as_deref(),
+                super::vocabulary::codelist_values(vocabulary),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn ingest_codelist_values(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        values: impl IntoIterator<Item = EnumValue>,
+    ) -> Result<()> {
+        let codelist = CodeList {
+            name: name.to_string(),
+            description: description.map(sanitize_description),
+            table_name: Some(to_snake_case(&strip_suffix(name, self.type_suffix))),
+            render_as: "codelist".to_string(),
+        }
+        .normalized();
+        self.ingestor
+            .ingest_codelist(&codelist)
+            .await
+            .map_err(Error::Graph)?;
+        for value in values {
+            self.ingestor
+                .ingest_enum_value(name, &value)
+                .await
+                .map_err(Error::Graph)?;
         }
         Ok(())
     }
@@ -417,7 +465,8 @@ impl<'a> MoxBridge<'a> {
         Ok(())
     }
 
-    /// ── Bridge pass 1b: codelist SchemaNodes for enums (issue #233). The
+    /// ── Bridge pass 1b: codelist SchemaNodes for enums (issue #233) and
+    /// vocabularies (issue #1047). The
     /// JSON path models an enum-valued schema as a `Schema` node with
     /// `classification=codelist`; codelist DDL, codelist FK resolution
     /// (`resolve_fk_target` routes codelist targets to the `common` schema
@@ -426,8 +475,7 @@ impl<'a> MoxBridge<'a> {
     /// schemas (or colliding with a bridged class) keep the existing node.
     pub(super) async fn bridge_enum_schemas(&mut self) -> Result<()> {
         for entry in &self.enum_index {
-            let enum_def = entry.enum_def;
-            if self.known_titles.contains(&enum_def.name) || self.bridged.contains(&enum_def.name) {
+            if self.known_titles.contains(entry.name) || self.bridged.contains(entry.name) {
                 continue;
             }
             let node = enum_schema_node(entry, self.type_suffix);
@@ -436,8 +484,8 @@ impl<'a> MoxBridge<'a> {
                 .await
                 .map_err(Error::Graph)?;
             self.bridged_enum_schema_ids
-                .insert(enum_def.name.clone(), entry.schema_id.clone());
-            self.stats.bridged_titles.push(enum_def.name.clone());
+                .insert(entry.name.to_string(), entry.schema_id.clone());
+            self.stats.bridged_titles.push(entry.name.to_string());
             self.stats.enum_schemas += 1;
         }
         Ok(())
@@ -455,10 +503,7 @@ impl<'a> MoxBridge<'a> {
                 .await?;
         }
         for entry in &self.enum_index {
-            if !self
-                .bridged_enum_schema_ids
-                .contains_key(&entry.enum_def.name)
-            {
+            if !self.bridged_enum_schema_ids.contains_key(entry.name) {
                 continue;
             }
             emit_schema_namespace_edge(self.ingestor, &entry.schema_id, entry.namespace.as_deref())
@@ -537,9 +582,8 @@ impl<'a> MoxBridge<'a> {
                 self.stats.properties += 1;
 
                 // Class-targeted features carry a graph edge to the target
-                // schema (enum/vocabulary targets keep only the ref_target —
-                // they are CodeList/Vocabulary nodes, not Schema nodes — except
-                // bridged enum schemas, which exist as codelist Schema nodes).
+                // schema; enum and vocabulary features carry one to their
+                // codelist Schema node, in the arm after this one.
                 if let (
                     FeatureKind::Containment | FeatureKind::CrossReference,
                     TypeRef::Class { name, .. },
@@ -584,13 +628,14 @@ impl<'a> MoxBridge<'a> {
                         .await
                         .map_err(Error::Graph)?;
                     self.stats.edges += 1;
-                } else if let TypeRef::Enum { name, .. } = &feature.type_ {
-                    // Enum features reference the bridged codelist Schema node
+                } else if let TypeRef::Enum { name, .. } | TypeRef::Vocabulary { name, .. } =
+                    &feature.type_
+                {
+                    // Enum and vocabulary features reference the bridged codelist Schema node
                     // with the same ReferencesSchema/ItemsOf edges the JSON path
                     // creates for $ref properties — `resolve_fk_target` needs
                     // the edge to emit the `REFERENCES common.<codelist>(code)`
-                    // constraint. Vocabulary targets have no Schema node (no
-                    // JSON counterpart) and keep the ref_target only.
+                    // constraint.
                     if let Some(target_schema_id) = self.bridged_enum_schema_ids.get(name) {
                         let edge_type = if prop.is_array {
                             EdgeType::ItemsOf

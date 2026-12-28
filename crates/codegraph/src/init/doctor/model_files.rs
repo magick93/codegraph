@@ -188,6 +188,13 @@ pub(super) fn check_mox_files(
             println!("     hint: add a [domains.<name>] entry or rename the package");
         }
     }
+    // The run path refuses these before it writes anything (issue #1047).
+    if let Some(model) = &model {
+        for clash in crate::ingest::mox_ingest::vocabulary::variant_clashes(model) {
+            hard += 1;
+            println!("FAIL mox — {clash}");
+        }
+    }
     // Body-less ops (issue #501 slice 3): name every abstract-hook seam.
     // INFO only — a body-less op is a legitimate authoring choice, not a
     // misconfiguration, so the mox-first zero-warning doctor matrix holds.

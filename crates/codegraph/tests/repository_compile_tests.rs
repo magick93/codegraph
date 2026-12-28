@@ -671,7 +671,8 @@ async fn seaorm_repository_impl_with_junction_compiles() {
 /// repository writes — a primitive set (`BTreeSet` DTO ↔ `Vec` column), a
 /// unique list (ordered dedupe on write), a codelist set (a `BTreeSet` of
 /// ordered child rows) and a refers set (junction, `ON CONFLICT DO NOTHING`)
-/// — beside plain lists of each.
+/// — beside plain lists of each. `Unit` puts a vocabulary through the same
+/// plane: required, optional and many-valued (issue #1047).
 const SETS_MOX: &str = r#"
 package catalog
 
@@ -693,8 +694,23 @@ class ProductType {
     Color[] palette { set }
     refers CategoryType[] categories { set }
     refers CategoryType[] related
+    Unit unit
+    Unit[0..1] packUnit
+    Unit[] soldIn
+}
+
+vocabulary Unit from "ucum:units" {
+    version "2024-01-01"
+    key code
 }
 "#;
+
+/// The `Unit` vocabulary's vendored snapshot (issue #1047).
+const UNITS_SNAPSHOT: &str = r#"{
+  "vocabulary": "ucum:units",
+  "version": "2024-01-01",
+  "entries": [ { "code": "kg" }, { "code": "m/s" }, { "code": "1" } ]
+}"#;
 
 const SETS_DOMAINS_TOML: &str = r#"
 [defaults]
@@ -713,6 +729,10 @@ postgres_schema = "catalog"
 async fn collection_set_repository_plane_compiles() {
     let mox_root = std::env::temp_dir().join(format!("repository-pin-sets-{}", std::process::id()));
     write_file(&mox_root.join("model.mox"), SETS_MOX);
+    write_file(
+        &mox_root.join("vocab/ucum-units@2024-01-01.json"),
+        UNITS_SNAPSHOT,
+    );
     let (app_dir, domain_types_dir) = generate_tree(
         "sets",
         Some(SETS_DOMAINS_TOML),

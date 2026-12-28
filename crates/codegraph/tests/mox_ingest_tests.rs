@@ -788,7 +788,16 @@ async fn mox_class_matching_json_schema_is_never_overridden() {
     assert_eq!(stats.properties, 0);
     assert_eq!(stats.skipped, 0);
     let schemas_after = engine.list_schemas(None).await.unwrap();
-    assert_eq!(schemas_after.len(), schemas_before);
+    // The one new node is the `Currency` vocabulary's codelist (issue #1047).
+    assert_eq!(schemas_after.len(), schemas_before + 1);
+    assert_eq!(
+        engine
+            .get_schema("Currency")
+            .await
+            .unwrap()
+            .map(|s| s.classification),
+        Some("codelist".to_string())
+    );
     assert_eq!(
         schemas_after
             .iter()
