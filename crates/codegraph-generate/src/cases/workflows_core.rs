@@ -30,11 +30,11 @@ pub const CMMN_REV: &str = "2e39d015c8666b144a1a12fa1897b5e087388257";
 /// The `wasm-bindgen` version the crate pins exactly. The build command's
 /// `wasm-bindgen-cli` must be this version (the CI install pins the same
 /// literal — `case_workflows_tests` holds the two equal).
-pub const WASM_BINDGEN_VERSION: &str = "0.2.130";
+pub const WASM_BINDGEN_VERSION: &str = "0.2.131";
 
 /// The pherolang revision the crate's decision evaluator pins — the one the
 /// in-host app pins (a unit test holds the two equal).
-pub const PHERO_REV: &str = "1c341a7f27803ef45a56bcc32fd02b1c55784716";
+pub const PHERO_REV: &str = "dc8d28ad38fba38a075e1bcc117bec8d8d14d5c6";
 
 /// The rendered case gate the crate embeds.
 #[derive(Debug, Clone)]
@@ -253,7 +253,7 @@ mod tests {
             }
         }
         let edge = include_str!("../../templates/cases/workflows/core/cargo_toml.tera");
-        assert!(edge.contains("cedar-policy = \"~4.15\""));
-        assert!(in_host.contains("cedar-policy = \"~4.15\""));
+        assert!(edge.contains("cedar-policy = \"~4.16\""));
+        assert!(in_host.contains("cedar-policy = \"~4.16\""));
     }
 }

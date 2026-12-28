@@ -150,15 +150,15 @@ const PACKAGE_JSON: &str = r#"{
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@sveltejs/adapter-auto": "^9.0.0",
-    "@sveltejs/kit": "^3.4.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@playwright/test": "1.66.0",
+    "@sveltejs/adapter-auto": "^10.0.0",
+    "@sveltejs/kit": "^3.5.3",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^22.0.0",
-    "svelte": "^5.59.2",
-    "svelte-check": "^4.7.9",
-    "typescript": "^6.0.0",
-    "vite": "^8.4.0"
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.3"
   }
 }
 "#;
@@ -180,15 +180,15 @@ const PACKAGE_JSON_REMOTE: &str = r#"{
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@sveltejs/adapter-auto": "^9.0.0",
-    "@sveltejs/kit": "^3.4.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@playwright/test": "1.66.0",
+    "@sveltejs/adapter-auto": "^10.0.0",
+    "@sveltejs/kit": "^3.5.3",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^22.0.0",
-    "svelte": "^5.59.2",
-    "svelte-check": "^4.7.9",
-    "typescript": "^6.0.0",
-    "vite": "^8.4.0"
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.3"
   }
 }
 "#;
@@ -423,7 +423,7 @@ entities = ["CustomerType"]
                 "\"check\": \"svelte-kit sync && svelte-check --tsconfig ./tsconfig.json\""
             )
         );
-        assert!(PACKAGE_JSON.contains("svelte\": \"^5.59.2"));
+        assert!(PACKAGE_JSON.contains("svelte\": \"^5.61.0"));
     }
 
     #[test]
@@ -452,10 +452,10 @@ entities = ["CustomerType"]
     #[test]
     fn both_variants_pin_the_sveltekit_3_line() {
         for base in [PACKAGE_JSON, PACKAGE_JSON_REMOTE] {
-            assert!(base.contains("\"@sveltejs/kit\": \"^3.4.1\""), "{base}");
-            assert!(base.contains("\"vite\": \"^8.4.0\""), "{base}");
+            assert!(base.contains("\"@sveltejs/kit\": \"^3.5.3\""), "{base}");
+            assert!(base.contains("\"vite\": \"^8.4.3\""), "{base}");
             assert!(
-                base.contains("\"@sveltejs/vite-plugin-svelte\": \"^7.3.2\""),
+                base.contains("\"@sveltejs/vite-plugin-svelte\": \"^7.3.3\""),
                 "{base}"
             );
         }

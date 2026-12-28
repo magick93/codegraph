@@ -279,7 +279,7 @@ and the `tsc --strict` typecheck of the D1 run and the Postgres renderer.
 - With no `[rbac.role_actors]` map, BaseJump `member` maps to the policy's last actor
   (`Manager`, which extends Agent), so it performs triage. The stranger leg therefore uses a
   role that maps to no actor.
-- The wasm-bindgen CLI must match the library version exactly. The crate now pins `=0.2.130`,
+- The wasm-bindgen CLI must match the library version exactly. The crate now pins `=0.2.131`,
   and CI installs the same literal.
 
 **Teeth.** Removing the call's `idempotency-key` header fails the drive ("the call carries

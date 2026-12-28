@@ -289,7 +289,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: matrix.edge
         with:
-          tool: wasm-bindgen@0.2.130
+          tool: wasm-bindgen@0.2.131
       - name: Disk usage before the gates
         run: df -h /
       - name: Run gates (${{ matrix.shard }})

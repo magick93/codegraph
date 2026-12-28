@@ -73,8 +73,8 @@ const PACKAGE_JSON: &str = r#"{
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.49.1",
-    "typescript": "^5.7.2"
+    "@playwright/test": "^1.66.0",
+    "typescript": "^6.0.3"
   }
 }
 "#;

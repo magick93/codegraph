@@ -179,7 +179,7 @@ pub fn cornucopia_toml() -> String {
     toml.push_str("version = \"0.1.0\"\n");
     toml.push_str("publish = false\n\n");
     toml.push_str("[manifest.dependencies]\n");
-    toml.push_str("pgvector = \"0.3\"\n\n");
+    toml.push_str("pgvector = \"0.4\"\n\n");
     toml.push_str("[manifest.build-dependencies]\n");
     // `~1.1`, not `1`: a cornucopia minor can change the generated
     // `GenericClient` trait, which `db_client.rs` implements (1.1.0 did:
@@ -269,7 +269,7 @@ uuid = { version = "1", features = ["serde"] }
 rust_decimal = { version = "1", features = ["db-postgres"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-pgvector = "0.3"
+pgvector = "0.4"
 
 [features]
 default = ["dep:postgres", "deadpool"]

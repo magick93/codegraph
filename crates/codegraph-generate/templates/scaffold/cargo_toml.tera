@@ -84,15 +84,15 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1", "wi
 # evaluates the embedded `src/cases/{actor,case}_policies.cedar` with the real
 # engine. Pinned to the minor the compile pin evaluates (a drift is a test
 # failure in `case_runtime_compile_tests`).
-cedar-policy = "~4.15"{% if has_case_decisions %}
+cedar-policy = "~4.16"{% if has_case_decisions %}
 # Case decision tasks (issue #875): the embedded `.dmn` models evaluate
 # through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "1c341a7f27803ef45a56bcc32fd02b1c55784716" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "1c341a7f27803ef45a56bcc32fd02b1c55784716" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "dc8d28ad38fba38a075e1bcc117bec8d8d14d5c6" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "dc8d28ad38fba38a075e1bcc117bec8d8d14d5c6" }{% endif %}{% endif %}{% if has_ddd_decisions and not has_case_decisions %}
 # Design decisions (issue #671): the embedded `.dmn` models the service ops
 # invoke evaluate through pherolang's DecisionEngine over the dsntk fork it pins.
-phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "1c341a7f27803ef45a56bcc32fd02b1c55784716" }
-phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "1c341a7f27803ef45a56bcc32fd02b1c55784716" }{% endif %}
+phero-ir = { git = "https://github.com/yestechgroup/pherolang.git", rev = "dc8d28ad38fba38a075e1bcc117bec8d8d14d5c6" }
+phero-backend-dmn = { git = "https://github.com/yestechgroup/pherolang.git", rev = "dc8d28ad38fba38a075e1bcc117bec8d8d14d5c6" }{% endif %}
 garde = { version = "0.23", features = ["derive", "regex"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
@@ -138,7 +138,7 @@ grpc = ["tonic", "tonic-prost", "prost", "prost-types", "tokio-stream"]
 [dev-dependencies]
 axum-test = "21"
 wiremock = "0.6"
-testcontainers = "0.28"
+testcontainers = "0.29"
 rstest = "0.29"
 pretty_assertions = "1"
 tokio-test = "0.4"

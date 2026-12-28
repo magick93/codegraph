@@ -34,7 +34,7 @@ thiserror = "2"
 tera = { version = "2", features = ["preserve_order"] }
 tempfile = "3"
 heck = "0.5"
-walkdir = "2"
+walkdir = "3"
 async-trait = "0.1"
 futures = "0.3"
 tracing = "0.1"
