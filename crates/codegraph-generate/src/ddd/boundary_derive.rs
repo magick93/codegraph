@@ -45,6 +45,7 @@ use codegraph_core::error::GraphError;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_core::types::DddDtoShapeNode;
 
+use crate::authored_expr;
 use crate::ddd::dto::{DtoContext, build_dto_context};
 use crate::ddd::dto_boundaries::{resolve_member_type, wrap_multiplicity};
 
@@ -446,13 +447,9 @@ fn strip_option(ty: &str) -> &str {
 
 /// The response fields a derive expression names (for the reads list).
 fn fields_used(source: &str, fields: &BTreeMap<String, ProjectionField>) -> Vec<String> {
-    let parsed = phero_expr::parse(source);
-    let Some(ast) = parsed.ast else {
+    let Ok(ast) = authored_expr::parse(source) else {
         return Vec::new();
     };
-    if !parsed.errors.is_empty() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     walk_names(&ast, &mut |name| {
         let snake = codegraph_naming::to_snake_case(name);
@@ -489,26 +486,12 @@ fn lower_derive(
     target: NumericTy,
     fields: &BTreeMap<String, ProjectionField>,
 ) -> Result<String, String> {
-    let ast = match phero_expr::parse(source) {
-        // The `expr_sql` convention: a recovered AST with zero errors.
-        parsed if parsed.errors.is_empty() => parsed.ast,
-        parsed => {
-            let reason = parsed
-                .errors
-                .first()
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "no expression".to_string());
-            return Err(format!(
-                "derive member `{member}`: the expression `{source}` does not parse \
-                 ({reason}); the derive subset parses arithmetic only"
-            ));
-        }
-    };
-    let Some(ast) = ast else {
-        return Err(format!(
-            "derive member `{member}`: the expression `{source}` parses to no expression"
-        ));
-    };
+    let ast = authored_expr::parse(source).map_err(|reason| {
+        format!(
+            "derive member `{member}`: the expression `{source}` does not parse \
+             ({reason}); the derive subset parses arithmetic only"
+        )
+    })?;
     let body = lower_arith(member, &ast, target, fields)?;
     // BinOp nodes self-parenthesize (`(a / b)`), and a unary renders
     // `-({inner})` — both are already unambiguous as a struct-literal field.
@@ -649,17 +632,9 @@ fn lower_bool_derive(
     source: &str,
     fields: &BTreeMap<String, ProjectionField>,
 ) -> Result<String, String> {
-    let parsed = phero_expr::parse(source);
-    if let Some(error) = parsed.errors.first() {
-        return Err(format!(
-            "derive member `{member}`: the expression `{source}` does not parse ({error})"
-        ));
-    }
-    let Some(ast) = parsed.ast else {
-        return Err(format!(
-            "derive member `{member}`: the expression `{source}` parses to no expression"
-        ));
-    };
+    let ast = authored_expr::parse(source).map_err(|reason| {
+        format!("derive member `{member}`: the expression `{source}` does not parse ({reason})")
+    })?;
     lower_bool(member, &ast, fields)
 }
 

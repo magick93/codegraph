@@ -5296,7 +5296,7 @@ fn tanstack_submit_applies_server_field_errors() {
     vc.params = vec![id_param()];
     vc.components[0].events.push(save_event());
     let ctx = page_context_for_project(&vc, &project);
-    let rendered = render_template(&tera, "ifml/svelte/page_tanstack.tera", &ctx).expect("render");
+    let rendered = render_template(&tera, "ifml/svelte/page.tera", &ctx).expect("render");
     assert!(
         rendered.contains("fieldErrors = result.fieldErrors ?? {};"),
         "the remote submit leg must map server fieldErrors onto the fields:\n{rendered}"

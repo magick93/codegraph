@@ -1,10 +1,18 @@
-{% raw %}
+
 <script lang="ts">
+{%- if project.entity_remote_functions %}
+  import { invalidateAll } from '$app/navigation';
+{%- else %}
   import { onMount } from 'svelte';
+{%- endif %}
   import * as Card from '#lib/components/ui/card/index.js';
   import { Badge } from '#lib/components/ui/badge/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
+{%- if project.entity_remote_functions %}
+  import { deleteEndpoint } from './data.remote';
+{%- else %}
   import { apiGet, apiDelete } from '#lib/api/client.ts';
+{%- endif %}
 
   interface WebhookEndpoint {
     id: string;
@@ -14,10 +22,22 @@
     created_at: string;
     updated_at: string;
   }
+{%- if project.entity_remote_functions %}
+
+  interface Props {
+    data: { endpoints: WebhookEndpoint[] };
+  }
+
+  let { data }: Props = $props();
+  let endpoints = $derived(data.endpoints);
+{%- else %}
 
   let endpoints = $state<WebhookEndpoint[]>([]);
   let loading = $state(true);
+{%- endif %}
   let error = $state<string | null>(null);
+  let deletingId = $state<string | null>(null);
+{%- if not project.entity_remote_functions %}
 
   onMount(() => {
     fetchEndpoints();
@@ -34,17 +54,30 @@
       loading = false;
     }
   }
+{%- endif %}
 
-  async function deleteEndpoint(id: string) {
+  async function handleDelete(id: string) {
     if (!confirm('Delete this webhook endpoint? This cannot be undone.')) return;
+    deletingId = id;
+    error = null;
     try {
+{%- if project.entity_remote_functions %}
+      const result = await deleteEndpoint(id);
+      if (!result.ok) {
+        throw new Error(result.message ?? 'Request failed');
+      }
+      await invalidateAll();
+{%- else %}
       await apiDelete(`/webhooks/webhook-endpoints/${id}`);
       endpoints = endpoints.filter((e) => e.id !== id);
+{%- endif %}
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to delete endpoint';
+    } finally {
+      deletingId = null;
     }
   }
-</script>
+{% raw %}</script>
 
 <div class="space-y-6 p-6">
   <div class="flex items-center justify-between">
@@ -61,9 +94,9 @@
     <div class="rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</div>
   {/if}
 
-  {#if loading}
+{% endraw %}{% if project.entity_remote_functions %}{% raw %}  {#if endpoints.length === 0}{% endraw %}{% else %}{% raw %}  {#if loading}
     <p class="text-muted-foreground py-8 text-center">Loading...</p>
-  {:else if endpoints.length === 0}
+  {:else if endpoints.length === 0}{% endraw %}{% endif %}{% raw %}
     <div class="py-12 text-center">
       <p class="text-muted-foreground">No webhook endpoints configured yet.</p>
       <p class="text-sm text-muted-foreground mt-1">Create one to start receiving event notifications.</p>
@@ -93,7 +126,7 @@
               <Button variant="outline" size="sm" href="/settings/webhooks/{endpoint.id}/edit">
                 Edit
               </Button>
-              <Button variant="destructive" size="sm" onclick={() => deleteEndpoint(endpoint.id)}>
+              <Button variant="destructive" size="sm" disabled={deletingId === endpoint.id} onclick={() => handleDelete(endpoint.id)}>
                 Delete
               </Button>
             </div>
@@ -102,5 +135,5 @@
       {/each}
     </div>
   {/if}
-</div>
 {% endraw %}
+</div>

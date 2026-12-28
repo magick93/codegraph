@@ -106,12 +106,12 @@ pub(super) fn sql_read_block(op: &ServiceOpRoute, plan: &SqlReadPlan) -> String 
     let args = plan
         .params
         .iter()
-        .map(|param| format!("{}, ", param.local))
+        .map(|param| format!(", {}", param.local))
         .collect::<String>();
     block.push_str(&format!(
         concat!(
             "    let rows = state.{domain}_{table}_queries\n",
-            "        .{finder}({args}api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .{finder}_in(&unit{args})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to run {repository}.{operation}\")\n",
@@ -196,9 +196,7 @@ mod tests {
             "{block}"
         );
         assert!(
-            block.contains(
-                ".history_for(worker_id, period_start, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())"
-            ),
+            block.contains(".history_for_in(&unit, worker_id, period_start)"),
             "{block}"
         );
         assert!(block.contains("field: \"workerId\".to_string()"), "{block}");

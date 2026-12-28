@@ -10,11 +10,7 @@
 /// the subset refuses — the assert is omitted, never guessed.
 pub(super) fn fold_derive(source: &str, values: &serde_json::Value) -> Option<DeriveFold> {
     use phero_expr::{BinOp, ExprKind, UnOp};
-    let parsed = phero_expr::parse(source);
-    let ast = match parsed.errors.is_empty() {
-        true => parsed.ast?,
-        false => return None,
-    };
+    let ast = crate::authored_expr::parse(source).ok()?;
     fn fold(ast: &phero_expr::Expr, values: &serde_json::Value) -> Option<DeriveFold> {
         match &ast.kind {
             ExprKind::Int(value) => Some(DeriveFold::Int(*value)),

@@ -12,6 +12,8 @@ pub use builder::MockEngineBuilder;
 type DataFlowKey = (String, String, Option<String>, Option<String>);
 
 pub struct MockEngine {
+    /// Queries that answer with an error (see [`Self::fail_reads_of`]).
+    failing_reads: Mutex<Vec<&'static str>>,
     schemas: Mutex<HashMap<String, SchemaNode>>,
     properties: Mutex<HashMap<String, Vec<PropertyNode>>>,
     codelists: Mutex<HashMap<String, CodeList>>,
@@ -105,8 +107,22 @@ pub struct MockEngine {
 }
 
 impl MockEngine {
+    /// Makes the named query fail, to test how a caller handles an unreadable
+    /// graph. `get_actors` and `get_composite_columns` honour it.
+    pub fn fail_reads_of(&self, method: &'static str) {
+        self.failing_reads.lock().unwrap().push(method);
+    }
+
+    pub(super) fn readable(&self, method: &str) -> Result<(), crate::error::GraphError> {
+        if self.failing_reads.lock().unwrap().contains(&method) {
+            return Err(crate::error::GraphError::Query("store unavailable".into()));
+        }
+        Ok(())
+    }
+
     pub fn new() -> Self {
         Self {
+            failing_reads: Mutex::new(Vec::new()),
             schemas: Mutex::new(HashMap::new()),
             properties: Mutex::new(HashMap::new()),
             codelists: Mutex::new(HashMap::new()),

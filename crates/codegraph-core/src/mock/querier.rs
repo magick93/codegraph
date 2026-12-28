@@ -156,6 +156,7 @@ impl GraphQuerier for MockEngine {
         _property_name: &str,
         _schema_title: &str,
     ) -> Result<Vec<CompositeColumn>, GraphError> {
+        self.readable("get_composite_columns")?;
         Ok(vec![])
     }
 
@@ -799,6 +800,7 @@ impl GraphQuerier for MockEngine {
     // ── Authorization metamodel queries ─────────────────────────────
 
     async fn get_actors(&self) -> Result<Vec<ActorNode>, GraphError> {
+        self.readable("get_actors")?;
         let mut actors: Vec<ActorNode> = self.actors.lock().unwrap().values().cloned().collect();
         actors.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(actors)

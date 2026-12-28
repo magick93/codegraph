@@ -157,6 +157,7 @@
 
 
 
+
 	{#if item.workflow_state}
 		<WorkflowPanel
 			state={item.workflow_state}
@@ -164,6 +165,7 @@
 			loading={transitioning}
 		/>
 	{/if}
+
 
 
 
@@ -329,7 +331,7 @@
 
 						{#if Array.isArray(item.qualifications) && item.qualifications.length > 0}
 							<ul class="list-disc list-inside">
-								{#each (item.qualifications as QualificationTypeResponse[]) as id}
+								{#each (item.qualifications as Array<Record<string, unknown>>) as id}
 									<li>{fmt.formatQualificationType(id)}{#if 'schemeId' in id && id.schemeId} <span class="text-muted-foreground text-xs">({id.schemeId})</span>{/if}</li>
 								{/each}
 							</ul>
@@ -401,7 +403,7 @@
 				actionEditTid="distribution_guidelines-action-edit"
 				actionDeleteTid="distribution_guidelines-action-delete"
 				manageBtnTid="manage-distribution_guidelines-btn"
-				hasChildren=false
+				hasChildren={false}
 				deleteDialogTid="distribution_guidelines-delete-dialog"
 				deleteDialogConfirmTid="distribution_guidelines-delete-dialog-confirm"
 
@@ -428,7 +430,7 @@
 				actionEditTid="qualification-action-edit"
 				actionDeleteTid="qualification-action-delete"
 				manageBtnTid="manage-qualification-btn"
-				hasChildren=false
+				hasChildren={false}
 				deleteDialogTid="qualification-delete-dialog"
 				deleteDialogConfirmTid="qualification-delete-dialog-confirm"
 

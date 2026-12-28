@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
-use crate::api::api_model::resolve_path_segment_with_config;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
@@ -451,10 +450,15 @@ impl EntityGenerator for UiPageGenerator {
         .await?;
         self.report_ux_diagnostics(&ux_diag);
 
-        // Resolve parent info for child entities.
-        // Manual config takes priority over graph detection.
-        let parent =
-            resolve_parent_info(&self.parent_candidates, db, config, &domain, schema_title).await;
+        let route = crate::route_topology::RouteTopology::resolve(
+            db,
+            config,
+            &domain,
+            schema_title,
+            &self.parent_candidates,
+        )
+        .await?;
+        let parent = UiParentInfo::from_route(&route, &domain);
 
         let detail_extensions = entity_cfg
             .map(|ec| {
@@ -558,12 +562,12 @@ impl EntityGenerator for UiPageGenerator {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
         {
-            let template = if project.codegen.entity_remote_functions {
-                "ui/child_section_component_remote.tera"
-            } else {
-                "ui/child_section_component.tera"
-            };
-            let content = render_template_with_project(tera, template, &ctx, project)?;
+            let content = render_template_with_project(
+                tera,
+                "ui/child_section_component.tera",
+                &ctx,
+                project,
+            )?;
             files.push(GeneratedFile {
                 path: self
                     .output_dir
@@ -775,116 +779,6 @@ async fn resolve_ux_context(
     Ok((ux_columns, ux_actions, Some(ux), ux_sort, diag_lines))
 }
 
-async fn resolve_parent_info(
-    parent_candidates: &[codegraph_core::types::ParentCandidate],
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    schema_title: &str,
-) -> Option<UiParentInfo> {
-    let stripped = crate::api::router::strip_suffix(schema_title, &config.defaults.type_suffix);
-    let mut result = None;
-
-    // 1. Check manual config first
-    if let Some(ec) = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(schema_title))
-        && ec.role.as_deref() == Some("child")
-        && let Some(ref parent_title) = ec.parent
-        && let Ok(Some(parent_schema)) = db.get_schema_in_domain(parent_title, domain).await
-    {
-        let parent_domain = if config
-            .domains
-            .get(domain)
-            .map(|d| d.entities.contains(parent_title))
-            .unwrap_or(false)
-        {
-            domain.to_string()
-        } else {
-            parent_schema
-                .domain
-                .clone()
-                .unwrap_or_else(|| domain.to_string())
-        };
-        let gp =
-            super::store::resolve_grandparent(parent_title, domain, config, parent_candidates, db)
-                .await
-                .map(Box::new);
-        result = Some(UiParentInfo {
-            param_name: crate::api::router::param_name_from_path_segment(
-                &resolve_path_segment_with_config(None, &parent_schema, config),
-            ),
-            domain: parent_domain,
-            path_segment: resolve_path_segment_with_config(None, &parent_schema, config),
-            module_name: parent_schema.pg_table_name().clone(),
-            entity_name: parent_schema.rust_type_name().clone(),
-            grandparent: gp,
-        });
-    }
-
-    // 2. Fall back to graph parent_candidates (only if entity is not explicitly root)
-    let page_effective_role = config
-        .domains
-        .get(domain)
-        .and_then(|d| d.get_entity_config(schema_title))
-        .and_then(|ec| ec.role.as_deref())
-        .unwrap_or("root");
-    if result.is_none() && page_effective_role != "root" {
-        for pc in parent_candidates {
-            let child_name =
-                crate::api::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix);
-            if child_name == stripped {
-                let in_explicit = config
-                    .domains
-                    .get(domain)
-                    .map(|d| d.entities.contains(&pc.parent_title))
-                    .unwrap_or(false);
-                let parent_in_domain = in_explicit
-                    || db
-                        .get_schema_in_domain(&pc.parent_title, domain)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|s| s.domain.as_ref().map(|d| *d == domain))
-                        .unwrap_or(false);
-                if !parent_in_domain {
-                    break;
-                }
-                if let Ok(Some(parent_schema)) =
-                    db.get_schema_in_domain(&pc.parent_title, domain).await
-                {
-                    let gp = super::store::resolve_grandparent(
-                        &pc.parent_title,
-                        domain,
-                        config,
-                        parent_candidates,
-                        db,
-                    )
-                    .await
-                    .map(Box::new);
-                    result = Some(UiParentInfo {
-                        param_name: crate::api::router::param_name_from_path_segment(
-                            &resolve_path_segment_with_config(None, &parent_schema, config),
-                        ),
-                        domain: domain.to_string(),
-                        path_segment: resolve_path_segment_with_config(
-                            None,
-                            &parent_schema,
-                            config,
-                        ),
-                        module_name: parent_schema.pg_table_name().clone(),
-                        entity_name: parent_schema.rust_type_name().clone(),
-                        grandparent: gp,
-                    });
-                }
-                break;
-            }
-        }
-    }
-    result
-}
-
 fn routes_dir_for(
     routes_base: &Path,
     parent: Option<&UiParentInfo>,
@@ -913,38 +807,6 @@ fn routes_dir_for(
     }
 }
 
-/// The TanStack page-wrapper context (issue #580): the page context plus
-/// the submit-leg selector. Serialized flat so the tanstack templates see
-/// the same variables the hand-rolled ones do.
-#[derive(Debug, Serialize)]
-struct UiTanstackPageContext<'a> {
-    #[serde(flatten)]
-    page: &'a UiPageContext,
-    /// The submit legs wire the remote command plane (issue #574 S2);
-    /// false falls back to the store plane (message-only errors — stores
-    /// throw plain errors, so no fieldErrors exist to map).
-    remote: bool,
-}
-
-/// Render a form/edit page wrapper. Flag-off templates render through the
-/// raw page context — the literal pre-#580 path — so their output cannot
-/// shift by a byte; the tanstack variants render the flattened context.
-fn render_form_page(
-    tera: &tera::Tera,
-    ctx: &UiPageContext,
-    project: &ProjectConfig,
-    template: &str,
-    tanstack: bool,
-    remote: bool,
-) -> Result<String> {
-    if tanstack {
-        let page_ctx = UiTanstackPageContext { page: ctx, remote };
-        render_template_with_project(tera, template, &page_ctx, project)
-    } else {
-        render_template_with_project(tera, template, ctx, project)
-    }
-}
-
 fn emit_ui_pages(
     tera: &tera::Tera,
     ctx: &UiPageContext,
@@ -955,12 +817,6 @@ fn emit_ui_pages(
     // The entity remote-functions data plane (issue #574 S2): colocated
     // `data.remote.ts` per route; loads/pages branch on the same flag.
     let remote = project.codegen.entity_remote_functions;
-    // The TanStack form layer (issue #580): the form/edit page wrappers
-    // hand the submit to the `{Entity}Form`'s `onsubmit` contract; the
-    // legs wire the remote command plane when it is present, else the
-    // store plane (message-only errors). Selection happens HERE in Rust —
-    // the flag-off templates' bytes are untouched.
-    let tanstack = project.codegen.entity_form;
     let api_version = project.identity.api_version.as_str();
 
     // List page
@@ -991,12 +847,7 @@ fn emit_ui_pages(
 
     // Detail page
     if ctx.has_read {
-        let page_template = if remote {
-            "ui/detail_page_remote.tera"
-        } else {
-            "ui/detail_page.tera"
-        };
-        let content = render_template_with_project(tera, page_template, ctx, project)?;
+        let content = render_template_with_project(tera, "ui/detail_page.tera", ctx, project)?;
         files.push(GeneratedFile {
             path: routes_dir
                 .join(format!("[{}]", ctx.param_name))
@@ -1031,14 +882,7 @@ fn emit_ui_pages(
 
     // Create page
     if ctx.has_create {
-        let page_template = if tanstack {
-            "ui/form_page_tanstack.tera"
-        } else if remote {
-            "ui/form_page_remote.tera"
-        } else {
-            "ui/form_page.tera"
-        };
-        let content = render_form_page(tera, ctx, project, page_template, tanstack, remote)?;
+        let content = render_template_with_project(tera, "ui/form_page.tera", ctx, project)?;
         files.push(GeneratedFile {
             path: routes_dir.join("new").join("+page.svelte"),
             content,
@@ -1047,14 +891,7 @@ fn emit_ui_pages(
 
     // Edit page
     if ctx.has_update {
-        let page_template = if tanstack {
-            "ui/edit_page_tanstack.tera"
-        } else if remote {
-            "ui/edit_page_remote.tera"
-        } else {
-            "ui/edit_page.tera"
-        };
-        let content = render_form_page(tera, ctx, project, page_template, tanstack, remote)?;
+        let content = render_template_with_project(tera, "ui/edit_page.tera", ctx, project)?;
         files.push(GeneratedFile {
             path: routes_dir
                 .join(format!("[{}]", ctx.param_name))
@@ -1688,13 +1525,15 @@ mod ux_child_section_template_tests {
     /// type error and the delete affordance had no server plane.
     #[test]
     fn remote_child_section_component_declares_the_ondelete_callback() {
+        let mut remote_project = ProjectConfig::default();
+        remote_project.codegen.entity_remote_functions = true;
         let tera = crate::template_engine::create_tera(std::path::Path::new("."))
             .expect("embedded templates");
         let remote = crate::render_template_with_project(
             &tera,
-            "ui/child_section_component_remote.tera",
+            "ui/child_section_component.tera",
             &detail_ctx(true),
-            &ProjectConfig::default(),
+            &remote_project,
         )
         .expect("remote child section component renders");
         assert!(
@@ -1717,9 +1556,9 @@ mod ux_child_section_template_tests {
         // And the remote detail page wires it.
         let page = crate::render_template_with_project(
             &tera,
-            "ui/detail_page_remote.tera",
+            "ui/detail_page.tera",
             &detail_ctx(true),
-            &ProjectConfig::default(),
+            &remote_project,
         )
         .expect("remote detail page renders");
         assert!(page.contains("onDelete={deleteSubTaskType}"), "{page}");

@@ -1,0 +1,81 @@
+{#- The TanStack form instance of `comp`: its schema, defaults and submit handler.
+    Included by page.tera inside its component loop. #}
+
+{{ comp.tanstack.schema_src }}
+	const {{ comp.js_name }}Form = createAppForm(() => ({
+		defaultValues: {
+{{ comp.tanstack.defaults }}
+		},
+		validators: { onSubmit: {{ comp.tanstack.schema_name }} as never },
+		onSubmit: async ({ value }) => {
+			formError = '';
+			fieldErrors = {};
+{% if comp.tanstack.payload %}{{ comp.tanstack.payload }}
+{% endif %}			submitting = true;
+			try {
+{%- if comp.submit and comp.submit.remote_command %}
+				const result = await {{ comp.submit.remote_command.export }}({
+{% if comp.submit.remote_command.id_param %}					id: viewParams.{{ comp.submit.remote_command.id_param }} || null,
+{% else %}					id: null,
+{% endif %}{% if comp.submit.if_match %}					version: {{ comp.submit.if_match }},
+{% endif %}					data: {% if comp.tanstack.payload %}payload{% else %}value{% endif %}
+				});
+				if (!result.ok) {
+					formError = result.message ?? 'Request failed';
+					fieldErrors = result.fieldErrors ?? {};
+					return;
+				}
+{%- elif comp.submit and comp.submit.validation_only %}
+				// Declared form with no action binding: validation-only submit.
+{%- elif comp.submit %}
+{%- if comp.submit.create_url_expr %}
+				const isEdit = !!viewParams.{{ comp.submit.edit_param }};
+				let response;
+				if (isEdit) {
+					response = await fetch(`${API_BASE}` + {{ comp.submit.url_expr }}, {
+						method: '{{ comp.submit.method }}',
+						headers: {% if comp.submit.if_match %}{ ...apiHeaders, ...(({{ comp.submit.if_match }}) != null ? { 'If-Match': `"${ {{ comp.submit.if_match }} }"` } : {}) }{% else %}apiHeaders{% endif %},
+						body: JSON.stringify({% if comp.tanstack.payload %}payload{% else %}value{% endif %})
+					});
+				} else {
+					response = await fetch(`${API_BASE}` + {{ comp.submit.create_url_expr }}, {
+						method: 'POST',
+						headers: apiHeaders,
+						body: JSON.stringify({% if comp.tanstack.payload %}payload{% else %}value{% endif %})
+					});
+				}
+{%- else %}
+				const response = await fetch(`${API_BASE}` + {{ comp.submit.url_expr }}, {
+					method: '{{ comp.submit.method }}',
+					headers: {% if comp.submit.if_match %}{ ...apiHeaders, ...(({{ comp.submit.if_match }}) != null ? { 'If-Match': `"${ {{ comp.submit.if_match }} }"` } : {}) }{% else %}apiHeaders{% endif %},
+					body: JSON.stringify({% if comp.tanstack.payload %}payload{% else %}value{% endif %})
+				});
+{%- endif %}
+				if (!response.ok) {
+					const body = await response.json().catch(() => null);
+					const details = body?.error?.details;
+					if (Array.isArray(details) && details.length > 0) {
+						const map: Record<string, string> = {};
+						for (const d of details) {
+							if (d && typeof d.field === 'string') {
+								map[d.field] = String(d.message ?? '');
+							}
+						}
+						fieldErrors = map;
+					}
+					formError = body?.error?.message ?? body?.message ?? `Request failed (${response.status})`;
+					return;
+				}
+{%- endif %}
+{%- if comp.submit and comp.submit.refresh_js %}
+				{{ comp.submit.refresh_js }}
+{%- endif %}
+{%- if comp.submit and comp.submit.navigate_url %}
+				goto({{ comp.submit.navigate_url }});
+{%- endif %}
+			} finally {
+				submitting = false;
+			}
+		}
+	}));
+{#- end -#}

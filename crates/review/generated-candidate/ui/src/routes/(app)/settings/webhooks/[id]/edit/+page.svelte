@@ -9,6 +9,13 @@
   import { Textarea } from '#lib/components/ui/textarea/index.js';
   import { apiGet, apiPost, apiPut } from '#lib/api/client.ts';
 
+  interface WebhookEndpoint {
+    id: string;
+    url: string;
+    description: string | null;
+    headers: Record<string, string>;
+  }
+
   const isEdit = $derived(!!page.params.id);
   const endpointId = $derived(page.params.id);
 

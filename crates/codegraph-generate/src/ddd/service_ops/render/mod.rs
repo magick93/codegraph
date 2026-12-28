@@ -204,7 +204,7 @@ pub(super) fn load_call(facts: &ExecutionRenderFacts) -> String {
     format!(
         concat!(
             "    let response = state.{domain}_{table}_queries\n",
-            "        .find_by_id({id}{audit}, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n",
+            "        .find_by_id_in(&unit, {id}{audit})\n",
             "        .await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n",

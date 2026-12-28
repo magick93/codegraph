@@ -974,7 +974,7 @@ fn provider_fail(what: &str) -> String {
 /// (`let row = …;`), each line indented by `pad`.
 fn sql_provider_fetch(domain: &str, table: &str, provider: &InputProvider, pad: &str) -> String {
     let mut out = String::new();
-    let mut args = Vec::new();
+    let mut args = vec!["&unit".to_string()];
     for (index, (param, wire, ty)) in provider.args.iter().enumerate() {
         let local = format!("arg_{index}");
         out.push_str(&format!(
@@ -983,21 +983,9 @@ fn sql_provider_fetch(domain: &str, table: &str, provider: &InputProvider, pad: 
         ));
         args.push(local);
     }
-    let call_args = args
-        .into_iter()
-        .chain(
-            [
-                "api_key_info.api_key_id",
-                "api_key_info.organization_id",
-                "api_key_info.user_id",
-                "api_key_info.role.clone()",
-            ]
-            .map(str::to_string),
-        )
-        .collect::<Vec<_>>()
-        .join(", ");
+    let call_args = args.join(", ");
     out.push_str(&format!(
-        "{pad}let row = state.{domain}_{table}_queries.{fn_name}({call_args}).await{};\n",
+        "{pad}let row = state.{domain}_{table}_queries.{fn_name}_in({call_args}).await{};\n",
         provider_fail(&format!("read model `{}`", provider.function)),
         fn_name = provider.fn_name,
     ));
@@ -1846,7 +1834,7 @@ mod tests {
             "{block}"
         );
         assert!(
-            block.contains("state.time_task_queries.facts(arg_0, api_key_info.api_key_id"),
+            block.contains("state.time_task_queries.facts_in(&unit, arg_0)"),
             "the fallback runs the read model:\n{block}"
         );
         assert!(!block.contains("try_join!"), "{block}");

@@ -37,10 +37,9 @@ pub(super) fn build_guard_blocks(
     }
     let is_child = role == "child";
     let audit_arg = if is_auditable { ", false" } else { "" };
-    let session_args = "api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()";
 
     let find_by_id =
-        format!("state.{domain}_{module_name}_queries.find_by_id(id{audit_arg}, {session_args})");
+        format!("state.{domain}_{module_name}_queries.find_by_id_in(&unit, id{audit_arg})");
     let load_or_404 = |load: &str| -> String {
         format!(
             "    // Eligibility guards (issue #338): load-or-404 before the operation.\n    let existing = {load}.await\n        .map_err(|e: {domain_pascal}Error| {{\n                    AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity}\")\n                        .with_correlation_id(correlation_id)\n                }})?\n        .ok_or_else(|| AppError::not_found(format!(\"{entity} {{id}} not found\"))\n            .with_correlation_id(correlation_id))?;",
@@ -113,7 +112,7 @@ pub(super) fn build_guard_blocks(
         // An ineligible create is compensated: the just-created row is
         // removed (best effort) and the caller is denied with 403.
         let compensation = format!(
-            "state.{domain}_{module_name}_commands.delete(id, {crate_name}::SourceContext::api(), correlation_id, {session_args})",
+            "state.{domain}_{module_name}_commands.delete_in(&unit, id, {crate_name}::SourceContext::api())",
             crate_name = domain_types_crate,
         );
         create_guards = create_guards.replace(

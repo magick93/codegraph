@@ -130,17 +130,10 @@ async fn nested_scoped_loader(
     };
     let entity_cfg = entity.config;
     let candidates = db.get_parent_candidates().await?;
-    if crate::api::workflow_action::resolve_route_role(
-        db,
-        config,
-        domain,
-        title,
-        entity_cfg,
-        &candidates,
-    )
-    .await
-        != "child"
-    {
+    let route =
+        crate::route_topology::RouteTopology::resolve(db, config, domain, title, &candidates)
+            .await?;
+    if !route.is_child() {
         return Ok(None);
     }
     let has_parent_ref = crate::resolve_parent_fk_column_same_domain(

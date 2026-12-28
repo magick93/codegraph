@@ -4,7 +4,7 @@ use super::ExprContext;
 use super::error::TranspileError;
 use super::helpers::{
     chain_parts, date_time_gap, kind_for, kind_name, optional_field_error, optional_receiver_error,
-    reduce_gap, root_symbol, string_literal, wrap_operand, wraps_as_operand,
+    reduce_gap, root_symbol, wrap_operand, wraps_as_operand,
 };
 use phero_ir::rune::{
     Binary, Conditional, Exists, FeatureCall, Functional, Join, RuneExpr, Switch, SwitchGuard,
@@ -42,7 +42,7 @@ impl Emitter<'_> {
     ) -> Result<String, TranspileError> {
         match expr {
             RuneExpr::Boolean(value) => Ok(if *value { "true" } else { "false" }.to_string()),
-            RuneExpr::String(value) => Ok(string_literal(value)),
+            RuneExpr::String(value) => Ok(crate::rust_literal::string(value)),
             // Rosetta keeps the source text of numeric literals — emit
             // verbatim. Trailing-dot BigDecimal text (`5.`) is valid Rosetta
             // but not valid Rust; see the module docs.

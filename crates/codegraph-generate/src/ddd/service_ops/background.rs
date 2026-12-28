@@ -20,10 +20,10 @@ use codegraph_naming::to_snake_case;
 
 use super::RouteShape;
 use super::render::{load_call, manual_call, update_write};
-use super::rust_string_literal;
 use super::self_guard::{config_key, manual_config};
 use super::transitions::{resolve_transition_binding, state_field_is_dto_updatable, wire_key};
 use super::types::{FieldKind, ServiceOpRoute, ServiceOpState, StateName, WireKey};
+use crate::rust_literal;
 
 /// The generated module every enqueue and callable is reached through.
 pub const JOBS_MODULE: &str = "operation_jobs";
@@ -294,8 +294,8 @@ pub(super) fn enqueue_block(op: &ServiceOpRoute, plan: &BackgroundPlan) -> Strin
             "    }}))).into_response())",
         ),
         jobs = JOBS_MODULE,
-        domain = rust_string_literal(&op.render_facts.domain),
-        operation = rust_string_literal(&plan.operation),
+        domain = rust_literal::string(&op.render_facts.domain),
+        operation = rust_literal::string(&plan.operation),
         id = op.render_facts.id_param,
         op = op.op_name,
     )
@@ -316,7 +316,7 @@ pub(super) fn job_fns(
     let running = plan
         .running_states
         .iter()
-        .map(|state| rust_string_literal(state.as_str()))
+        .map(|state| rust_literal::string(state.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
     let (state_key, current) = match &op.execution {
@@ -378,9 +378,9 @@ pub(super) fn job_fns(
         call = manual_call(function, module),
         current = current,
         running = running,
-        state_key = rust_string_literal(state_key),
-        failed = rust_string_literal(plan.failed_state.as_str()),
-        reason_key = rust_string_literal(plan.reason_key.as_str()),
+        state_key = rust_literal::string(state_key),
+        failed = rust_literal::string(plan.failed_state.as_str()),
+        reason_key = rust_literal::string(plan.reason_key.as_str()),
         write = update_write(op),
     )
 }

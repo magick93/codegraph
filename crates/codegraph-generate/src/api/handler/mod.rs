@@ -10,6 +10,7 @@ use crate::error::Result;
 use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
 use crate::resolved_entity::ResolvedEntity;
+use crate::route_topology::RouteTopology;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use crate::type_registry::TypeRegistryHandle;
 use codegraph_config::{DomainConfig, EntityConfig};
@@ -18,7 +19,7 @@ use super::include_path::ResolvedIncludePath;
 use super::include_plan::{IncludePlanCtx, build_include_plan};
 use super::router::{ChildInfo, CrossRefInfo};
 
-use super::api_model::resolve_path_segment;
+use super::api_model::resolve_path_segment_with_config;
 
 mod guards;
 mod imports;
@@ -590,50 +591,34 @@ impl EntityGenerator for HandlerGenerator {
             .and_then(|ec| ec.max_bulk_size)
             .unwrap_or(config.defaults.max_bulk_size);
 
-        // Resolve parent/child relationships from parent_candidates.
-        let stripped_title =
-            super::router::strip_suffix(schema_title, &config.defaults.type_suffix);
-        let topo = resolve_handler_topology(
+        // Where the router mounts this entity.
+        let route =
+            RouteTopology::resolve(db, config, &domain, schema_title, &self.parent_candidates)
+                .await?;
+        // Its children and cross references, for the response links.
+        let relatives = resolve_relatives(
             db,
             config,
             &domain,
             schema_title,
-            stripped_title,
             entity_cfg,
             &self.parent_candidates,
         )
         .await?;
 
-        // Compute ancestor_path_params: how many {id} path segments Axum
-        // accumulates before reaching this handler.  We walk up the resolved
-        // parent chain, checking each ancestor's role in the domain it belongs to.
-        let ancestor_path_params = compute_ancestor_path_params(
-            config,
-            &domain,
-            stripped_title,
-            entity_cfg,
-            &self.parent_candidates,
-            topo.parent_domain.as_deref(),
-            &topo.role,
-        );
-
         let param_name = super::router::param_name_from_path_segment(&path_segment);
-        let parent_param_name = topo
-            .parent_path_segment
-            .as_deref()
-            .map(super::router::param_name_from_path_segment);
-        // For depth-2, resolve grandparent's param name, path segment, and domain.
-        let (grandparent_param_name, grandparent_path_segment, grandparent_domain) =
-            resolve_grandparent(
-                db,
-                config,
-                &domain,
-                entity_cfg,
-                &self.parent_candidates,
-                stripped_title,
-                ancestor_path_params,
-            )
-            .await;
+        let ancestor_path_params = route.path_params();
+        let parent = route.named_parent().cloned();
+        let grandparent = route.grandparent().cloned();
+        // A configured `parent_ref` names the column even on an entity whose
+        // routes do not nest, except one an authored boundary proves a root.
+        let configured_child =
+            entity_cfg.is_some_and(|ec| ec.role.as_deref() == Some(crate::route_topology::CHILD));
+        let parent_ref = parent.as_ref().map(|p| p.fk_column.clone()).or_else(|| {
+            entity_cfg
+                .filter(|_| !configured_child || route.is_child())
+                .and_then(|ec| ec.parent_ref.clone())
+        });
 
         // Resolve include paths from config. Skip non-root entities unless they
         // have explicit allow_include configuration.
@@ -687,7 +672,7 @@ impl EntityGenerator for HandlerGenerator {
             Vec::new()
         };
         let guard_blocks = build_guard_blocks(
-            &topo.role,
+            &route.role,
             &domain,
             &module_name,
             &entity_name,
@@ -728,7 +713,7 @@ impl EntityGenerator for HandlerGenerator {
             .iter()
             .any(|g| g.operations.iter().any(|op| op == "update"));
         let invariant_blocks = build_invariant_blocks(
-            &topo.role,
+            &route.role,
             &domain,
             &module_name,
             &entity_name,
@@ -822,7 +807,7 @@ impl EntityGenerator for HandlerGenerator {
         // bindings (derived from the resolved topology + path parameter).
         let guard_presence = GuardPresence::from_guards(&eligibility_guards);
         let included_default_fields = included_default_fields(&include_paths);
-        let path_extractors = path_extractors(&topo.role, ancestor_path_params, &param_name);
+        let path_extractors = path_extractors(&route.role, ancestor_path_params, &param_name);
 
         // `?include=` hydration blocks (issue #778 wave 2): the provider
         // decision and the rendered hydration lines live in Rust, so the
@@ -834,7 +819,7 @@ impl EntityGenerator for HandlerGenerator {
                 entity_name: &entity_name,
                 domain: &domain,
                 module_name: &module_name,
-                role: &topo.role,
+                role: &route.role,
                 is_auditable,
             },
             project,
@@ -862,7 +847,7 @@ impl EntityGenerator for HandlerGenerator {
             &domain,
             config,
             project,
-            topo.parent_ref.as_deref(),
+            parent_ref.as_deref(),
         )
         .await?;
         let one_statement_update = operations.iter().any(|op| op == "update") && served.update;
@@ -899,17 +884,17 @@ impl EntityGenerator for HandlerGenerator {
             mox_ops,
             service_ops,
             eligibility_guards,
-            parent_ref: topo.parent_ref,
+            parent_ref,
             parent_entity,
-            parent_path_segment: topo.parent_path_segment,
-            parent_module_name: topo.parent_module_name,
-            parent_domain: topo.parent_domain,
-            role: topo.role,
+            parent_param_name: parent.as_ref().map(|p| p.param_name.clone()),
+            parent_path_segment: parent.as_ref().map(|p| p.path_segment.clone()),
+            parent_domain: parent.as_ref().map(|_| domain.clone()),
+            parent_module_name: parent.map(|p| p.module_name),
+            role: route.role,
             param_name,
-            parent_param_name,
-            grandparent_param_name,
-            grandparent_path_segment,
-            grandparent_domain,
+            grandparent_param_name: grandparent.as_ref().map(|g| g.param_name.clone()),
+            grandparent_domain: grandparent.as_ref().map(|_| domain.clone()),
+            grandparent_path_segment: grandparent.map(|g| g.path_segment),
             path_extractor_item: path_extractors.item,
             path_extractor_item_named: path_extractors.item_named,
             path_extractor_collection: path_extractors.collection,
@@ -920,8 +905,8 @@ impl EntityGenerator for HandlerGenerator {
             exec_item_args: path_extractors.exec_item_args,
             exec_add_params: path_extractors.exec_add_params,
             exec_add_args: path_extractors.exec_add_args,
-            children: topo.children,
-            cross_refs: topo.cross_refs,
+            children: relatives.children,
+            cross_refs: relatives.cross_refs,
             status_field,
             has_workflow,
             has_fts,
@@ -1029,70 +1014,22 @@ impl EntityGenerator for HandlerGenerator {
     }
 }
 
-/// Resolved parent/child topology for a handler, gathered from manual config
-/// and graph parent candidates.
-struct HandlerTopology {
-    parent_ref: Option<String>,
-    parent_path_segment: Option<String>,
-    parent_module_name: Option<String>,
-    parent_domain: Option<String>,
-    role: String,
+/// The entities a handler's responses link to.
+struct Relatives {
     children: Vec<ChildInfo>,
     cross_refs: Vec<CrossRefInfo>,
 }
 
-impl Default for HandlerTopology {
-    fn default() -> Self {
-        Self {
-            parent_ref: None,
-            parent_path_segment: None,
-            parent_module_name: None,
-            parent_domain: None,
-            role: "root".into(),
-            children: vec![],
-            cross_refs: vec![],
-        }
-    }
-}
-
-async fn resolve_handler_topology(
+async fn resolve_relatives(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,
     schema_title: &str,
-    stripped_title: &str,
     entity_cfg: Option<&EntityConfig>,
     parent_candidates: &[ParentCandidate],
-) -> Result<HandlerTopology> {
-    let mut topo = HandlerTopology {
-        parent_ref: entity_cfg.and_then(|ec| ec.parent_ref.clone()),
-        role: entity_cfg
-            .and_then(|ec| ec.role.clone())
-            .unwrap_or_else(|| "root".into()),
-        ..Default::default()
-    };
-
-    // 1. Check manual config for parent (takes priority over graph)
-    apply_config_parent(db, config, domain, entity_cfg, &mut topo).await;
-
-    // 1.5 AUTHORED aggregate membership (issue #666 slice 4b): the design's
-    // authored boundary wins over config for the parent — an authored
-    // member re-points under its authored root; a class PROVEN root by a
-    // member's authored declaration drops a config child role back to a
-    // top-level root. Undecided boundaries change nothing.
-    apply_authored_parent(db, config, domain, schema_title, &mut topo).await;
-
-    // 2. Fall back to graph parent_candidates if manual config didn't resolve parent.
-    // Only nest when the parent is in the same domain (matching router behavior).
-    apply_graph_parent(
-        db,
-        config,
-        domain,
-        stripped_title,
-        parent_candidates,
-        &mut topo,
-    )
-    .await;
+) -> Result<Relatives> {
+    let stripped_title = super::router::strip_suffix(schema_title, &config.defaults.type_suffix);
+    let mut children = Vec::new();
 
     // Check if this entity is a parent (graph detection)
     collect_graph_children(
@@ -1101,176 +1038,28 @@ async fn resolve_handler_topology(
         domain,
         stripped_title,
         parent_candidates,
-        &mut topo.children,
+        &mut children,
     )
     .await;
 
     // Fallback: if entity is a parent in config but wasn't matched by parent_candidates
-    if topo.children.is_empty() {
-        collect_config_children(db, config, domain, stripped_title, &mut topo.children).await;
+    if children.is_empty() {
+        collect_config_children(db, config, domain, stripped_title, &mut children).await;
     }
 
     // Detect cross-aggregate entity references.
-    topo.cross_refs =
-        detect_cross_refs(db, config, domain, schema_title, entity_cfg, &topo.children).await?;
+    let cross_refs =
+        detect_cross_refs(db, config, domain, schema_title, entity_cfg, &children).await?;
 
     // Graph/config discovery order is not stable across processes (HashMap
     // iteration, unordered MATCH rows); sort so emitted handler code
     // (`with_child` links, route registrations) is byte-identical between runs.
-    topo.children
-        .sort_by(|a, b| a.path_segment.cmp(&b.path_segment));
+    children.sort_by(|a, b| a.path_segment.cmp(&b.path_segment));
 
-    Ok(topo)
-}
-
-async fn apply_config_parent(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    entity_cfg: Option<&EntityConfig>,
-    topo: &mut HandlerTopology,
-) {
-    if let Some(ec) = entity_cfg
-        && ec.role.as_deref() == Some("child")
-        && let Some(parent_title) = &ec.parent
-    {
-        let parent_name = super::router::strip_suffix(parent_title, &config.defaults.type_suffix);
-        if topo.parent_ref.is_none() {
-            topo.parent_ref = Some(format!(
-                "{}_id",
-                codegraph_naming::to_snake_case(parent_name)
-            ));
-        }
-        if let Ok(Some(parent_schema)) = db.get_schema_in_domain(parent_title, domain).await {
-            topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-            topo.parent_module_name = Some(parent_schema.pg_table_name().clone());
-            topo.parent_domain = if config
-                .domains
-                .get(domain)
-                .map(|d| d.entities.contains(parent_title))
-                .unwrap_or(false)
-            {
-                Some(domain.to_string())
-            } else {
-                parent_schema.domain.or_else(|| Some(domain.to_string()))
-            };
-        } else {
-            topo.parent_path_segment = Some(codegraph_naming::to_kebab_case(parent_name));
-            topo.parent_module_name = Some(codegraph_naming::to_snake_case(parent_name));
-            topo.parent_domain = Some(domain.to_string());
-        }
-        topo.role = "child".to_string();
-    }
-}
-
-/// Issue #666 slice 4b: the AUTHORED aggregate boundary wins over config
-/// for the handler's parent topology. An authored member re-points under
-/// its authored root (config still owns the FK column when it names one —
-/// `parent_ref` is seeded before this runs and preserved); a class PROVEN
-/// root by a member's authored declaration drops a config child role back
-/// to a top-level root. Undecided boundaries change nothing.
-async fn apply_authored_parent(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    schema_title: &str,
-    topo: &mut HandlerTopology,
-) {
-    let type_suffix = config.defaults.type_suffix.clone();
-    if let Some(authored) =
-        crate::ddd::aggregate::authored_routing_parent(db, config, domain, schema_title).await
-    {
-        if let Ok(Some(parent_schema)) = db
-            .get_schema_in_domain(&authored.parent_title, domain)
-            .await
-        {
-            topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-            topo.parent_module_name = Some(parent_schema.pg_table_name().clone());
-            topo.parent_domain = Some(domain.to_string());
-        } else {
-            let parent_name = super::router::strip_suffix(&authored.parent_title, &type_suffix);
-            topo.parent_path_segment = Some(codegraph_naming::to_kebab_case(parent_name));
-            topo.parent_module_name = Some(codegraph_naming::to_snake_case(parent_name));
-            topo.parent_domain = Some(domain.to_string());
-        }
-        if topo.parent_ref.is_none() {
-            topo.parent_ref = Some(authored.fk_column);
-        }
-        topo.role = "child".to_string();
-        return;
-    }
-    // Authored-root override: proven root + config child → top-level root.
-    if topo.role == "child"
-        && crate::ddd::aggregate::authored_root_proven(db, &type_suffix, schema_title).await
-    {
-        topo.role = "root".to_string();
-        topo.parent_path_segment = None;
-        topo.parent_module_name = None;
-        topo.parent_domain = None;
-        topo.parent_ref = None;
-    }
-}
-
-async fn apply_graph_parent(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    stripped_title: &str,
-    parent_candidates: &[ParentCandidate],
-    topo: &mut HandlerTopology,
-) {
-    if topo.parent_path_segment.is_some() || topo.role == "root" {
-        return;
-    }
-    for pc in parent_candidates {
-        let child_name = super::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix);
-        if child_name == stripped_title {
-            // Check if parent is in the same domain: either explicitly listed
-            // or its schema is classified into this domain.
-            let parent_in_domain = config
-                .domains
-                .get(domain)
-                .map(|d| d.entities.contains(&pc.parent_title))
-                .unwrap_or(false)
-                || db
-                    .get_schema_in_domain(&pc.parent_title, domain)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.domain.as_ref().map(|d| d == domain))
-                    .unwrap_or(false);
-            if !parent_in_domain {
-                // Parent is in another domain — keep FK column but don't nest
-                if topo.parent_ref.is_none() {
-                    topo.parent_ref = Some(crate::fk_column_for_candidate(
-                        pc,
-                        &config.defaults.type_suffix,
-                    ));
-                }
-                break;
-            }
-            let parent_name =
-                super::router::strip_suffix(&pc.parent_title, &config.defaults.type_suffix);
-            if topo.parent_ref.is_none() {
-                topo.parent_ref = Some(crate::fk_column_for_candidate(
-                    pc,
-                    &config.defaults.type_suffix,
-                ));
-            }
-            if let Ok(Some(parent_schema)) = db.get_schema_in_domain(&pc.parent_title, domain).await
-            {
-                topo.parent_path_segment = Some(resolve_path_segment(None, &parent_schema));
-                topo.parent_module_name = Some(parent_schema.pg_table_name());
-                topo.parent_domain = Some(domain.to_string());
-            } else {
-                topo.parent_path_segment = Some(codegraph_naming::to_kebab_case(parent_name));
-                topo.parent_module_name = Some(codegraph_naming::to_snake_case(parent_name));
-                topo.parent_domain = Some(domain.to_string());
-            }
-            topo.role = "child".to_string();
-            break;
-        }
-    }
+    Ok(Relatives {
+        children,
+        cross_refs,
+    })
 }
 
 async fn collect_graph_children(
@@ -1291,7 +1080,7 @@ async fn collect_graph_children(
                 resolved_children.push(ChildInfo {
                     entity_name: child_schema.rust_type_name().clone(),
                     module_name: child_schema.pg_table_name().clone(),
-                    path_segment: resolve_path_segment(None, &child_schema),
+                    path_segment: resolve_path_segment_with_config(None, &child_schema, config),
                 });
             } else {
                 resolved_children.push(ChildInfo {
@@ -1328,7 +1117,11 @@ async fn collect_config_children(
                         resolved_children.push(ChildInfo {
                             entity_name: child_schema.rust_type_name().clone(),
                             module_name: child_schema.pg_table_name().clone(),
-                            path_segment: resolve_path_segment(None, &child_schema),
+                            path_segment: resolve_path_segment_with_config(
+                                None,
+                                &child_schema,
+                                config,
+                            ),
                         });
                     } else {
                         resolved_children.push(ChildInfo {
@@ -1389,141 +1182,13 @@ async fn detect_cross_refs(
                 entity_name: ref_entity_name.to_string(),
                 module_name: ref_schema.pg_table_name().clone(),
                 domain: ref_domain,
-                path_segment: resolve_path_segment(None, &ref_schema),
+                path_segment: resolve_path_segment_with_config(None, &ref_schema, config),
                 fk_column: fk_col,
                 link_rel,
             });
         }
     }
     Ok(resolved_cross_refs)
-}
-
-fn compute_ancestor_path_params(
-    config: &DomainConfig,
-    domain: &str,
-    stripped_title: &str,
-    entity_cfg: Option<&EntityConfig>,
-    parent_candidates: &[ParentCandidate],
-    resolved_parent_domain: Option<&str>,
-    resolved_role: &str,
-) -> usize {
-    if resolved_role != "child" {
-        return 0;
-    }
-    let parent_title_for_lookup = entity_cfg.and_then(|ec| ec.parent.clone()).or_else(|| {
-        parent_candidates
-            .iter()
-            .find(|pc| {
-                super::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix)
-                    == stripped_title
-            })
-            .map(|pc| pc.parent_title.clone())
-    });
-    let mut depth = 1usize;
-    if let Some(parent_title) = parent_title_for_lookup {
-        // Prefer the current entity's domain for looking up the parent's config,
-        // since the parent may exist in multiple domains with different roles.
-        let parent_dom = if config
-            .domains
-            .get(domain)
-            .map(|d| d.entities.contains(&parent_title))
-            .unwrap_or(false)
-        {
-            domain
-        } else {
-            resolved_parent_domain.unwrap_or(domain)
-        };
-        // Check if parent has explicit role=root in its domain config
-        let parent_explicit_root = config
-            .domains
-            .get(parent_dom)
-            .and_then(|d| d.get_entity_config(&parent_title))
-            .map(|ec| ec.role.as_deref() == Some("root"))
-            .unwrap_or(false);
-        if !parent_explicit_root {
-            // Check if parent is a child (either via manual config or graph)
-            let parent_is_child_in_config = config
-                .domains
-                .get(parent_dom)
-                .and_then(|d| d.get_entity_config(&parent_title))
-                .map(|ec| ec.role.as_deref() == Some("child"))
-                .unwrap_or(false);
-            let parent_is_child_in_graph = parent_candidates
-                .iter()
-                .any(|pc| pc.child_title == parent_title);
-            if parent_is_child_in_config || parent_is_child_in_graph {
-                depth += 1;
-            }
-        }
-    }
-    depth
-}
-
-async fn resolve_grandparent(
-    db: &dyn GraphQuerier,
-    config: &DomainConfig,
-    domain: &str,
-    entity_cfg: Option<&EntityConfig>,
-    parent_candidates: &[ParentCandidate],
-    stripped_title: &str,
-    ancestor_path_params: usize,
-) -> (Option<String>, Option<String>, Option<String>) {
-    if ancestor_path_params < 2 {
-        return (None, None, None);
-    }
-    let parent_title = entity_cfg.and_then(|ec| ec.parent.clone()).or_else(|| {
-        parent_candidates
-            .iter()
-            .find(|pc| {
-                super::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix)
-                    == stripped_title
-            })
-            .map(|pc| pc.parent_title.clone())
-    });
-    let gp_title = parent_title.and_then(|pt| {
-        config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(&pt))
-            .and_then(|ec| ec.parent.clone())
-            .or_else(|| {
-                let parent_stripped =
-                    super::router::strip_suffix(&pt, &config.defaults.type_suffix);
-                parent_candidates
-                    .iter()
-                    .find(|pc| {
-                        super::router::strip_suffix(&pc.child_title, &config.defaults.type_suffix)
-                            == parent_stripped
-                    })
-                    .map(|pc| pc.parent_title.clone())
-            })
-    });
-    if let Some(ref gpt) = gp_title {
-        if let Ok(Some(gp_schema)) = db.get_schema_in_domain(gpt, domain).await {
-            let gp_seg = resolve_path_segment(None, &gp_schema);
-            let gp_param = super::router::param_name_from_path_segment(&gp_seg);
-            // Grandparent domain: look up which domain owns it.
-            let gp_domain = config
-                .domains
-                .iter()
-                .find_map(|(d, dc)| {
-                    if dc.get_entity_config(gpt).is_some() {
-                        Some(d.clone())
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| domain.to_string());
-            (Some(gp_param), Some(gp_seg), Some(gp_domain))
-        } else {
-            let gp_name = super::router::strip_suffix(gpt, &config.defaults.type_suffix);
-            let gp_seg = codegraph_naming::to_kebab_case(gp_name);
-            let gp_param = super::router::param_name_from_path_segment(&gp_seg);
-            (Some(gp_param), Some(gp_seg), Some(domain.to_string()))
-        }
-    } else {
-        (None, None, None)
-    }
 }
 
 async fn resolve_include_paths(

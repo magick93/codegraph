@@ -1,20 +1,50 @@
-{% raw %}
+
 <script lang="ts">
+{%- if not project.entity_remote_functions %}
   import { onMount } from 'svelte';
+{%- endif %}
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { Button } from '#lib/components/ui/button/index.js';
   import { Input } from '#lib/components/ui/input/index.js';
   import { Label } from '#lib/components/ui/label/index.js';
   import { Textarea } from '#lib/components/ui/textarea/index.js';
+{%- if project.entity_remote_functions %}
+  import { createEndpoint, updateEndpoint } from './data.remote';
+{%- else %}
   import { apiGet, apiPost, apiPut } from '#lib/api/client.ts';
+{%- endif %}
+
+  interface WebhookEndpoint {
+    id: string;
+    url: string;
+    description: string | null;
+    headers: Record<string, string>;
+  }
 
   const isEdit = $derived(!!page.params.id);
   const endpointId = $derived(page.params.id);
+{%- if project.entity_remote_functions %}
+  // The edit route's load provides the endpoint; the new route carries no
+  // load, so the prop is declared defensively (issue #574 S2). It MUST be
+  // declared: in runes mode an undeclared `data` is a TS/`$props()`
+  // contract break, not an implicit prop (issue #634).
+  interface Props {
+    data?: { endpoint?: WebhookEndpoint };
+  }
+
+  let { data = undefined }: Props = $props();
+  const existing = $derived(data?.endpoint ?? null);
+
+  let url = $state(existing?.url ?? '');
+  let description = $state(existing?.description ?? '');
+  let headersJson = $state(existing ? JSON.stringify(existing.headers ?? {}, null, 2) : '{}');
+{%- else %}
 
   let url = $state('');
   let description = $state('');
   let headersJson = $state('{}');
+{%- endif %}
   let saving = $state(false);
   let error = $state<string | null>(null);
   // Issue #1080: the endpoint's HMAC secret, shown once after create.
@@ -26,6 +56,7 @@
     await navigator.clipboard.writeText(created.secret);
     copied = true;
   }
+{%- if not project.entity_remote_functions %}
 
   onMount(() => {
     if (isEdit) {
@@ -43,6 +74,7 @@
       error = e instanceof Error ? e.message : 'Failed to load endpoint';
     }
   }
+{%- endif %}
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
@@ -57,6 +89,15 @@
       }
 
       const body = { url, description: description || null, headers };
+{%- if project.entity_remote_functions %}
+      const result = isEdit
+        ? await updateEndpoint({ id: endpointId as string, ...body })
+        : await createEndpoint(body);
+
+      if (!result.ok) {
+        throw new Error(result.message ?? 'Request failed');
+      }
+{%- else %}
       const result = isEdit
         ? await apiPut<any>(`/webhooks/webhook-endpoints/${endpointId}`, body)
         : await apiPost<any>('/webhooks/webhook-endpoints', body);
@@ -64,6 +105,7 @@
       if (!result?.id) {
         throw new Error('Server returned invalid response');
       }
+{%- endif %}
 
       if (!isEdit && result.secret) {
         created = { id: result.id, secret: result.secret };
@@ -76,7 +118,7 @@
       saving = false;
     }
   }
-</script>
+{% raw %}</script>
 
 <div class="space-y-6 p-6 max-w-2xl">
   <div>

@@ -275,7 +275,7 @@ fn apply_include_deleted_gate_with(ctx: &mut Value, hierarchy: &[String]) {
 const CREATE_GUARD_BLOCK: &str = r#"
     // Eligibility rule 'PositiveTotal' (issue #338): deny with 403 when it fails.
     tracing::warn!(entity_id = %id, "eligibility rule denied create — compensating");
-    if let Err(comp_err) = state.common_task_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {
+    if let Err(comp_err) = state.common_task_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await {
         tracing::error!(entity_id = %id, "eligibility-rule compensation delete failed: {comp_err}");
     }
     if !crate::domain::common::rules::task_positive_total(&response) {
@@ -284,7 +284,7 @@ const CREATE_GUARD_BLOCK: &str = r#"
     }"#;
 
 const UPDATE_GUARD_BLOCK: &str = r#"    // Eligibility guards (issue #338): load-or-404 before the operation.
-    let existing = state.common_task_queries.find_by_id(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let existing = state.common_task_queries.find_by_id_in(&unit, id).await
         .map_err(|e: CommonError| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Task")
                         .with_correlation_id(correlation_id)
@@ -298,7 +298,7 @@ const UPDATE_GUARD_BLOCK: &str = r#"    // Eligibility guards (issue #338): load
     }"#;
 
 const DELETE_GUARD_BLOCK: &str = r#"    // Eligibility guards (issue #338): load-or-404 before the operation.
-    let existing = state.common_task_queries.find_by_id(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await
+    let existing = state.common_task_queries.find_by_id_in(&unit, id).await
         .map_err(|e: CommonError| {
                     AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find Task")
                         .with_correlation_id(correlation_id)
@@ -324,7 +324,7 @@ const CREATE_INVARIANT_BLOCK: &str = r#"
     // record. A violation COMPENSATES before the 409.
     if !crate::domain::common::rules::task_invariant_0(&response) {
         tracing::warn!(entity_id = %id, "design invariant violated on create — compensating");
-        if let Err(comp_err) = state.common_task_commands.delete(id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await {
+        if let Err(comp_err) = state.common_task_commands.delete_in(&unit, id, domain_types::SourceContext::api()).await {
             tracing::error!(entity_id = %id, "invariant compensation delete failed: {comp_err}");
         }
         return Err(AppError { status: axum::http::StatusCode::CONFLICT, code: "INVARIANT_VIOLATION", message: format!("Invariant {} of `Task` violated: total > 0", 0usize), details: Some(vec![crate::error::FieldError { field: "Task".to_string(), message: "invariantIndex: 0".to_string() }]), correlation_id: Some(correlation_id) });

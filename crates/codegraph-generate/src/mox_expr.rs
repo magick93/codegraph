@@ -49,6 +49,8 @@ use std::collections::HashMap;
 use codegraph_naming::{escape_rust_keyword, to_snake_case};
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
+use crate::authored_expr::source_text;
+
 /// One in-scope symbol the lowering may emit.
 #[derive(Debug, Clone)]
 pub struct FieldBinding {
@@ -147,16 +149,11 @@ pub fn lower_expr_to_rust(
     fields: &HashMap<String, FieldBinding>,
     arena: &ArenaIndex,
 ) -> Result<String, Unsupported> {
-    let parsed = phero_expr::parse(source);
-    match parsed.ast {
-        Some(ast) if parsed.errors.is_empty() => {
-            lower(&ast, fields, arena, TyHint::Unknown, &mut Vec::new())
-        }
-        _ => Err(Unsupported {
-            kind: "syntax".to_string(),
-            detail: format!("not valid pherolang expression syntax: {source:?}"),
-        }),
-    }
+    let ast = crate::authored_expr::parse(source).map_err(|_| Unsupported {
+        kind: "syntax".to_string(),
+        detail: format!("not valid pherolang expression syntax: {source:?}"),
+    })?;
+    lower(&ast, fields, arena, TyHint::Unknown, &mut Vec::new())
 }
 
 /// Contextual type hint for literal width adaptation (L1-lite): an
@@ -576,7 +573,7 @@ fn feature_access(
             },
             detail: format!(
                 "`{}.{}` — only class-id receivers navigate (arena lookups)",
-                write_path(receiver),
+                source_text(receiver),
                 name
             ),
         })?;
@@ -650,7 +647,7 @@ fn call(
             kind: "an operation call".to_string(),
             detail: format!(
                 "`{}.{method}(..)` — receivers must carry a class id",
-                write_path(receiver)
+                source_text(receiver)
             ),
         })?;
     let class = class_of(arena, &class_name)?;
@@ -929,24 +926,6 @@ fn class_of<'a>(arena: &'a ArenaIndex, name: &str) -> Result<&'a ClassBinding, U
             kind: "unknown class".to_string(),
             detail: format!("`{name}` is not a class of the model"),
         })
-}
-
-/// Render an expression path back to source-like text for diagnostics.
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        _ => "<expression>".to_string(),
-    }
 }
 
 /// Rust field types that bind bare (Copy) — everything else clones. Mirrors

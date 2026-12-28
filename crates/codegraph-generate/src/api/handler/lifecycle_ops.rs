@@ -216,7 +216,7 @@ fn ownership_block(names: &LifecycleHandlerNames<'_>) -> String {
     format!(
         "\x20   // Issue #1063: the row must belong to the URL parent — the scoped\n\
          \x20   // load (deleted rows included) is the ownership proof.\n\
-         \x20   state.{domain}_{module_name}_queries.find_by_id_scoped(id, parent_id, true, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
+         \x20   state.{domain}_{module_name}_queries.find_by_id_scoped_in(&unit, id, parent_id, true).await\n\
          \x20       .map_err(|e: {error}| {{\n\
          \x20           AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to find {entity_name}\")\n\
          \x20               .with_correlation_id(correlation_id)\n\
@@ -322,7 +322,7 @@ fn render_restore(
          \x20   }}\n\
          {ownership}\
          {body_extract}\
-         \x20   state.{domain}_{module_name}_commands.restore(id{state_arg}, correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
+         \x20   state.{domain}_{module_name}_commands.restore_in(&unit, id{state_arg}).await\n\
          \x20       .map_err(|e: {error}| {{\n\
          \x20           AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to restore {entity_name}\")\n\
          \x20               .with_correlation_id(correlation_id)\n\
@@ -387,7 +387,7 @@ fn render_purge(
          \x20           .with_correlation_id(correlation_id));\n\
          \x20   }}\n\
          {ownership}\
-         \x20   state.{domain}_{module_name}_commands.purge(id, correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n\
+         \x20   state.{domain}_{module_name}_commands.purge_in(&unit, id).await\n\
          \x20       .map_err(|e: {error}| {{\n\
          \x20           AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to purge {entity_name}\")\n\
          \x20               .with_correlation_id(correlation_id)\n\

@@ -58,6 +58,7 @@
 
 use crate::api::include_path::ResolvedIncludePath;
 use crate::project_config::ProjectConfig;
+use crate::rust_literal;
 
 /// Which persistence provider backed the pre-rendered hydration blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,12 +429,12 @@ fn render_get_cornucopia(
             };
             out.push_str(&format!(
                 "            {} => {{\n",
-                rust_string_literal(&ipath.alias)
+                rust_literal::string(&ipath.alias)
             ));
             match shape {
                 CornucopiaIncludeShape::SingleArray => {
                     out.push_str(&format!(
-                        "                included.{} = Some({queries}.{}(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                        "                included.{} = Some({queries}.{}_in(&unit, id).await\n",
                         first.module_name, ipath.fetch_method
                     ));
                     push_cornucopia_map_err(&mut out, 20, &ipath.alias, &error_type);
@@ -441,7 +442,7 @@ fn render_get_cornucopia(
                 }
                 CornucopiaIncludeShape::SingleScalar => {
                     out.push_str(&format!(
-                        "                included.{} = {queries}.{}(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                        "                included.{} = {queries}.{}_in(&unit, id).await\n",
                         first.module_name, ipath.fetch_method
                     ));
                     push_cornucopia_map_err(&mut out, 20, &ipath.alias, &error_type);
@@ -457,7 +458,7 @@ fn render_get_cornucopia(
                         "                // Dot-notation path: merge into combined response\n",
                     );
                     out.push_str(&format!(
-                        "                let leaf_resp = {queries}.{}(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                        "                let leaf_resp = {queries}.{}_in(&unit, id).await\n",
                         ipath.fetch_method
                     ));
                     push_cornucopia_map_err(&mut out, 20, &ipath.alias, &error_type);
@@ -540,7 +541,7 @@ fn render_list_cornucopia(
                 ipath.alias
             ));
             out.push_str(&format!(
-                "            let batch = {queries}.{}(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                "            let batch = {queries}.{}_in(&unit, &ids).await\n",
                 ipath.batch_fetch_method
             ));
             push_cornucopia_map_err(&mut out, 16, &ipath.alias, &error_type);
@@ -586,7 +587,7 @@ fn render_list_cornucopia(
             first.module_name
         ));
         out.push_str(&format!(
-            "                serde_json::to_value({queries}.{}(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "                serde_json::to_value({queries}.{}_in(&unit, &ids).await\n",
             ipath.batch_fetch_method
         ));
         push_cornucopia_map_err(&mut out, 20, &ipath.alias, &error_type);
@@ -643,8 +644,8 @@ fn push_cornucopia_unsupported_guard(
     for entry in unsupported {
         out.push_str(&format!(
             "{pad}    {} => Some({}),\n",
-            rust_string_literal(&entry.alias),
-            rust_string_literal(&entry.reason)
+            rust_literal::string(&entry.alias),
+            rust_literal::string(&entry.reason)
         ));
     }
     out.push_str(&format!("{pad}    _ => None,\n"));
@@ -911,7 +912,7 @@ fn render_unsupported_guard(reason: &str) -> String {
     out.push_str("            code: \"NOT_IMPLEMENTED\",\n");
     out.push_str(&format!(
         "            message: {}.to_string(),\n",
-        rust_string_literal(&message)
+        rust_literal::string(&message)
     ));
     out.push_str("            details: None,\n");
     out.push_str("            correlation_id: Some(correlation_id),\n");
@@ -952,11 +953,6 @@ fn map_err_line(indent: usize, alias: &str) -> String {
         " ".repeat(indent),
         alias
     )
-}
-
-/// Escape a value for embedding in a generated Rust string literal.
-fn rust_string_literal(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 #[cfg(test)]
@@ -1276,14 +1272,14 @@ mod tests {
         assert!(plan.support.is_supported());
         assert!(
             plan.get_block.contains(
-                "included.person = state.common_worker_queries.fetch_person_for_worker(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "included.person = state.common_worker_queries.fetch_person_for_worker_in(&unit, id).await"
             ),
             "{}",
             plan.get_block
         );
         assert!(
             plan.list_block.contains(
-                "serde_json::to_value(state.common_worker_queries.fetch_person_batch_for_worker(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "serde_json::to_value(state.common_worker_queries.fetch_person_batch_for_worker_in(&unit, &ids).await"
             ),
             "{}",
             plan.list_block
@@ -1572,7 +1568,7 @@ mod tests {
         // the session args in the provider's positional order.
         assert!(
             block.contains(
-                "included.person = state.common_worker_queries.fetch_person_for_worker(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "included.person = state.common_worker_queries.fetch_person_for_worker_in(&unit, id).await"
             ),
             "{block}"
         );
@@ -1580,7 +1576,7 @@ mod tests {
         // `Option<Vec<…>>`, and an empty vec is still a present value.
         assert!(
             block.contains(
-                "included.deployment = Some(state.common_worker_queries.fetch_deployment_for_worker(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "included.deployment = Some(state.common_worker_queries.fetch_deployment_for_worker_in(&unit, id).await"
             ),
             "{block}"
         );
@@ -1634,7 +1630,7 @@ mod tests {
         );
         assert!(
             block.contains(
-                "serde_json::to_value(state.common_worker_queries.fetch_person_batch_for_worker(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "serde_json::to_value(state.common_worker_queries.fetch_person_batch_for_worker_in(&unit, &ids).await"
             ),
             "{block}"
         );
@@ -1644,7 +1640,7 @@ mod tests {
         );
         assert!(
             block.contains(
-                "serde_json::to_value(state.common_worker_queries.fetch_deployment_batch_for_worker(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "serde_json::to_value(state.common_worker_queries.fetch_deployment_batch_for_worker_in(&unit, &ids).await"
             ),
             "the array batch rides the same envelope:\n{block}"
         );
@@ -1715,7 +1711,7 @@ mod tests {
         );
         assert!(
             block.contains(
-                "let leaf_resp = state.common_worker_queries.fetch_customer_org_for_worker(id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "let leaf_resp = state.common_worker_queries.fetch_customer_org_for_worker_in(&unit, id).await"
             ),
             "{block}"
         );
@@ -1761,7 +1757,7 @@ mod tests {
         );
         assert!(
             block.contains(
-                "let batch = state.common_worker_queries.fetch_customer_org_batch_for_worker(&ids, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await"
+                "let batch = state.common_worker_queries.fetch_customer_org_batch_for_worker_in(&unit, &ids).await"
             ),
             "{block}"
         );

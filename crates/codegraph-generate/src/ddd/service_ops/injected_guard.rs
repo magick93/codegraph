@@ -37,8 +37,7 @@ pub(super) fn injected_guard_facts(
     if scopes.iter().any(|scope| scope.fk_optional) {
         return verdict(FreshFixtureGuard::Denied);
     }
-    let parsed = phero_expr::parse(source);
-    let Some(ast) = parsed.ast.filter(|_| parsed.errors.is_empty()) else {
+    let Ok(ast) = crate::authored_expr::parse(source) else {
         return verdict(FreshFixtureGuard::Unverifiable);
     };
     let mut comparisons = Vec::new();

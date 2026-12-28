@@ -324,7 +324,7 @@ pub async fn get_by_id(
         let self_href = linked.links.self_link.clone();
 
 
-        let linked = linked.with_child("application", format!("{}/{}", self_href, "application"));
+        let linked = linked.with_child("applications", format!("{}/{}", self_href, "applications"));
 
 
         let linked = linked.with_related("distribution_guidelines", format!("{}/{}", self_href, "distribution-guidelines"));

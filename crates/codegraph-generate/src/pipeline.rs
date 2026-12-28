@@ -298,6 +298,10 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         }
     }
 
+    // A failed graph read may have been taken for "nothing there": stop
+    // before writing the tree it would leave incomplete.
+    ctx.cached_db.check_reads()?;
+
     write_entity_results(entity_results, &mut report)?;
 
     // Codelists are not entities — SQL migrations + Rust enums run separately.
@@ -446,6 +450,9 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
             report.files.iter().map(|file| file.path.clone()).collect();
         crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
     }
+
+    // The later phases read the graph too.
+    ctx.cached_db.check_reads()?;
 
     // Generate mod.rs files for all directories under src/.
     write_mod_files(&ctx, &domains_with_entities, &mut report)?;
@@ -1221,6 +1228,7 @@ pub async fn run_ifml_generators(
         report.files.extend(files);
     }
 
+    cached_db.check_reads()?;
     Ok(report)
 }
 

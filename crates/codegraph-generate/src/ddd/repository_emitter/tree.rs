@@ -4,6 +4,7 @@ use crate::code_writer::{CodeWriter, wln};
 use super::child::{emit_child_reads, include_hydration_children};
 use super::dto::{emit_child_field_population, emit_entity_to_dto_field};
 use super::helpers::q;
+use super::include_fields::{IncludeTarget, emit_include_fields};
 use super::include_soft_delete::include_soft_delete_marker;
 use super::junction::{emit_junction_field_population, emit_junction_reads};
 use super::{EntityTree, RepositoryImplEmitter};
@@ -223,279 +224,32 @@ impl RepositoryImplEmitter {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_include_fetch_methods(
         &self,
         tree: &EntityTree,
         code: &mut CodeWriter,
-        include_paths: &[ResolvedIncludePath],
-        include_target_trees: &[Option<EntityTree>],
-        include_intermediate_trees: &[Option<EntityTree>],
-        include_segment_dto_fields: &[Vec<Vec<String>>],
-        include_segment_col_fields: &[Vec<Vec<String>>],
-        include_segment_is_structured: &[Vec<Vec<bool>>],
-        include_segment_is_codelist: &[Vec<Vec<bool>>],
-        include_segment_dto_rust_types: &[Vec<Vec<Option<String>>>],
-        include_segment_is_nullable: &[Vec<Vec<bool>>],
-        include_segment_col_rust_types: &[Vec<Vec<String>>],
+        targets: &[IncludeTarget<'_>],
     ) {
-        for (idx, path) in include_paths.iter().enumerate() {
-            let target_tree = include_target_trees.get(idx).and_then(|t| t.as_ref());
-            // The dot shape's intermediate hop (segments[0]) — the leaf is the
-            // LAST segment's tree above. `None` for single-segment paths.
-            let intermediate_tree = include_intermediate_trees.get(idx).and_then(|t| t.as_ref());
-            let per_seg_dto = include_segment_dto_fields
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_col = include_segment_col_fields
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_structured = include_segment_is_structured
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_codelist = include_segment_is_codelist
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_dto_types = include_segment_dto_rust_types
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_is_nullable = include_segment_is_nullable
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let per_seg_col_types = include_segment_col_rust_types
-                .get(idx)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            if path.segments.len() == 1 {
-                let dto_fields = per_seg_dto.first().map(|v| v.as_slice()).unwrap_or(&[]);
-                let col_fields = per_seg_col.first().map(|v| v.as_slice()).unwrap_or(&[]);
-                let is_structured = per_seg_structured
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let is_codelist = per_seg_codelist
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let dto_rust_types = per_seg_dto_types
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let is_nullable = per_seg_is_nullable
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let col_rust_types = per_seg_col_types
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                self.emit_single_fetch_method(
-                    tree,
-                    code,
-                    path,
-                    target_tree,
-                    dto_fields,
-                    col_fields,
-                    is_structured,
-                    is_codelist,
-                    dto_rust_types,
-                    is_nullable,
-                    col_rust_types,
-                );
-                self.emit_batch_fetch_method(
-                    tree,
-                    code,
-                    path,
-                    target_tree,
-                    dto_fields,
-                    col_fields,
-                    is_structured,
-                    is_codelist,
-                    dto_rust_types,
-                    is_nullable,
-                    col_rust_types,
-                );
+        for target in targets {
+            if target.path.segments.len() == 1 {
+                self.emit_single_fetch_method(tree, code, target);
+                self.emit_batch_fetch_method(tree, code, target);
             } else {
-                let intermediate_dto = per_seg_dto.first().map(|v| v.as_slice()).unwrap_or(&[]);
-                let leaf_dto = per_seg_dto.get(1).map(|v| v.as_slice()).unwrap_or(&[]);
-                let intermediate_col = per_seg_col.first().map(|v| v.as_slice()).unwrap_or(&[]);
-                let leaf_col = per_seg_col.get(1).map(|v| v.as_slice()).unwrap_or(&[]);
-                let intermediate_structured = per_seg_structured
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let intermediate_codelist = per_seg_codelist
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let leaf_structured = per_seg_structured
-                    .get(1)
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let leaf_codelist = per_seg_codelist.get(1).map(|v| v.as_slice()).unwrap_or(&[]);
-                let intermediate_dto_types = per_seg_dto_types
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let leaf_dto_types = per_seg_dto_types
-                    .get(1)
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let intermediate_nullable = per_seg_is_nullable
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let leaf_nullable = per_seg_is_nullable
-                    .get(1)
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let intermediate_col_types = per_seg_col_types
-                    .first()
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                let leaf_col_types = per_seg_col_types
-                    .get(1)
-                    .map(|v| v.as_slice())
-                    .unwrap_or(&[]);
-                self.emit_dot_fetch_method(
-                    tree,
-                    code,
-                    path,
-                    intermediate_tree,
-                    target_tree,
-                    intermediate_dto,
-                    intermediate_col,
-                    intermediate_structured,
-                    intermediate_codelist,
-                    intermediate_dto_types,
-                    intermediate_nullable,
-                    intermediate_col_types,
-                    leaf_dto,
-                    leaf_col,
-                    leaf_structured,
-                    leaf_codelist,
-                    leaf_dto_types,
-                    leaf_nullable,
-                    leaf_col_types,
-                );
-                self.emit_dot_batch_fetch_method(tree, code, path);
+                self.emit_dot_fetch_method(tree, code, target);
+                self.emit_dot_batch_fetch_method(tree, code, target.path);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    /// Like emit_field_assignments but applies the same type conversions as
-    /// emit_entity_to_dto_field — serde_json::from_value() for structured
-    /// wrappers, .parse() for codelists, direct assignment otherwise.
-    /// When the entity column's rust type differs from the DTO field type
-    /// (e.g. a Uuid FK column hydrating a TEXT-mapped String DTO field,
-    /// issue #459), the row value is adapted to the DTO type.
-    fn emit_field_assignments_typed(
-        code: &mut CodeWriter,
-        row_var: &str,
-        dto_fields: &[String],
-        col_fields: &[String],
-        is_structured: &[bool],
-        is_codelist: &[bool],
-        dto_rust_types: &[Option<String>],
-        is_nullable: &[bool],
-        col_rust_types: &[String],
-    ) {
-        for i in 0..dto_fields.len() {
-            let dto_name = &dto_fields[i];
-            let col_name = &col_fields[i];
-            if i < is_structured.len() && is_structured[i] {
-                // StructuredWrapper: serde_json::from_value() or .and_then() for nullable
-                if i < is_nullable.len() && is_nullable[i] {
-                    wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.and_then(|v| serde_json::from_value(v).ok()),",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "                {dto_name}: serde_json::from_value({row_var}.{col_name}).unwrap_or_default(),",
-                    );
-                }
-            } else if i < is_codelist.len()
-                && is_codelist[i]
-                && i < dto_rust_types.len()
-                && dto_rust_types[i].is_some()
-            {
-                // Codelist: .parse(). Required columns are non-nullable, so
-                // parse directly instead of Option-style and_then.
-                if i < is_nullable.len() && is_nullable[i] {
-                    wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.and_then(|v| v.parse().ok()),",
-                    );
-                } else {
-                    wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.parse().unwrap_or_default(),",
-                    );
-                }
-            } else {
-                // Plain column: adapt when the entity column type differs
-                // from the DTO field type (issue #459 — e.g. a Uuid FK
-                // column hydrating a TEXT-mapped String DTO field).
-                let col_ty = col_rust_types.get(i).map(String::as_str);
-                let dto_ty = dto_rust_types.get(i).and_then(Option::as_deref).or(col_ty);
-                let nullable = i < is_nullable.len() && is_nullable[i];
-                // A composite range's bound (issue #1053): the slot names
-                // the codec reader that splits the range column.
-                if let Some(reader) = col_ty.filter(|t| t.starts_with("pg_range::")) {
-                    let default = if nullable { "" } else { ".unwrap_or_default()" };
-                    wln!(
-                        code,
-                        "                {dto_name}: {reader}({row_var}.{col_name}.as_deref())?{default},",
-                    );
-                    continue;
-                }
-                match (col_ty, dto_ty) {
-                    (Some("Uuid"), Some("String")) if nullable => wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.map(|v| v.to_string()),",
-                    ),
-                    (Some("Uuid"), Some("String")) => wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.to_string(),",
-                    ),
-                    (Some("String"), Some(other)) if other != "String" && nullable => wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.and_then(|v| v.parse().ok()),",
-                    ),
-                    (Some("String"), Some(other)) if other != "String" => wln!(
-                        code,
-                        "                {dto_name}: {row_var}.{col_name}.parse().unwrap_or_default(),",
-                    ),
-                    _ => wln!(code, "                {dto_name}: {row_var}.{col_name},"),
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn emit_single_fetch_method(
         &self,
         tree: &EntityTree,
         code: &mut CodeWriter,
-        path: &ResolvedIncludePath,
-        target_tree: Option<&EntityTree>,
-        dto_fields: &[String],
-        col_fields: &[String],
-        is_structured: &[bool],
-        is_codelist: &[bool],
-        dto_rust_types: &[Option<String>],
-        is_nullable: &[bool],
-        col_rust_types: &[String],
+        target: &IncludeTarget<'_>,
     ) {
+        let path = target.path;
+        let fields = target.segment_fields(0);
+        let target_tree = target.tree.as_ref();
         let seg = &path.segments[0];
         let src_module = &tree.entity_module;
         let resp_type = &path.response_rust_type;
@@ -549,17 +303,7 @@ impl RepositoryImplEmitter {
                 emit_child_reads(code, hydration_children, "target.id", 2);
             }
             wln!(code, "        Ok(Some({} {{", resp_type);
-            Self::emit_field_assignments_typed(
-                code,
-                "target",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "target", fields);
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "            ");
             }
@@ -601,17 +345,7 @@ impl RepositoryImplEmitter {
             }
             wln!(code, "            results.push({} {{", resp_type);
             wln!(code, "                id: row.id,");
-            Self::emit_field_assignments_typed(
-                code,
-                "row",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "row", fields);
             wln!(code, "                created_at: row.created_at,");
             if !target_tree.is_some_and(|t| t.append_only) {
                 wln!(code, "                updated_at: row.updated_at,");
@@ -690,17 +424,7 @@ impl RepositoryImplEmitter {
             }
             wln!(code, "        Ok(Some({} {{", resp_type);
             wln!(code, "            id: target.id,");
-            Self::emit_field_assignments_typed(
-                code,
-                "target",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "target", fields);
             wln!(code, "            created_at: target.created_at,");
             wln!(code, "            updated_at: target.updated_at,");
             super::dto::emit_lock_version_field(
@@ -719,25 +443,15 @@ impl RepositoryImplEmitter {
         wln!(code, "    }}");
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one template written out as Rust pushes"
-    )]
     fn emit_batch_fetch_method(
         &self,
         tree: &EntityTree,
         code: &mut CodeWriter,
-        path: &ResolvedIncludePath,
-        target_tree: Option<&EntityTree>,
-        dto_fields: &[String],
-        col_fields: &[String],
-        is_structured: &[bool],
-        is_codelist: &[bool],
-        dto_rust_types: &[Option<String>],
-        is_nullable: &[bool],
-        col_rust_types: &[String],
+        target: &IncludeTarget<'_>,
     ) {
+        let path = target.path;
+        let fields = target.segment_fields(0);
+        let target_tree = target.tree.as_ref();
         let seg = &path.segments[0];
         let src_module = &tree.entity_module;
         let resp_type = &path.response_rust_type;
@@ -797,17 +511,7 @@ impl RepositoryImplEmitter {
                 over.parent_fk_column,
                 resp_type,
             );
-            Self::emit_field_assignments_typed(
-                code,
-                "row",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "row", fields);
             if !hydration_children.is_empty() {
                 emit_child_field_population(code, hydration_children, "                ");
             }
@@ -873,17 +577,7 @@ impl RepositoryImplEmitter {
                 resp_type
             );
             wln!(code, "                id: row.id,");
-            Self::emit_field_assignments_typed(
-                code,
-                "row",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "row", fields);
             wln!(code, "                created_at: row.created_at,");
             if !target_tree.is_some_and(|t| t.append_only) {
                 wln!(code, "                updated_at: row.updated_at,");
@@ -970,17 +664,7 @@ impl RepositoryImplEmitter {
                 resp_type
             );
             wln!(code, "                id: t.id,");
-            Self::emit_field_assignments_typed(
-                code,
-                "t",
-                dto_fields,
-                col_fields,
-                is_structured,
-                is_codelist,
-                dto_rust_types,
-                is_nullable,
-                col_rust_types,
-            );
+            emit_include_fields(code, "t", fields);
             wln!(code, "                created_at: t.created_at,");
             if !target_tree.is_some_and(|t2| t2.append_only) {
                 wln!(code, "                updated_at: t.updated_at,");
@@ -1026,29 +710,15 @@ impl RepositoryImplEmitter {
         wln!(code, "    }}");
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_dot_fetch_method(
         &self,
         tree: &EntityTree,
         code: &mut CodeWriter,
-        path: &ResolvedIncludePath,
-        intermediate_tree: Option<&EntityTree>,
-        leaf_tree: Option<&EntityTree>,
-        intermediate_dto: &[String],
-        intermediate_col: &[String],
-        intermediate_structured: &[bool],
-        intermediate_codelist: &[bool],
-        intermediate_dto_types: &[Option<String>],
-        intermediate_nullable: &[bool],
-        intermediate_col_types: &[String],
-        leaf_dto: &[String],
-        leaf_col: &[String],
-        leaf_structured: &[bool],
-        leaf_codelist: &[bool],
-        leaf_dto_types: &[Option<String>],
-        leaf_nullable: &[bool],
-        leaf_col_types: &[String],
+        target: &IncludeTarget<'_>,
     ) {
+        let path = target.path;
+        let intermediate_tree = target.intermediate_tree.as_ref();
+        let leaf_tree = target.tree.as_ref();
         let seg0 = &path.segments[0];
         let seg1 = &path.segments[1];
         let resp_type = &path.response_rust_type;
@@ -1187,17 +857,7 @@ impl RepositoryImplEmitter {
             leaf_resp_type
         );
         wln!(code, "            id: l.id,");
-        Self::emit_field_assignments_typed(
-            code,
-            "l",
-            leaf_dto,
-            leaf_col,
-            leaf_structured,
-            leaf_codelist,
-            leaf_dto_types,
-            leaf_nullable,
-            leaf_col_types,
-        );
+        emit_include_fields(code, "l", target.segment_fields(1));
         wln!(code, "            created_at: l.created_at,");
         wln!(code, "            updated_at: l.updated_at,");
         wln!(code, "            ..Default::default()");
@@ -1206,17 +866,7 @@ impl RepositoryImplEmitter {
         wln!(code, "        Ok(Some({} {{", resp_type);
         wln!(code, "            id: intermediate.id,");
         // Intermediate entity fields go into the enriched struct base
-        Self::emit_field_assignments_typed(
-            code,
-            "intermediate",
-            intermediate_dto,
-            intermediate_col,
-            intermediate_structured,
-            intermediate_codelist,
-            intermediate_dto_types,
-            intermediate_nullable,
-            intermediate_col_types,
-        );
+        emit_include_fields(code, "intermediate", target.segment_fields(0));
         wln!(code, "            created_at: intermediate.created_at,");
         wln!(code, "            updated_at: intermediate.updated_at,");
         wln!(code, "            {}: leaf_dto,", seg1.module_name);

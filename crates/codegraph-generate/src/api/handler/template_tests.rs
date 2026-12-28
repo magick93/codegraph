@@ -113,7 +113,7 @@ mod ux_sort_handler_template_tests {
         assert!(out.contains("let ux_sort: Option<(String, bool)>"), "{out}");
         assert!(
             out.contains(
-                "list_filtered_sparse(params.page, params.page_size, &filters, ux_sort, hydrate_children.as_ref(), api_key_info"
+                "list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, ux_sort, hydrate_children.as_ref())"
             ),
             "{out}"
         );
@@ -138,7 +138,7 @@ mod ux_sort_handler_template_tests {
         }
         // The pre-#306 call shape stays intact (plus the #1002 sparse fieldset).
         assert!(
-            out.contains("list_filtered_sparse(params.page, params.page_size, &filters, hydrate_children.as_ref(), api_key_info"),
+            out.contains("list_filtered_sparse_in(&unit, params.page, params.page_size, &filters, hydrate_children.as_ref())"),
             "{out}"
         );
     }

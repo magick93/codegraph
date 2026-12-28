@@ -23,6 +23,7 @@ pub mod quality_gates;
 pub mod report;
 pub mod resolved_entity;
 pub mod rosetta_expr;
+pub mod route_topology;
 pub mod rust_usage;
 pub mod separation_of_duties;
 pub mod server_api;
@@ -55,6 +56,7 @@ pub mod test;
 pub mod ui;
 pub mod webhook;
 
+mod authored_expr;
 mod capabilities;
 mod context;
 mod fk;
@@ -64,6 +66,7 @@ mod output;
 mod pipeline;
 mod project_config;
 mod registry;
+mod rust_literal;
 
 #[cfg(test)]
 mod tests;

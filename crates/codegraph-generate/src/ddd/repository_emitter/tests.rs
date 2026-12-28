@@ -5,6 +5,7 @@ use super::crud::{
     CrudAction, CrudOp, create_reads_cmd, range_update_columns, request_ident, update_reads_cmd,
 };
 use super::helpers::{RawBind, emit_raw_bind};
+use super::include_fields::{FieldRead, IncludeField, IncludeTarget};
 use super::query_search::emit_sort_ordering;
 use super::*;
 
@@ -435,55 +436,32 @@ fn single_include_path() -> ResolvedIncludePath {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_single_include(dto_type: Option<&str>, col_type: &str, nullable: bool) -> String {
-    let tree = sort_test_tree(false);
+fn emit_single_include(read: FieldRead, nullable: bool) -> String {
     let path = single_include_path();
     let mut code = CodeWriter::new();
     RepositoryImplEmitter.emit_include_fetch_methods(
-        &tree,
+        &sort_test_tree(false),
         &mut code,
-        std::slice::from_ref(&path),
-        &[None],
-        &[None],
-        &[vec![vec!["organization_id".to_string()]]],
-        &[vec![vec!["organization_id".to_string()]]],
-        &[vec![vec![false]]],
-        &[vec![vec![false]]],
-        &[vec![vec![dto_type.map(str::to_string)]]],
-        &[vec![vec![nullable]]],
-        &[vec![vec![col_type.to_string()]]],
+        &[IncludeTarget {
+            path: &path,
+            fields: vec![vec![IncludeField {
+                dto_field: "organization_id".into(),
+                column: "organization_id".into(),
+                read,
+                nullable,
+            }]],
+            tree: None,
+            intermediate_tree: None,
+        }],
     );
     code.into_string()
-}
-
-/// A Uuid entity column hydrating a String DTO field (the mox unformatted
-/// datatype shape: the refers-FK column is Uuid while the TEXT-mapped DTO
-/// field is String) must adapt with `.to_string()` — a plain assignment
-/// fails E0308 in the generated app (issue #459).
-#[test]
-fn include_fetch_converts_uuid_column_to_string_dto() {
-    let out = emit_single_include(Some("String"), "Uuid", false);
-    assert!(
-        out.contains("organization_id: target.organization_id.to_string(),"),
-        "uuid column → String DTO must emit .to_string(). Got:\n{out}"
-    );
-}
-
-#[test]
-fn include_fetch_converts_nullable_uuid_column_to_string_dto() {
-    let out = emit_single_include(Some("String"), "Uuid", true);
-    assert!(
-        out.contains("organization_id: target.organization_id.map(|v| v.to_string()),"),
-        "nullable uuid column → String DTO must emit .map(|v| v.to_string()). Got:\n{out}"
-    );
 }
 
 /// A String entity column hydrating a non-String DTO field mirrors the main
 /// hydrator's `.parse()` conversion.
 #[test]
 fn include_fetch_parses_string_column_to_non_string_dto() {
-    let out = emit_single_include(Some("CurrencyCodeList"), "String", false);
+    let out = emit_single_include(FieldRead::Parse, false);
     assert!(
         out.contains("organization_id: target.organization_id.parse().unwrap_or_default(),"),
         "String column → non-String DTO must emit .parse().unwrap_or_default(). Got:\n{out}"
@@ -492,7 +470,7 @@ fn include_fetch_parses_string_column_to_non_string_dto() {
 
 #[test]
 fn include_fetch_parses_nullable_string_column_to_non_string_dto() {
-    let out = emit_single_include(Some("CurrencyCodeList"), "String", true);
+    let out = emit_single_include(FieldRead::Parse, true);
     assert!(
         out.contains("organization_id: target.organization_id.and_then(|v| v.parse().ok()),"),
         "nullable String column → non-String DTO must emit .and_then(parse). Got:\n{out}"
@@ -502,7 +480,7 @@ fn include_fetch_parses_nullable_string_column_to_non_string_dto() {
 /// Matching types keep the byte-identical plain assignment.
 #[test]
 fn include_fetch_keeps_plain_assignment_for_matching_types() {
-    let out = emit_single_include(Some("Uuid"), "Uuid", false);
+    let out = emit_single_include(FieldRead::Copy, false);
     assert!(
         out.contains("organization_id: target.organization_id,"),
         "matching types must keep the plain assignment. Got:\n{out}"
@@ -512,42 +490,35 @@ fn include_fetch_keeps_plain_assignment_for_matching_types() {
 
 // --- include-fetch soft-delete filtering (issue #784) ---
 
-/// One path, emitted with an explicit target tree — the soft-delete marker's
-/// derivation input.
-fn emit_include_with_target(path: &ResolvedIncludePath, target_tree: Option<EntityTree>) -> String {
-    let tree = sort_test_tree(false);
-    let per_seg_dto: Vec<Vec<String>> = path
-        .segments
-        .iter()
-        .map(|_| vec!["organization_id".to_string()])
-        .collect();
-    let per_seg_col: Vec<Vec<String>> = per_seg_dto.clone();
-    let per_seg_structured: Vec<Vec<bool>> = path.segments.iter().map(|_| vec![false]).collect();
-    let per_seg_codelist: Vec<Vec<bool>> = per_seg_structured.clone();
-    let per_seg_dto_types: Vec<Vec<Option<String>>> =
-        path.segments.iter().map(|_| vec![None]).collect();
-    let per_seg_nullable: Vec<Vec<bool>> = per_seg_structured.clone();
-    let per_seg_col_types: Vec<Vec<String>> = per_seg_dto.clone();
+/// One path, emitted with explicit trees — the soft-delete marker's
+/// derivation input. `intermediate_tree` is a dot path's first hop.
+fn emit_include_with_trees(
+    path: &ResolvedIncludePath,
+    tree: Option<EntityTree>,
+    intermediate_tree: Option<EntityTree>,
+) -> String {
+    let field = IncludeField {
+        dto_field: "organization_id".into(),
+        column: "organization_id".into(),
+        read: FieldRead::Copy,
+        nullable: false,
+    };
     let mut code = CodeWriter::new();
     RepositoryImplEmitter.emit_include_fetch_methods(
-        &tree,
+        &sort_test_tree(false),
         &mut code,
-        std::slice::from_ref(path),
-        &[target_tree],
-        // The dot intermediate tree — resolved by the emitter loop for
-        // multi-segment paths; the KATs for that hop pin it via
-        // `dot_include_fetch_filters_the_intermediate_when_auditable`
-        // (built with its own tree below).
-        &[None],
-        &[per_seg_dto],
-        &[per_seg_col],
-        &[per_seg_structured],
-        &[per_seg_codelist],
-        &[per_seg_dto_types],
-        &[per_seg_nullable],
-        &[per_seg_col_types],
+        &[IncludeTarget {
+            path,
+            fields: vec![vec![field]; path.segments.len()],
+            tree,
+            intermediate_tree,
+        }],
     );
     code.into_string()
+}
+
+fn emit_include_with_target(path: &ResolvedIncludePath, target_tree: Option<EntityTree>) -> String {
+    emit_include_with_trees(path, target_tree, None)
 }
 
 /// The reverse-FK (collection) include path.
@@ -675,31 +646,11 @@ fn dot_include_fetch_invents_no_leaf_filter_when_leaf_not_auditable() {
 /// cornucopia dot SQL's `"i"."deleted_at" IS NULL` hop.
 #[test]
 fn dot_include_fetch_filters_the_intermediate_when_auditable() {
-    let tree = sort_test_tree(false);
-    let path = dot_include_path();
-    let per_seg_dto: Vec<Vec<String>> = path
-        .segments
-        .iter()
-        .map(|_| vec!["organization_id".to_string()])
-        .collect();
-    let mut code = CodeWriter::new();
-    RepositoryImplEmitter.emit_include_fetch_methods(
-        &tree,
-        &mut code,
-        std::slice::from_ref(&path),
-        // Leaf tree (last segment): auditable — filtered.
-        &[Some(sort_test_tree(true))],
-        // Intermediate tree (segments[0]): auditable — filtered.
-        &[Some(sort_test_tree(true))],
-        std::slice::from_ref(&per_seg_dto),
-        std::slice::from_ref(&per_seg_dto),
-        &[vec![vec![false], vec![false]]],
-        &[vec![vec![false], vec![false]]],
-        &[vec![vec![None], vec![None]]],
-        &[vec![vec![false], vec![false]]],
-        std::slice::from_ref(&per_seg_dto),
+    let out = emit_include_with_trees(
+        &dot_include_path(),
+        Some(sort_test_tree(true)),
+        Some(sort_test_tree(true)),
     );
-    let out = code.into_string();
     assert!(
         out.contains(".filter(crate::entity::hr_job::Column::DeletedAt.is_null())"),
         "the dot intermediate load must filter the auditable intermediate:\n{out}"

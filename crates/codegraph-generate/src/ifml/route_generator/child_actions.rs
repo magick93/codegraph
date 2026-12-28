@@ -16,6 +16,7 @@ use super::context::action_target_key;
 use crate::ddd::service_ops::{ChildAction, ExecutionKind, ServiceOpRoute};
 use crate::ifml::api_paths::resolve_entity_api;
 use crate::ifml::context::{IfmlAction, IfmlComponent, ParameterDef};
+use crate::route_topology::RouteTopology;
 
 /// A form submit bound to a child `add` route.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,9 +55,8 @@ impl ChildAddBinding {
 /// Resolve the child `add` route a form component's action targets, if any.
 ///
 /// `routes` is the component entity's service-op route set (the child's own
-/// set carries the child operations that act on it). The parent comes from
-/// the config nesting (`role = "child"` + `parent`), else the authored
-/// aggregate boundary; the parent id is the view parameter named like the
+/// set carries the child operations that act on it). The parent is the one the
+/// router nests the child under; the parent id is the view parameter named like the
 /// router's parent parameter (`pay_run_id` / `payRunId`), else the view's
 /// id parameter. `None` when the component targets no child `add`, or the
 /// view carries no parameter to read the parent id from.
@@ -70,11 +70,11 @@ pub(super) async fn child_add_binding(
     routes: &[ServiceOpRoute],
 ) -> Option<ChildAddBinding> {
     let entity = c.entity.as_deref()?;
-    let schema = db.get_schema(entity).await.ok().flatten().or(db
-        .get_schema(&format!("{entity}{}", config.defaults.type_suffix))
-        .await
-        .ok()
-        .flatten())?;
+    let schema =
+        codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix)
+            .await
+            .ok()
+            .flatten()?;
     let targets: Vec<String> = c
         .events
         .iter()
@@ -110,27 +110,17 @@ pub(super) async fn child_add_binding(
         .await;
     };
     let domain = schema.domain.clone()?;
-    let configured = config
-        .domains
-        .get(&domain)
-        .and_then(|d| d.get_entity_config(&schema.title))
-        .and_then(|ec| ec.parent.clone());
-    let parent = match configured {
-        Some(parent) => parent,
-        None => {
-            crate::ddd::aggregate::authored_routing_parent(db, config, &domain, &schema.title)
-                .await?
-                .parent_title
-        }
-    };
-    let parent_api = resolve_entity_api(db, config, &parent, api_version).await?;
+    let candidates = db.get_parent_candidates().await.ok()?;
+    let route_topology = RouteTopology::resolve(db, config, &domain, &schema.title, &candidates)
+        .await
+        .ok()?;
+    let parent = route_topology.parent()?;
+    let parent_api = resolve_entity_api(db, config, &parent.title, api_version).await?;
     let child_api = resolve_entity_api(db, config, entity, api_version).await?;
     let child_segment = child_api.base_path.rsplit('/').next()?.to_string();
-    let parent_segment = parent_api.base_path.rsplit('/').next()?.to_string();
-    let router_param = format!("{}_id", parent_segment.replace('-', "_"));
     let parent_param = params
         .iter()
-        .find(|p| codegraph_naming::to_snake_case(&p.name) == router_param)
+        .find(|p| codegraph_naming::to_snake_case(&p.name) == parent.param_name)
         .map(|p| p.name.clone())
         .or_else(|| id_param.map(str::to_string))?;
     Some(ChildAddBinding {
@@ -177,7 +167,7 @@ async fn contained_add_binding(
         };
         let root_api = resolve_entity_api(db, config, &root, api_version).await?;
         let root_segment = root_api.base_path.rsplit('/').next()?.to_string();
-        let router_param = format!("{}_id", root_segment.replace('-', "_"));
+        let router_param = crate::api::router::param_name_from_path_segment(&root_segment);
         let parent_param = params
             .iter()
             .find(|p| codegraph_naming::to_snake_case(&p.name) == router_param)

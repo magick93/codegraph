@@ -499,7 +499,7 @@ mod tests {
         let e = lower("lines.size() > 0", &f).unwrap_err();
         assert!(e.contains("collection algebra"), "{e}");
         let e = lower("amount == [1, 2]", &f).unwrap_err();
-        assert!(e.contains("list literals"), "{e}");
+        assert!(e.contains("a list literal"), "{e}");
 
         // Lambdas.
         let e = lower("x => x > 0", &f).unwrap_err();
@@ -519,7 +519,7 @@ mod tests {
         assert!(
             lower("approve(amount)", &f)
                 .unwrap_err()
-                .contains("an operation call")
+                .contains("a package-function call (`approve`)")
         );
 
         // Unparseable source.

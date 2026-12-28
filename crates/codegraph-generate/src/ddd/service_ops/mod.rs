@@ -131,7 +131,7 @@ pub use when_lower::InjectedMachine;
 
 pub(crate) use transitions::dto_wire_key;
 pub(crate) use types::{FieldInfo, FieldKind, fields_for};
-pub(crate) use when_lower::{lower_invariant, rust_string_literal};
+pub(crate) use when_lower::lower_invariant;
 
 // The case API gates (issue #874) read the same policy surface and the
 // same BaseJump role → actor mapping the service-op gates render from.

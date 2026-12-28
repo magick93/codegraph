@@ -768,16 +768,29 @@ fn webhook_scaffold_templates(
     // Webhook test files
     let webhooks_test_dir = ui.join("tests").join("e2e").join("webhooks");
 
-    // Issue #574 S2: under the entity remote-functions flag the settings
-    // pages render the load/command variants and each route gains its
-    // colocated `data.remote.ts` (+ `+page.server.ts` where a load is
-    // needed). Flag-off keeps the browser apiGet plane byte-identical.
-    let mut files: Vec<(&'static str, PathBuf)> = if entity_remote_functions {
-        vec![
-            (
-                "ui/scaffold/settings_webhooks_remote.tera",
-                webhooks_dir.join("+page.svelte"),
-            ),
+    let mut files: Vec<(&'static str, PathBuf)> = vec![
+        (
+            "ui/scaffold/settings_webhooks.tera",
+            webhooks_dir.join("+page.svelte"),
+        ),
+        (
+            "ui/scaffold/settings_webhook_form.tera",
+            new_dir.join("+page.svelte"),
+        ),
+        (
+            "ui/scaffold/settings_webhook_detail.tera",
+            id_dir.join("+page.svelte"),
+        ),
+        (
+            "ui/scaffold/settings_webhook_form.tera",
+            edit_dir.join("+page.svelte"),
+        ),
+    ];
+    // Issue #574 S2: under the entity remote-functions flag each route gains
+    // its colocated `data.remote.ts`, and a `+page.server.ts` where the page
+    // needs a load. The pages branch on the same flag.
+    if entity_remote_functions {
+        files.extend([
             (
                 "ui/scaffold/settings_webhooks_load.tera",
                 webhooks_dir.join("+page.server.ts"),
@@ -787,16 +800,8 @@ fn webhook_scaffold_templates(
                 webhooks_dir.join("data.remote.ts"),
             ),
             (
-                "ui/scaffold/settings_webhook_form_remote.tera",
-                new_dir.join("+page.svelte"),
-            ),
-            (
                 "ui/scaffold/settings_webhook_form_remote_ts.tera",
                 new_dir.join("data.remote.ts"),
-            ),
-            (
-                "ui/scaffold/settings_webhook_detail_remote.tera",
-                id_dir.join("+page.svelte"),
             ),
             (
                 "ui/scaffold/settings_webhook_detail_load.tera",
@@ -807,10 +812,6 @@ fn webhook_scaffold_templates(
                 id_dir.join("data.remote.ts"),
             ),
             (
-                "ui/scaffold/settings_webhook_form_remote.tera",
-                edit_dir.join("+page.svelte"),
-            ),
-            (
                 "ui/scaffold/settings_webhook_edit_load.tera",
                 edit_dir.join("+page.server.ts"),
             ),
@@ -818,27 +819,8 @@ fn webhook_scaffold_templates(
                 "ui/scaffold/settings_webhook_form_remote_ts.tera",
                 edit_dir.join("data.remote.ts"),
             ),
-        ]
-    } else {
-        vec![
-            (
-                "ui/scaffold/settings_webhooks.tera",
-                webhooks_dir.join("+page.svelte"),
-            ),
-            (
-                "ui/scaffold/settings_webhook_form.tera",
-                new_dir.join("+page.svelte"),
-            ),
-            (
-                "ui/scaffold/settings_webhook_detail.tera",
-                id_dir.join("+page.svelte"),
-            ),
-            (
-                "ui/scaffold/settings_webhook_form.tera",
-                edit_dir.join("+page.svelte"),
-            ),
-        ]
-    };
+        ]);
+    }
 
     files.push((
         "ui/test/webhooks_crud.test.tera",

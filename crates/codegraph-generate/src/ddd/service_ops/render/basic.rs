@@ -33,9 +33,7 @@ pub(super) fn delete_block(op: &ServiceOpRoute) -> String {
     let domain_error = format!("{}Error", to_pascal_case(&facts.domain));
     format!(
         concat!(
-            "    state.{domain}_{table}_commands.delete({param}, {types}::SourceContext::api(), ",
-            "correlation_id, api_key_info.api_key_id, api_key_info.organization_id, ",
-            "api_key_info.user_id, api_key_info.role.clone()).await\n",
+            "    state.{domain}_{table}_commands.delete_in(&unit, {param}, {types}::SourceContext::api()).await\n",
             "        .map_err(|e: {domain_error}| {{\n",
             "            AppError::from_domain_error(e.http_status(), e.to_string(), ",
             "\"Failed to delete {entity}\")\n",
@@ -238,7 +236,7 @@ mod tests {
     }
 
     /// The delete arm addresses the entity's command slot with the render
-    /// facts (`state.{domain}_{table}_commands.delete({id_param}, …)`) and
+    /// facts (`state.{domain}_{table}_commands.delete_in(&unit, {id_param}, …)`) and
     /// answers the ok envelope through the domain error type.
     #[test]
     fn delete_renders_the_command_call_and_the_ok_status() {
@@ -247,7 +245,7 @@ mod tests {
         assert_eq!(
             block,
             concat!(
-                "    state.payroll_pay_run_commands.delete(pay_run_id, domain_types::SourceContext::api(), correlation_id, api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone()).await\n",
+                "    state.payroll_pay_run_commands.delete_in(&unit, pay_run_id, domain_types::SourceContext::api()).await\n",
                 "        .map_err(|e: PayrollError| {\n",
                 "            AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to delete PayRunType\")\n",
                 "                .with_correlation_id(correlation_id)\n",
@@ -256,7 +254,7 @@ mod tests {
             )
         );
         assert!(
-            block.contains("state.payroll_pay_run_commands.delete(pay_run_id,"),
+            block.contains("state.payroll_pay_run_commands.delete_in(&unit, pay_run_id,"),
             "the command slot renders from the route's render facts: {block}"
         );
     }

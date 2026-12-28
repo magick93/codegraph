@@ -52,10 +52,11 @@ mod version;
 use invariants::{InvariantContractFacts, invariant_contract_facts};
 
 use super::api_model::{resolve_entity_operations, resolve_path_segment_with_config};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ordering::compute_generation_order;
 use crate::output::render_template;
 use crate::project_config::ProjectConfig;
+use crate::route_topology::RouteTopology;
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 
 /// The zero UUID every generated GET-404 check requests.
@@ -1216,9 +1217,8 @@ struct NestingHop {
     create_body: String,
 }
 
-/// Walk a child entity's config-declared parent chain (child → root),
-/// outermost parent first. Cycles stop the walk; depth is bounded. A root
-/// entity yields an empty chain.
+/// The parents the entity's route runs under, outermost first (the router's
+/// nesting, [`RouteTopology`]). A root entity yields an empty chain.
 async fn resolve_nesting_chain(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -1226,68 +1226,30 @@ async fn resolve_nesting_chain(
     schema: &SchemaNode,
     api_version: &str,
 ) -> Result<Vec<NestingHop>> {
+    let candidates = db.get_parent_candidates().await?;
+    let route = RouteTopology::resolve(db, config, domain, &schema.title, &candidates).await?;
     let mut hops: Vec<NestingHop> = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    visited.insert(schema.title.clone());
-    let mut current = schema.clone();
-    while hops.len() < 4 {
-        let ec = config
-            .domains
-            .get(domain)
-            .and_then(|d| d.get_entity_config(&current.title));
-        // The parent hop's source: config (role = "child" + parent) first,
-        // then the AUTHORED aggregate boundary (issue #666 slice 4b) when
-        // config is silent — the same precedence the router's Source 0/1
-        // apply, so the contract cannot disagree with the router.
-        let mut parent_title = ec.and_then(|e| e.parent.clone());
-        let mut fk_json_name = ec.and_then(|e| e.parent_ref.clone());
-        if parent_title.is_none() || ec.and_then(|e| e.role.as_deref()) != Some("child") {
-            parent_title = None;
-            fk_json_name = None;
-        }
-        if parent_title.is_none()
-            && let Some(authored) =
-                crate::ddd::aggregate::authored_routing_parent(db, config, domain, &current.title)
-                    .await
-        {
-            parent_title = Some(authored.parent_title);
-            fk_json_name = Some(authored.fk_column);
-        }
-        let Some(parent_title) = parent_title else {
-            break;
-        };
-        let parent = match db.get_schema_in_domain(&parent_title, domain).await {
-            Ok(Some(parent)) => parent,
-            _ => break,
-        };
-        if !visited.insert(parent.title.clone()) {
-            break; // cycle — stop walking
-        }
-        let fk_json_name = fk_json_name.unwrap_or_else(|| {
-            format!(
-                "{}_id",
-                codegraph_naming::to_snake_case(parent.rust_type_name().as_str())
-            )
-        });
-        let segment = route_segment_for(config, domain, &parent).await;
+    for ancestor in route.ancestors.iter().rev() {
+        let parent = db
+            .get_schema_in_domain(&ancestor.title, domain)
+            .await?
+            .ok_or_else(|| Error::SchemaNotFound(ancestor.title.clone()))?;
         // The parent's own minimal payload; depth 1 skips ITS FK preamble
         // recursion (the guard in `resolve_fk_parents`) — a parent with
         // required FKs is seeded by its own contract file.
         let create_body = minimal_body_for(db, config, domain, &parent, api_version, 1).await?;
         hops.push(NestingHop {
-            capture_name: format!("{}_id", parent.pg_table_name()),
-            module: parent.pg_table_name().clone(),
-            route_segment: segment,
-            fk_json_name,
+            capture_name: format!("{}_id", ancestor.module_name),
+            module: ancestor.module_name.clone(),
+            route_segment: ancestor.path_segment.clone(),
+            fk_json_name: ancestor.fk_column.clone(),
             create_url: format!(
                 "{{{{base_url}}}}/api/{api_version}/{domain}/{}",
-                route_segment_for(config, domain, &parent).await
+                ancestor.path_segment
             ),
             create_body,
         });
-        current = parent;
     }
-    hops.reverse(); // outermost parent first
     Ok(hops)
 }
 

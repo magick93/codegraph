@@ -1911,7 +1911,7 @@ is a public BODY operation of an injected service with one DTO input
     …) -> Result<{Entity}Response, AppError>` (`render_exec_in_block`, the
     create arm ending `Ok(response)`), only when some composite runs it, so
     other trees stay byte-identical. `thread_unit` leaves a fn with that
-    parameter uncommitted (its calls move onto `unit`); a fn calling
+    parameter as it is; a fn calling
     `_exec_in(&unit,` opens one unit and commits it once.
   - A bound member (`register.person`) is filled with the earlier step's
     record `id` (wire key under the DTO casing); a client value for it, a
@@ -6322,15 +6322,15 @@ the proven #573 IFML pattern:
   UX + `goto(result.id)`; detail transition/delete through commands; list
   ux-delete through `deleteItem`; child sections hydrate from the detail
   load and delete through the `onDelete` callback prop
-  (`child_section_component_remote.tera` — the apiDelete plane is gone).
+  (`child_section_component.tera` under the flag — the apiDelete plane is gone).
 - **Retirements under the flag**: the entity store generator emits
   nothing (`ui/store.rs` early-return); `api_client.tera` loses the
   public-key import/fallback (the shell plane's `apiClient.baseUrl` keeps
   it alive, session-auth only); `env_ts.tera` drops the `PUBLIC_API_KEY`
   `defineEnvVars` entry; the ui scaffold's `vite_config.tera` opts into
   `experimental.remoteFunctions` + `compilerOptions.experimental.async`.
-- **Webhook settings pages migrate likewise** (`settings_webhook*_remote`
-  variants + per-route loads/remotes): endpoints list/delete, detail
+- **Webhook settings pages migrate likewise** (one template per
+  page, plus per-route loads/remotes): endpoints list/delete, detail
   (endpoint + subscriptions + deliveries via one `getEndpointData` query),
   `toggleActive`, **`rotateSecret`**, `deleteSubscription`, form
   create/update — all server-side.
@@ -6469,7 +6469,7 @@ worse: the gate that was meant to catch it **could not fail**.
   `ux_delete && has_delete` — an entity with list/read/update and no delete
   imported a non-existent export (Rollup `MISSING_EXPORT`). Import gates
   now follow the emission rule; `invalidateAll`/`AlertDialog`/`DropdownMenu`
-  follow their real use sites, and `detail_page_remote` gates `AlertDialog`
+  follow their real use sites, and the remote detail page gates `AlertDialog`
   on `has_delete`.
 - **Class 2 (`kit 3 arity`) — wider than `query.live`**: `query.live`
   needs the `'unchecked'` first argument for an input-taking stream; a
@@ -6495,7 +6495,7 @@ worse: the gate that was meant to catch it **could not fail**.
   `<form.ResetButton>` resolves to undefined — the generated form now
   renders the reset affordance INLINE against its own form instance (same
   markup/testid); the registration stays for consumer code. (b)
-  `child_section_component_remote.tera` existed but `page.rs` ALWAYS
+  a remote component template existed but `page.rs` ALWAYS
   emitted the non-remote component while the remote page passes
   `onDelete` — every remote details page with child sections was a type
   error; selected under the flag now.
@@ -6559,7 +6559,7 @@ absent = byte-identical, variant selection in Rust):
   and map the API's 422 `VALIDATION_ERROR` `details: [{field,message}]` onto
   the matching fields (`ui/remote.rs` flag-gated `fieldErrors` fail legs —
   the UI finally consumes per-field server errors).
-- **`ifml_tanstack_forms`** (IFML plane): `page_tanstack.tera` variant over
+- **`ifml_tanstack_forms`** (IFML plane): `page.tera` with the `_tanstack_submit.tera` / `_tanstack_form.tera` includes, over
   whatever transport the #573 flag selects (remote command or client fetch);
   `ifml/zod_glue.rs` lowers the DSL `validations` Expression subset
   (`len(x)`/numeric comparisons/`minItems`/`maxItems` — unsupported forms
@@ -9407,18 +9407,18 @@ and its inputs and its write were not one snapshot or one rollback scope.
   effects (`after_*_commit` hooks, extension-point `notify`, the
   created/updated/deleted log line) with `after_commit`. `bulk_create` keeps
   per-item transactions.
-- **The HTTP plane** (`api/unit_of_work.rs::thread_unit`, a post-pass over the
-  rendered handler, workflow-action and machine-read modules): in a fn
-  returning `Result<_, AppError>` that binds `let correlation_id = …;`, every
-  `state.{d}_{m}_{queries|commands}.x(…, <principal>)` becomes
-  `x_in(&unit, …)` (a command's `correlation_id` argument goes with the
-  principal), and the rest of the body runs inside an `async` block: `Ok`
-  commits (the body calls a command) or releases (a read); `Err` and early
-  returns roll back. Service ops, guards, invariants, decisions, includes and
-  `_exec` callables are covered by the same rule. SeaORM include fetches and
-  the SeaORM tree handler use `unit.conn()` instead of their own transactions.
-  Helper fns without the anchor (async injected-guard `authorize`) keep the
-  wrappers.
+- **The HTTP plane**: templates and Rust-rendered blocks call
+  `state.{d}_{m}_{queries|commands}.x_in(&unit, …)` themselves, without the
+  principal or `correlation_id`. `api/unit_of_work.rs::thread_unit`, a
+  post-pass over the rendered handler, workflow-action and machine-read
+  modules, gives each handler that names `unit` the code around it: in a fn
+  returning `Result<_, AppError>` that binds `let correlation_id = …;`, the
+  rest of the body runs inside an `async` block: `Ok` commits (the body calls
+  a command) or releases (a read); `Err` and early returns roll back. A new
+  handler call must use the `_in` form; the wrapper form opens a second
+  transaction. SeaORM include fetches and the SeaORM tree handler use
+  `unit.conn()`. The async injected-guard `authorize` has no unit and keeps
+  the wrappers, as does `bulk_create`.
 - **Behaviour changes**: a failure after a write now rolls the write back
   (statement bodies — the #844 "a raise after the save leaves the write
   committed" note no longer holds; create guards' compensating delete is
@@ -11824,6 +11824,60 @@ itself.
 - `EntityLifecycle::of` is the decision over inputs already in hand;
   `decide_with` is its test seam.
 
+### Route topology
+
+`codegraph_generate::route_topology` is the one rule for where an entity's
+routes mount: its role, its ancestors, their path segments and id parameters,
+and the FK column to each parent.
+
+- `NestingRules::parent_of` is the rule; `api/router.rs` applies it to the
+  entities it mounts. Order: authored aggregate boundary, config `role =
+  "child"` + `parent`, then (non-root roles only) the first mounted graph
+  parent candidate. A parent the router does not mount falls through.
+- `RouteTopology::resolve` gives every other plane the same answer (handler,
+  workflow actions, machine read model, service ops, hurl, media, UI pages,
+  stores and e2e specs, the IFML child-add form). Never re-derive a parent,
+  its segment or the number of path ids from config or `parent_candidates`.
+- A sibling's segment comes from `resolve_path_segment_with_config`; passing
+  `None` to `resolve_path_segment` ignores a configured `path_segment`.
+- It replaced `aggregate::apply_authored_nesting`,
+  `workflow_action::resolve_route_role` and the per-plane parent resolvers
+  that older sections name.
+- Gates: `cargo test -p codegraph --test route_topology_tests` and the
+  `route_topology::tests` unit tests.
+
+### UI template variants
+
+A page has one template; a feature flag selects blocks inside it
+(`{% if project.entity_remote_functions %}`, `comp.tanstack`), never a forked
+copy of the file. Forks drift: `page_tanstack.tera` had lost the child-add
+refresh and the validation-only submit. The `*_load_remote.tera` loads stay
+separate files: a direct API fetch and a remote query share almost no lines.
+
+- A consumer `--template-dir` override of a removed name
+  (`ifml/svelte/page_tanstack.tera`, `ui/{detail,edit,form}_page_remote.tera`,
+  `ui/child_section_component_remote.tera`, `ui/{form,edit}_page_tanstack.tera`,
+  `ui/scaffold/settings_webhook{s,_form,_detail}_remote.tera`) no longer
+  applies; override the unsuffixed template.
+
+### Failed graph reads
+
+A run whose graph cannot be read stops with a named error. It never generates
+an incomplete tree and reports success.
+
+- `CachingQuerier` remembers the first read that fails, even when the caller
+  drops the error (`.unwrap_or_default()`, `let Ok(..) else`). `NotFound` is
+  an answer, not a failure.
+- `check_reads()` turns it into the error. The pipeline asks before it writes
+  the entity files and again after the later phases; `ValidationPass` reports
+  it as the Error `graph_read`.
+- Read the graph through the querier you are handed. A new `GraphQuerier`
+  method needs its `CachingQuerier` delegation, through `self.read(..)`: a
+  missing one silently uses the trait's default, which had made every
+  generator read `get_properties_in_domain` without its domain.
+- Gates: `cargo test -p codegraph --test graph_read_failure_tests` and
+  `caching_querier::read_failure_tests`.
+
 ### Class names and schema titles
 
 `codegraph_core::class_title` is the one rule matching an authored class name
@@ -11840,6 +11894,15 @@ title plus `defaults.type_suffix`.
   `machines.rs` resolves codelists.
 - Gate: `ddd_pipeline_tests ::
   bare_and_suffixed_titles_generate_the_same_backend`.
+
+### Authored expressions and Rust literals
+
+- `codegraph_generate::authored_expr` reads the expressions a model author
+  wrote: `parse` (refuses text the parser only recovered from),
+  `source_text`, `construct` (what a refusal calls a construct) and
+  `parse_date_text`. Each target language keeps its own lowering, because
+  each has its own typing rules.
+- `codegraph_generate::rust_literal` writes Rust string and float literals.
 
 ### Size budgets (issue #751)
 

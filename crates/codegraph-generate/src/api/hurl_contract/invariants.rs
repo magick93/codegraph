@@ -44,8 +44,7 @@ fn decide_invariant_plan(
     body: &serde_json::Value,
     fields: &std::collections::HashMap<String, crate::ddd::service_ops::FieldInfo>,
 ) -> (LeafDecision, Option<(String, serde_json::Value)>) {
-    let parsed = phero_expr::parse(expression);
-    let Some(expr) = parsed.ast.filter(|_| parsed.errors.is_empty()) else {
+    let Ok(expr) = crate::authored_expr::parse(expression) else {
         return (LeafDecision::Undecided, None);
     };
     decide_expr(&expr, body, fields, false)

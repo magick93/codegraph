@@ -589,6 +589,7 @@ fn dot_include_sql_markers_follow_the_auditable_decision_per_hop() {
 fn both_providers_derive_the_include_marker_from_one_predicate() {
     use crate::api::include_path::{IncludeSegment, ResolvedIncludePath};
     use crate::code_writer::CodeWriter;
+    use crate::ddd::repository_emitter::IncludeTarget;
 
     for auditable in [true, false] {
         let mut target = tree("Person", "person", vec![], None, false);
@@ -620,21 +621,16 @@ fn both_providers_derive_the_include_marker_from_one_predicate() {
             batch_fetch_method: "fetch_person_batch_for_worker".into(),
         };
         let source = tree("Worker", "worker", vec![], None, false);
-        let per_seg = vec![vec!["organization_id".to_string()]];
         let mut code = CodeWriter::new();
         RepositoryImplEmitter.emit_include_fetch_methods(
             &source,
             &mut code,
-            std::slice::from_ref(&path),
-            &[Some(target)],
-            &[None],
-            std::slice::from_ref(&per_seg),
-            std::slice::from_ref(&per_seg),
-            &[vec![vec![false]]],
-            &[vec![vec![false]]],
-            &[vec![vec![None]]],
-            &[vec![vec![false]]],
-            &[vec![vec!["Uuid".to_string()]]],
+            &[IncludeTarget {
+                path: &path,
+                fields: vec![Vec::new()],
+                tree: Some(target),
+                intermediate_tree: None,
+            }],
         );
         let rust = code.into_string();
         let seaorm_filtered = rust.contains("common_person::Column::DeletedAt.is_null()");

@@ -181,20 +181,3 @@ pub(super) fn optional_receiver_error(call: &str, err: TranspileError) -> Transp
     }
     err
 }
-/// A Rust string literal with `"` / `\` (and control-char) escaping.
-pub(super) fn string_literal(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-    out
-}

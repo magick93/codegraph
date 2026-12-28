@@ -13,7 +13,7 @@ use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
 use codegraph_config::DomainConfig;
 use codegraph_naming;
 
-use super::api_model::{resolve_entity_operations, resolve_path_segment};
+use super::api_model::{resolve_entity_operations, resolve_path_segment_with_config};
 
 /// Context for the combined "All" OpenAPI spec (`openapi_all.tera`).
 #[derive(Debug, Serialize)]
@@ -93,14 +93,6 @@ pub struct OpenApiEntity {
     pub has_update: bool,
     pub has_delete: bool,
     pub has_list: bool,
-    /// "root" or "child" — mirrors HandlerContext::role
-    pub role: String,
-    /// For child entities: the parent's path segment (e.g. "candidates")
-    pub parent_path_segment: Option<String>,
-    /// For child entities: the parent entity name (e.g. "Candidate")
-    pub parent_entity: Option<String>,
-    /// For child entities: the domain the parent belongs to
-    pub parent_domain: Option<String>,
     /// Media route fields that emit an app-plane handler module for this
     /// entity — `src/api/{domain}/media_{module_name}_{field}.rs` (issue
     /// #704). Resolved through the router's own `media_route_surface`, so
@@ -331,35 +323,6 @@ impl GlobalGenerator for OpenApiGenerator {
                     let (media_fields, media_mode_presigned) =
                         resolve_media_surface(db, config, domain_name, title).await;
 
-                    // Resolve role and parent relationship info from entity config.
-                    // These mirror the fields populated by HandlerContext so that
-                    // the OpenAPI template can reference nested paths if needed.
-                    let role = entity_cfg
-                        .and_then(|ec| ec.role.clone())
-                        .unwrap_or_else(|| "root".to_string());
-                    let parent_name = entity_cfg.and_then(|ec| ec.parent.clone());
-                    let (parent_path_segment, parent_entity, parent_domain) =
-                        if let Some(ref pname) = parent_name {
-                            // Look up parent schema for accurate path segment and domain
-                            if let Ok(Some(parent_schema)) =
-                                db.get_schema_in_domain(pname, domain_name).await
-                            {
-                                (
-                                    Some(resolve_path_segment(None, &parent_schema)),
-                                    Some(parent_schema.rust_type_name().clone()),
-                                    parent_schema.domain.clone(),
-                                )
-                            } else {
-                                (
-                                    Some(codegraph_naming::to_kebab_case(pname)),
-                                    Some(pname.clone()),
-                                    Some(domain_name.clone()),
-                                )
-                            }
-                        } else {
-                            (None, None, None)
-                        };
-
                     entities.push(OpenApiEntity {
                         entity_name: schema.rust_type_name().clone(),
                         module_name: schema.pg_table_name().clone(),
@@ -370,10 +333,6 @@ impl GlobalGenerator for OpenApiGenerator {
                         has_update: operations.contains(&"update".to_string()),
                         has_delete: operations.contains(&"delete".to_string()),
                         has_list: operations.contains(&"list".to_string()),
-                        role,
-                        parent_path_segment,
-                        parent_entity,
-                        parent_domain,
                         media_fields,
                         // The router's own expression (issues #817 + #824):
                         // the `/machine` route is monolith-only and exists
@@ -427,17 +386,13 @@ impl GlobalGenerator for OpenApiGenerator {
                 entities.push(OpenApiEntity {
                     entity_name: schema.rust_type_name().clone(),
                     module_name: schema.pg_table_name().clone(),
-                    path_segment: resolve_path_segment(None, &schema),
+                    path_segment: resolve_path_segment_with_config(None, &schema, config),
                     tag: schema.rust_type_name().clone(),
                     has_create: operations.contains(&"create".to_string()),
                     has_read: operations.contains(&"read".to_string()),
                     has_update: operations.contains(&"update".to_string()),
                     has_delete: operations.contains(&"delete".to_string()),
                     has_list: operations.contains(&"list".to_string()),
-                    role: "root".to_string(),
-                    parent_path_segment: None,
-                    parent_entity: None,
-                    parent_domain: None,
                     media_fields,
                     // The router's own expression (issues #817 + #824) — see
                     // the configured-entity arm above.

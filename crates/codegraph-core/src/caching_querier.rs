@@ -63,10 +63,14 @@ pub fn cache_stats_reset() {
 /// duration of the wrapper (typically one full generation run).
 pub struct CachingQuerier<'a> {
     inner: &'a dyn GraphQuerier,
+    /// The first graph read that failed, whether or not its caller used the
+    /// error. See [`Self::check_reads`].
+    first_failure: Mutex<Option<String>>,
     schema_cache: RwLock<HashMap<String, Option<SchemaNode>>>,
     schema_id_cache: RwLock<HashMap<String, Option<SchemaNode>>>,
     schema_in_domain_cache: RwLock<HashMap<(String, String), Option<SchemaNode>>>,
     properties_cache: RwLock<HashMap<String, Vec<PropertyNode>>>,
+    properties_in_domain_cache: RwLock<HashMap<(String, String), Vec<PropertyNode>>>,
     properties_by_schema_id_cache: RwLock<HashMap<String, Vec<PropertyNode>>>,
     child_schemas_cache: RwLock<HashMap<String, Vec<SchemaNode>>>,
     composite_columns_cache: RwLock<HashMap<(String, String), Vec<CompositeColumn>>>,
@@ -121,10 +125,12 @@ impl<'a> CachingQuerier<'a> {
     pub fn new(inner: &'a dyn GraphQuerier) -> Self {
         Self {
             inner,
+            first_failure: Mutex::new(None),
             schema_cache: RwLock::new(HashMap::new()),
             schema_id_cache: RwLock::new(HashMap::new()),
             schema_in_domain_cache: RwLock::new(HashMap::new()),
             properties_cache: RwLock::new(HashMap::new()),
+            properties_in_domain_cache: RwLock::new(HashMap::new()),
             properties_by_schema_id_cache: RwLock::new(HashMap::new()),
             child_schemas_cache: RwLock::new(HashMap::new()),
             composite_columns_cache: RwLock::new(HashMap::new()),
@@ -165,12 +171,45 @@ impl<'a> CachingQuerier<'a> {
         }
     }
 
+    /// Errors when any graph read through this querier failed.
+    ///
+    /// Many callers treat a failed read as "nothing there", which would
+    /// generate an incomplete tree and report success. The run asks here
+    /// instead, so a failed read stops it whatever the caller did with the
+    /// error. `NotFound` is an answer, not a failure.
+    pub fn check_reads(&self) -> Result<(), GraphError> {
+        match self.first_failure.lock().unwrap().as_ref() {
+            Some(failure) => Err(GraphError::Query(failure.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Await one read of the inner querier and remember its first failure.
+    async fn read<T>(
+        &self,
+        method: &'static str,
+        read: impl Future<Output = Result<T, GraphError>>,
+    ) -> Result<T, GraphError> {
+        let result = read.await;
+        if let Err(error) = &result
+            && !matches!(error, GraphError::NotFound(_))
+        {
+            self.first_failure
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| format!("{method}: {error}"));
+        }
+        result
+    }
+
     /// Pre-warm the cache by bulk-loading all schemas, properties, and reference
     /// edges in a small number of graph queries. This avoids hundreds of
     /// individual queries during generation.
     pub async fn warm(&self) -> Result<(), GraphError> {
         // 1. Bulk-load all schemas → schema_cache
-        let all_schemas = self.inner.list_schemas(None).await?;
+        let all_schemas = self
+            .read("list_schemas", self.inner.list_schemas(None))
+            .await?;
         {
             let mut cache = self.schema_cache.write().unwrap();
             for schema in &all_schemas {
@@ -187,7 +226,9 @@ impl<'a> CachingQuerier<'a> {
         }
 
         // 2. Bulk-load all properties → properties_cache
-        let all_props = self.inner.list_all_properties().await?;
+        let all_props = self
+            .read("list_all_properties", self.inner.list_all_properties())
+            .await?;
         let schema_by_title: HashMap<&str, &SchemaNode> =
             all_schemas.iter().map(|s| (s.title.as_str(), s)).collect();
         {
@@ -202,7 +243,12 @@ impl<'a> CachingQuerier<'a> {
         }
 
         // 3. Bulk-load all schema references → referenced_cache
-        let all_refs = self.inner.list_all_schema_references().await?;
+        let all_refs = self
+            .read(
+                "list_all_schema_references",
+                self.inner.list_all_schema_references(),
+            )
+            .await?;
         {
             let mut cache = self.referenced_cache.write().unwrap();
             // Build per-source map of SchemaNodes
@@ -284,7 +330,12 @@ impl<'a> CachingQuerier<'a> {
 
         // 7. Bulk-load all relationships
         {
-            let rels = self.inner.list_all_relationships().await?;
+            let rels = self
+                .read(
+                    "list_all_relationships",
+                    self.inner.list_all_relationships(),
+                )
+                .await?;
             *self.all_relationships_cache.write().unwrap() = Some(rels);
         }
 
@@ -303,7 +354,7 @@ macro_rules! cached_single {
             }
         }
         cache_record($method, false);
-        let result = $inner_call.await?;
+        let result = $self.read($method, $inner_call).await?;
         {
             let mut cache = $self.$cache.write().unwrap();
             cache.insert($key.to_string(), result.clone());
@@ -324,7 +375,7 @@ macro_rules! cached_pair {
             }
         }
         cache_record($method, false);
-        let result = $inner_call.await?;
+        let result = $self.read($method, $inner_call).await?;
         {
             let mut cache = $self.$cache.write().unwrap();
             cache.insert(key, result.clone());
@@ -354,7 +405,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             }
         }
         cache_record("get_schema_by_id", false);
-        let result = self.inner.get_schema_by_id(schema_id).await?;
+        let result = self
+            .read("get_schema_by_id", self.inner.get_schema_by_id(schema_id))
+            .await?;
         {
             let mut cache = self.schema_id_cache.write().unwrap();
             cache.insert(schema_id.to_string(), result.clone());
@@ -384,7 +437,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("list_schemas", false);
-        let schemas = self.inner.list_schemas(domain).await?;
+        let schemas = self
+            .read("list_schemas", self.inner.list_schemas(domain))
+            .await?;
         self.list_schemas_cache
             .write()
             .unwrap()
@@ -402,6 +457,31 @@ impl GraphQuerier for CachingQuerier<'_> {
         )
     }
 
+    async fn get_properties_in_domain(
+        &self,
+        schema_title: &str,
+        domain: &str,
+    ) -> Result<Vec<PropertyNode>, GraphError> {
+        cached_pair!(
+            self,
+            properties_in_domain_cache,
+            "get_properties_in_domain",
+            schema_title,
+            domain,
+            async {
+                let mut props = self
+                    .inner
+                    .get_properties_in_domain(schema_title, domain)
+                    .await?;
+                // The engine's domain query sorts by name; generated forms
+                // follow the order `get_properties` gives.
+                let order = self.get_properties(schema_title).await?;
+                props.sort_by_key(|p| order.iter().position(|o| o.name == p.name));
+                Ok(props)
+            }
+        )
+    }
+
     async fn get_child_schemas(&self, schema_title: &str) -> Result<Vec<SchemaNode>, GraphError> {
         cached_single!(
             self,
@@ -413,7 +493,11 @@ impl GraphQuerier for CachingQuerier<'_> {
     }
 
     async fn get_classification_data(&self) -> Result<Vec<SchemaClassificationData>, GraphError> {
-        self.inner.get_classification_data().await
+        self.read(
+            "get_classification_data",
+            self.inner.get_classification_data(),
+        )
+        .await
     }
 
     async fn get_entity_names(&self) -> Result<Vec<String>, GraphError> {
@@ -422,17 +506,24 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("get_entity_names", false);
-        let names = self.inner.get_entity_names().await?;
+        let names = self
+            .read("get_entity_names", self.inner.get_entity_names())
+            .await?;
         *self.entity_names_cache.write().unwrap() = Some(names.clone());
         Ok(names)
     }
 
     async fn get_entity_schema_map(&self) -> Result<HashMap<String, String>, GraphError> {
-        self.inner.get_entity_schema_map().await
+        self.read("get_entity_schema_map", self.inner.get_entity_schema_map())
+            .await
     }
 
     async fn get_value_object_schemas(&self) -> Result<Vec<SchemaNode>, GraphError> {
-        self.inner.get_value_object_schemas().await
+        self.read(
+            "get_value_object_schemas",
+            self.inner.get_value_object_schemas(),
+        )
+        .await
     }
 
     async fn get_parent_candidates(&self) -> Result<Vec<ParentCandidate>, GraphError> {
@@ -441,7 +532,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("get_parent_candidates", false);
-        let candidates = self.inner.get_parent_candidates().await?;
+        let candidates = self
+            .read("get_parent_candidates", self.inner.get_parent_candidates())
+            .await?;
         self.parent_candidates_cache
             .write()
             .unwrap()
@@ -465,7 +558,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("list_codelists", false);
-        let codelists = self.inner.list_codelists().await?;
+        let codelists = self
+            .read("list_codelists", self.inner.list_codelists())
+            .await?;
         self.codelists_cache
             .write()
             .unwrap()
@@ -646,7 +741,12 @@ impl GraphQuerier for CachingQuerier<'_> {
         // without batch support returns an empty map and we degrade to the
         // per-key call below.
         if !*self.property_ref_targets_seeded.read().unwrap() {
-            let batch = self.inner.list_all_property_ref_targets().await?;
+            let batch = self
+                .read(
+                    "list_all_property_ref_targets",
+                    self.inner.list_all_property_ref_targets(),
+                )
+                .await?;
             {
                 let mut cache = self.property_ref_target_cache.write().unwrap();
                 for (batch_key, target) in batch {
@@ -662,8 +762,11 @@ impl GraphQuerier for CachingQuerier<'_> {
         }
         cache_record("get_property_ref_target", false);
         let result = self
-            .inner
-            .get_property_ref_target(property_name, schema_title)
+            .read(
+                "get_property_ref_target",
+                self.inner
+                    .get_property_ref_target(property_name, schema_title),
+            )
             .await?;
         {
             let mut cache = self.property_ref_target_cache.write().unwrap();
@@ -718,17 +821,26 @@ impl GraphQuerier for CachingQuerier<'_> {
     }
 
     async fn get_generation_order(&self) -> Result<Vec<String>, GraphError> {
-        self.inner.get_generation_order().await
+        self.read("get_generation_order", self.inner.get_generation_order())
+            .await
     }
 
     async fn list_all_schema_references(&self) -> Result<Vec<(String, String)>, GraphError> {
-        self.inner.list_all_schema_references().await
+        self.read(
+            "list_all_schema_references",
+            self.inner.list_all_schema_references(),
+        )
+        .await
     }
 
     async fn list_property_target_titles(
         &self,
     ) -> Result<std::collections::HashSet<String>, GraphError> {
-        self.inner.list_property_target_titles().await
+        self.read(
+            "list_property_target_titles",
+            self.inner.list_property_target_titles(),
+        )
+        .await
     }
 
     async fn list_all_properties(&self) -> Result<HashMap<String, Vec<PropertyNode>>, GraphError> {
@@ -737,7 +849,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("list_all_properties", false);
-        let all = self.inner.list_all_properties().await?;
+        let all = self
+            .read("list_all_properties", self.inner.list_all_properties())
+            .await?;
         *self.list_all_properties_cache.write().unwrap() = Some(all.clone());
         Ok(all)
     }
@@ -745,62 +859,92 @@ impl GraphQuerier for CachingQuerier<'_> {
     // ── IFML query delegation ──────────────────────────────────────────
 
     async fn get_ifml_view_containers(&self) -> Result<Vec<ViewContainerNode>, GraphError> {
-        self.inner.get_ifml_view_containers().await
+        self.read(
+            "get_ifml_view_containers",
+            self.inner.get_ifml_view_containers(),
+        )
+        .await
     }
 
     async fn get_ifml_modules(&self) -> Result<Vec<ModuleDefinitionNode>, GraphError> {
-        self.inner.get_ifml_modules().await
+        self.read("get_ifml_modules", self.inner.get_ifml_modules())
+            .await
     }
 
     async fn get_ifml_view_components(
         &self,
         container_name: &str,
     ) -> Result<Vec<ViewComponentNode>, GraphError> {
-        self.inner.get_ifml_view_components(container_name).await
+        self.read(
+            "get_ifml_view_components",
+            self.inner.get_ifml_view_components(container_name),
+        )
+        .await
     }
 
     async fn get_ifml_container_children(
         &self,
         parent: &str,
     ) -> Result<Vec<ViewContainerNode>, GraphError> {
-        self.inner.get_ifml_container_children(parent).await
+        self.read(
+            "get_ifml_container_children",
+            self.inner.get_ifml_container_children(parent),
+        )
+        .await
     }
 
     async fn get_ifml_events(&self, parent_id: &str) -> Result<Vec<EventNode>, GraphError> {
-        self.inner.get_ifml_events(parent_id).await
+        self.read("get_ifml_events", self.inner.get_ifml_events(parent_id))
+            .await
     }
 
     async fn get_ifml_navigation_flows(&self) -> Result<Vec<NavigationFlowRecord>, GraphError> {
-        self.inner.get_ifml_navigation_flows().await
+        self.read(
+            "get_ifml_navigation_flows",
+            self.inner.get_ifml_navigation_flows(),
+        )
+        .await
     }
 
     async fn get_ifml_data_flows(
         &self,
     ) -> Result<Vec<(String, String, Option<String>, Option<String>)>, GraphError> {
-        self.inner.get_ifml_data_flows().await
+        self.read("get_ifml_data_flows", self.inner.get_ifml_data_flows())
+            .await
     }
 
     async fn get_ifml_actions(&self) -> Result<Vec<ActionNode>, GraphError> {
-        self.inner.get_ifml_actions().await
+        self.read("get_ifml_actions", self.inner.get_ifml_actions())
+            .await
     }
 
     async fn get_ifml_action_triggers(&self) -> Result<Vec<(String, String)>, GraphError> {
-        self.inner.get_ifml_action_triggers().await
+        self.read(
+            "get_ifml_action_triggers",
+            self.inner.get_ifml_action_triggers(),
+        )
+        .await
     }
 
     async fn get_ifml_parameters(&self) -> Result<Vec<ParameterDefinitionNode>, GraphError> {
-        self.inner.get_ifml_parameters().await
+        self.read("get_ifml_parameters", self.inner.get_ifml_parameters())
+            .await
     }
 
     async fn get_parameters_for_view(
         &self,
         container_name: &str,
     ) -> Result<Vec<ParameterDefinitionNode>, GraphError> {
-        self.inner.get_parameters_for_view(container_name).await
+        self.read(
+            "get_parameters_for_view",
+            self.inner.get_parameters_for_view(container_name),
+        )
+        .await
     }
 
     async fn get_data_bindings(&self) -> Result<Vec<DataBindingResolution>, GraphError> {
-        self.inner.get_data_bindings().await
+        self.read("get_data_bindings", self.inner.get_data_bindings())
+            .await
     }
 
     // ── Constraint plane query delegation (issue #261) ─────────────────
@@ -809,51 +953,66 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         schema_title: &str,
     ) -> Result<Vec<ConditionNode>, GraphError> {
-        self.inner.get_conditions_for_schema(schema_title).await
+        self.read(
+            "get_conditions_for_schema",
+            self.inner.get_conditions_for_schema(schema_title),
+        )
+        .await
     }
 
     async fn list_conditions(&self) -> Result<Vec<ConditionNode>, GraphError> {
-        self.inner.list_conditions().await
+        self.read("list_conditions", self.inner.list_conditions())
+            .await
     }
 
     // ── Regulatory reference plane delegation (issue #265) ─────────────
 
     async fn list_regulatory(&self) -> Result<Vec<RegulatoryNode>, GraphError> {
-        self.inner.list_regulatory().await
+        self.read("list_regulatory", self.inner.list_regulatory())
+            .await
     }
 
     async fn list_regulatory_references(&self) -> Result<Vec<RegulatoryRefRecord>, GraphError> {
-        self.inner.list_regulatory_references().await
+        self.read(
+            "list_regulatory_references",
+            self.inner.list_regulatory_references(),
+        )
+        .await
     }
 
     // ── Computation plane delegation (issue #263) ──────────────────────
 
     async fn list_functions(&self) -> Result<Vec<FunctionNode>, GraphError> {
-        self.inner.list_functions().await
+        self.read("list_functions", self.inner.list_functions())
+            .await
     }
 
     async fn list_function_extends(&self) -> Result<Vec<(String, String)>, GraphError> {
-        self.inner.list_function_extends().await
+        self.read("list_function_extends", self.inner.list_function_extends())
+            .await
     }
 
     // ── Rule plane delegation (issue #264) ─────────────────────────────
 
     async fn list_rules(&self) -> Result<Vec<RuleNode>, GraphError> {
-        self.inner.list_rules().await
+        self.read("list_rules", self.inner.list_rules()).await
     }
 
     async fn list_rule_applies_to(&self) -> Result<Vec<(String, String)>, GraphError> {
-        self.inner.list_rule_applies_to().await
+        self.read("list_rule_applies_to", self.inner.list_rule_applies_to())
+            .await
     }
 
     async fn list_rule_references(&self) -> Result<Vec<RuleRefRecord>, GraphError> {
-        self.inner.list_rule_references().await
+        self.read("list_rule_references", self.inner.list_rule_references())
+            .await
     }
 
     // ── Namespace plane delegation (issue #267) ────────────────────────
 
     async fn list_namespaces(&self) -> Result<Vec<NamespaceNode>, GraphError> {
-        self.inner.list_namespaces().await
+        self.read("list_namespaces", self.inner.list_namespaces())
+            .await
     }
 
     async fn list_schemas_by_namespace(
@@ -861,15 +1020,27 @@ impl GraphQuerier for CachingQuerier<'_> {
         fqn: &str,
         recursive: bool,
     ) -> Result<Vec<SchemaNode>, GraphError> {
-        self.inner.list_schemas_by_namespace(fqn, recursive).await
+        self.read(
+            "list_schemas_by_namespace",
+            self.inner.list_schemas_by_namespace(fqn, recursive),
+        )
+        .await
     }
 
     async fn get_namespace_imports(&self, fqn: &str) -> Result<Vec<NamespaceImport>, GraphError> {
-        self.inner.get_namespace_imports(fqn).await
+        self.read(
+            "get_namespace_imports",
+            self.inner.get_namespace_imports(fqn),
+        )
+        .await
     }
 
     async fn namespace_generation_order(&self) -> Result<Vec<String>, GraphError> {
-        self.inner.namespace_generation_order().await
+        self.read(
+            "namespace_generation_order",
+            self.inner.namespace_generation_order(),
+        )
+        .await
     }
 
     // ── API metamodel query delegation ──────────────────────────────────
@@ -880,7 +1051,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("get_api_resources", false);
-        let result = self.inner.get_api_resources().await?;
+        let result = self
+            .read("get_api_resources", self.inner.get_api_resources())
+            .await?;
         self.api_resources_cache
             .write()
             .unwrap()
@@ -889,20 +1062,24 @@ impl GraphQuerier for CachingQuerier<'_> {
     }
 
     async fn get_api_resource(&self, name: &str) -> Result<Option<ApiResourceNode>, GraphError> {
-        self.inner.get_api_resource(name).await
+        self.read("get_api_resource", self.inner.get_api_resource(name))
+            .await
     }
 
     async fn get_api_operation(&self, name: &str) -> Result<Option<ApiOperationNode>, GraphError> {
-        self.inner.get_api_operation(name).await
+        self.read("get_api_operation", self.inner.get_api_operation(name))
+            .await
     }
 
     async fn get_http_endpoint_for_operation(
         &self,
         operation_name: &str,
     ) -> Result<Option<HttpEndpointNode>, GraphError> {
-        self.inner
-            .get_http_endpoint_for_operation(operation_name)
-            .await
+        self.read(
+            "get_http_endpoint_for_operation",
+            self.inner.get_http_endpoint_for_operation(operation_name),
+        )
+        .await
     }
 
     async fn get_api_operations(
@@ -914,7 +1091,12 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("get_api_operations", false);
-        let result = self.inner.get_api_operations(resource_name).await?;
+        let result = self
+            .read(
+                "get_api_operations",
+                self.inner.get_api_operations(resource_name),
+            )
+            .await?;
         self.api_operations_cache
             .write()
             .unwrap()
@@ -926,23 +1108,30 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         operation_name: &str,
     ) -> Result<Vec<InteractionNode>, GraphError> {
-        self.inner.get_interactions(operation_name).await
+        self.read(
+            "get_interactions",
+            self.inner.get_interactions(operation_name),
+        )
+        .await
     }
 
     async fn get_http_endpoints(&self) -> Result<Vec<HttpEndpointNode>, GraphError> {
-        self.inner.get_http_endpoints().await
+        self.read("get_http_endpoints", self.inner.get_http_endpoints())
+            .await
     }
 
     async fn get_error_definitions(&self) -> Result<Vec<ErrorDefinitionNode>, GraphError> {
-        self.inner.get_error_definitions().await
+        self.read("get_error_definitions", self.inner.get_error_definitions())
+            .await
     }
 
     async fn get_permissions(&self) -> Result<Vec<PermissionNode>, GraphError> {
-        self.inner.get_permissions().await
+        self.read("get_permissions", self.inner.get_permissions())
+            .await
     }
 
     async fn get_pipelines(&self) -> Result<Vec<PipelineNode>, GraphError> {
-        self.inner.get_pipelines().await
+        self.read("get_pipelines", self.inner.get_pipelines()).await
     }
 
     async fn get_pipeline_for_endpoint(
@@ -973,8 +1162,10 @@ impl GraphQuerier for CachingQuerier<'_> {
         }
         cache_record("get_relationships_for_schema", false);
         let rels = self
-            .inner
-            .get_relationships_for_schema(schema_title)
+            .read(
+                "get_relationships_for_schema",
+                self.inner.get_relationships_for_schema(schema_title),
+            )
             .await?;
         self.relationships_cache
             .write()
@@ -987,7 +1178,11 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         name: &str,
     ) -> Result<Option<RelationshipNode>, GraphError> {
-        self.inner.get_relationship_by_name(name).await
+        self.read(
+            "get_relationship_by_name",
+            self.inner.get_relationship_by_name(name),
+        )
+        .await
     }
 
     async fn list_all_relationships(&self) -> Result<Vec<RelationshipNode>, GraphError> {
@@ -999,7 +1194,12 @@ impl GraphQuerier for CachingQuerier<'_> {
             }
         }
         cache_record("list_all_relationships", false);
-        let rels = self.inner.list_all_relationships().await?;
+        let rels = self
+            .read(
+                "list_all_relationships",
+                self.inner.list_all_relationships(),
+            )
+            .await?;
         *self.all_relationships_cache.write().unwrap() = Some(rels.clone());
         Ok(rels)
     }
@@ -1010,44 +1210,56 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         subject: &str,
     ) -> Result<Option<SecurityIdentityNode>, GraphError> {
-        self.inner.get_security_identity(subject).await
+        self.read(
+            "get_security_identity",
+            self.inner.get_security_identity(subject),
+        )
+        .await
     }
 
     async fn get_memberships_for_identity(
         &self,
         identity_name: &str,
     ) -> Result<Vec<MembershipNode>, GraphError> {
-        self.inner.get_memberships_for_identity(identity_name).await
+        self.read(
+            "get_memberships_for_identity",
+            self.inner.get_memberships_for_identity(identity_name),
+        )
+        .await
     }
 
     async fn get_tenant(&self, name: &str) -> Result<Option<TenantNode>, GraphError> {
-        self.inner.get_tenant(name).await
+        self.read("get_tenant", self.inner.get_tenant(name)).await
     }
 
     async fn list_all_tenants(&self) -> Result<Vec<TenantNode>, GraphError> {
-        self.inner.list_all_tenants().await
+        self.read("list_all_tenants", self.inner.list_all_tenants())
+            .await
     }
 
     // ── Authorization metamodel queries ────────────────────────────────
 
     async fn get_actors(&self) -> Result<Vec<ActorNode>, GraphError> {
-        self.inner.get_actors().await
+        self.read("get_actors", self.inner.get_actors()).await
     }
 
     async fn get_capabilities(&self) -> Result<Vec<CapabilityNode>, GraphError> {
-        self.inner.get_capabilities().await
+        self.read("get_capabilities", self.inner.get_capabilities())
+            .await
     }
 
     async fn get_grants(&self) -> Result<Vec<GrantEdge>, GraphError> {
-        self.inner.get_grants().await
+        self.read("get_grants", self.inner.get_grants()).await
     }
 
     async fn get_actor_policy(&self) -> Result<Option<ActorPolicyNode>, GraphError> {
-        self.inner.get_actor_policy().await
+        self.read("get_actor_policy", self.inner.get_actor_policy())
+            .await
     }
 
     async fn effective_permits(&self, actor: &str) -> Result<Vec<Permit>, GraphError> {
-        self.inner.effective_permits(actor).await
+        self.read("effective_permits", self.inner.effective_permits(actor))
+            .await
     }
 
     async fn get_ddd_models(&self) -> Result<Vec<DddModelGraph>, GraphError> {
@@ -1056,7 +1268,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(models);
         }
         cache_record("get_ddd_models", false);
-        let models = self.inner.get_ddd_models().await?;
+        let models = self
+            .read("get_ddd_models", self.inner.get_ddd_models())
+            .await?;
         *self.ddd_models_cache.write().unwrap() = Some(models.clone());
         Ok(models)
     }
@@ -1067,13 +1281,19 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(charts);
         }
         cache_record("get_chart_definitions", false);
-        let charts = self.inner.get_chart_definitions().await?;
+        let charts = self
+            .read("get_chart_definitions", self.inner.get_chart_definitions())
+            .await?;
         *self.chart_definitions_cache.write().unwrap() = Some(charts.clone());
         Ok(charts)
     }
 
     async fn get_chart_property_bindings(&self) -> Result<Vec<ChartPropertyBinding>, GraphError> {
-        self.inner.get_chart_property_bindings().await
+        self.read(
+            "get_chart_property_bindings",
+            self.inner.get_chart_property_bindings(),
+        )
+        .await
     }
 
     async fn get_evt_models(&self) -> Result<Vec<EvtModelGraph>, GraphError> {
@@ -1082,7 +1302,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(models);
         }
         cache_record("get_evt_models", false);
-        let models = self.inner.get_evt_models().await?;
+        let models = self
+            .read("get_evt_models", self.inner.get_evt_models())
+            .await?;
         *self.evt_models_cache.write().unwrap() = Some(models.clone());
         Ok(models)
     }
@@ -1091,7 +1313,9 @@ impl GraphQuerier for CachingQuerier<'_> {
         if let Some(models) = self.deploy_models_cache.read().unwrap().clone() {
             return Ok(models);
         }
-        let models = self.inner.get_deploy_models().await?;
+        let models = self
+            .read("get_deploy_models", self.inner.get_deploy_models())
+            .await?;
         *self.deploy_models_cache.write().unwrap() = Some(models.clone());
         Ok(models)
     }
@@ -1100,7 +1324,9 @@ impl GraphQuerier for CachingQuerier<'_> {
         if let Some(models) = self.case_models_cache.read().unwrap().clone() {
             return Ok(models);
         }
-        let models = self.inner.get_case_models().await?;
+        let models = self
+            .read("get_case_models", self.inner.get_case_models())
+            .await?;
         *self.case_models_cache.write().unwrap() = Some(models.clone());
         Ok(models)
     }
@@ -1111,7 +1337,9 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached);
         }
         cache_record("get_ifml_manifest", false);
-        let node = self.inner.get_ifml_manifest().await?;
+        let node = self
+            .read("get_ifml_manifest", self.inner.get_ifml_manifest())
+            .await?;
         *self.ifml_manifest_cache.write().unwrap() = Some(node.clone());
         Ok(node)
     }
@@ -1120,17 +1348,23 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         schema_title: &str,
     ) -> Result<Option<(String, String)>, GraphError> {
-        self.inner.composition_table_conflict(schema_title).await
+        self.read(
+            "composition_table_conflict",
+            self.inner.composition_table_conflict(schema_title),
+        )
+        .await
     }
 
     // ── mox domain queries ─────────────────────────────────────────────
 
     async fn get_mox_vocabularies(&self) -> Result<Vec<MoxVocabularyNode>, GraphError> {
-        self.inner.get_mox_vocabularies().await
+        self.read("get_mox_vocabularies", self.inner.get_mox_vocabularies())
+            .await
     }
 
     async fn get_mox_operations(&self) -> Result<Vec<MoxOperationNode>, GraphError> {
-        self.inner.get_mox_operations().await
+        self.read("get_mox_operations", self.inner.get_mox_operations())
+            .await
     }
 
     async fn get_mox_derived_features(&self) -> Result<Vec<MoxDerivedFeatureNode>, GraphError> {
@@ -1139,7 +1373,12 @@ impl GraphQuerier for CachingQuerier<'_> {
             return Ok(cached.clone());
         }
         cache_record("get_mox_derived_features", false);
-        let features = self.inner.get_mox_derived_features().await?;
+        let features = self
+            .read(
+                "get_mox_derived_features",
+                self.inner.get_mox_derived_features(),
+            )
+            .await?;
         *self.mox_derived_features_cache.write().unwrap() = Some(features.clone());
         Ok(features)
     }
@@ -1148,9 +1387,41 @@ impl GraphQuerier for CachingQuerier<'_> {
         &self,
         schema_title: &str,
     ) -> Result<Vec<MoxDerivedFeatureNode>, GraphError> {
-        self.inner
-            .get_mox_derived_features_for_schema(schema_title)
-            .await
+        self.read(
+            "get_mox_derived_features_for_schema",
+            self.inner.get_mox_derived_features_for_schema(schema_title),
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod read_failure_tests {
+    use super::*;
+    use crate::mock::MockEngine;
+
+    #[tokio::test]
+    async fn a_failed_read_is_reported_even_when_its_caller_drops_the_error() {
+        let engine = MockEngine::new();
+        engine.fail_reads_of("get_actors");
+        let querier = CachingQuerier::new(&engine);
+        assert!(querier.get_actors().await.unwrap_or_default().is_empty());
+        let error = querier.check_reads().unwrap_err().to_string();
+        assert!(
+            error.contains("get_actors") && error.contains("store unavailable"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_node_is_an_answer_not_a_failure() {
+        let engine = MockEngine::new();
+        let querier = CachingQuerier::new(&engine);
+        assert!(matches!(
+            querier.get_composition_tree("Nope").await,
+            Err(GraphError::NotFound(_))
+        ));
+        querier.check_reads().unwrap();
     }
 }
 

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::routes::{BodyRenderContext, routes_for_entity};
 use super::types::{ChildAction, ExecutionKind, RowLock, ServiceOpRoute};
-use super::when_lower::rust_string_literal;
+use crate::rust_literal;
 
 /// One duty an operation performs under one rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +197,7 @@ fn on_composite(service: &str, op: &str, duty: &Duty) -> String {
 
 fn render(duties: &[Duty], input: &AttachInput<'_>, id: &str) -> String {
     let duties_json = serde_json::to_string(duties).unwrap_or_else(|_| "[]".to_string());
-    let sql = rust_string_literal(&format!(
+    let sql = rust_literal::string(&format!(
         "SELECT platform.separation_of_duties_gate('{}', $1, '{}'::jsonb, $2)",
         input.record_type.replace('\'', "''"),
         duties_json.replace('\'', "''"),

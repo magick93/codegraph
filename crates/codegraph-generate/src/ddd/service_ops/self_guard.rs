@@ -25,7 +25,7 @@ use codegraph_core::types::PropertyNode;
 use codegraph_naming::to_snake_case;
 
 use super::types::RowLock;
-use super::when_lower::rust_string_literal;
+use crate::rust_literal;
 
 /// The config key of an operation: `Service.op`.
 pub fn config_key(service: &str, op: &str) -> String {
@@ -356,17 +356,17 @@ fn render(
     row_lock: RowLock,
     key_bypass: bool,
 ) -> String {
-    let message = rust_string_literal(&format!(
+    let message = rust_literal::string(&format!(
         "`{key}`: the caller cannot act on a record about themselves (forbid_self {})",
         guard.forbid_self.as_deref().unwrap_or_default()
     ));
     let mut exempt: Vec<String> = guard
         .unless_roles
         .iter()
-        .map(|role| rust_string_literal(role))
+        .map(|role| rust_literal::string(role))
         .collect();
     if key_bypass {
-        exempt.push(rust_string_literal("api_key"));
+        exempt.push(rust_literal::string("api_key"));
     }
     let role_check = if exempt.is_empty() {
         String::new()
@@ -400,7 +400,7 @@ fn render(
             } else {
                 format!("Some(response.{fk_rust_name})")
             };
-            let sql = rust_string_literal(sql);
+            let sql = rust_literal::string(sql);
             let query = match row_lock {
                 RowLock::Cornucopia => format!(
                     concat!(

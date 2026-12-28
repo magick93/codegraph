@@ -1,4 +1,5 @@
 use codegraph_config::DomainConfig;
+use codegraph_core::caching_querier::CachingQuerier;
 use codegraph_core::traits::GraphQuerier;
 use codegraph_naming::to_snake_case;
 
@@ -113,6 +114,10 @@ impl ValidationPass {
         config: &DomainConfig,
         options: ValidationOptions,
     ) -> Vec<ValidationIssue> {
+        // A check that cannot read the graph reports nothing, so the reads
+        // are watched here: a failed one is an Error of its own.
+        let watched = CachingQuerier::new(db);
+        let db: &dyn GraphQuerier = &watched;
         type Check<'a> = std::pin::Pin<Box<dyn Future<Output = Vec<ValidationIssue>> + Send + 'a>>;
         let workers_topology = options.workers_topology;
         // Every check is independent; the issues are reported in list order.
@@ -185,11 +190,20 @@ impl ValidationPass {
             Box::pin(Self::check_service_op_composites(db, config, &options)),
             Box::pin(Self::check_child_op_routes(db, config)),
         ];
-        futures::future::join_all(checks)
+        let mut issues: Vec<ValidationIssue> = futures::future::join_all(checks)
             .await
             .into_iter()
             .flatten()
-            .collect()
+            .collect();
+        if let Err(error) = watched.check_reads() {
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                entity: "(graph)".to_string(),
+                check: "graph_read",
+                message: format!("a graph read failed during validation: {error}"),
+            });
+        }
+        issues
     }
 
     /// Composite service operations (issue #1104, pherolang#525): every

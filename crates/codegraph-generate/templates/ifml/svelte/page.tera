@@ -31,6 +31,18 @@
 {%- endif %}
 {%- endfor %}
 {%- endif %}
+{%- if tanstack_forms %}
+	import { z } from 'zod';
+	import { createAppForm } from '$lib/forms/form';
+{%- for comp in components %}
+{%- if comp.tanstack and comp.tanstack.mapped_import %}
+	import { {{ comp.tanstack.mapped_import.export }} } from '{{ comp.tanstack.mapped_import.path }}';
+{%- endif %}
+{%- if comp.tanstack and comp.tanstack.mapped_select_import %}
+	import {{ comp.tanstack.mapped_select_import.export }} from '{{ comp.tanstack.mapped_select_import.path }}';
+{%- endif %}
+{%- endfor %}
+{%- endif %}
 {%- if needs_goto %}
 	import { goto } from '$app/navigation';
 {%- endif %}
@@ -139,6 +151,9 @@
 	let submitting = $state(false);
 	let formError = $state('');
 {%- endif %}
+{%- if tanstack_forms %}
+	let fieldErrors = $state<Record<string, string>>({});
+{%- endif %}
 {%- if has_action_buttons %}
 	let actionError = $state('');
 {%- endif %}
@@ -161,7 +176,7 @@
 {%- endfor %}
 {%- endfor %}
 {%- for comp in components %}
-{%- if comp.submit %}
+{%- if comp.submit and not comp.tanstack %}
 
 	async function {{ comp.submit.handler_name }}(event: SubmitEvent) {
 		event.preventDefault();
@@ -225,7 +240,7 @@
 {%- endif %}
 			if (!response.ok) {
 				const body = await response.json().catch(() => null);
-				formError = body?.error ?? body?.message ?? `Request failed (${response.status})`;
+				formError = body?.error?.message ?? body?.message ?? `Request failed (${response.status})`;
 				return;
 			}
 {%- endif %}
@@ -260,6 +275,11 @@
 		return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 	}
 {%- endif %}
+{%- for comp in components %}
+{%- if comp.tanstack %}
+{%- include "ifml/svelte/_tanstack_submit.tera" %}
+{%- endif %}
+{%- endfor %}
 {%- for comp in components %}
 {%- if comp.workflow %}
 {%- if comp.remote_transition %}
@@ -552,6 +572,9 @@
 </table>
 
 {% elif comp.form %}
+{%- if comp.tanstack %}
+{%- include "ifml/svelte/_tanstack_form.tera" %}
+{%- else %}
 <form data-testid="{{ comp.name }}-form"{% if comp.submit_prop %} {{ comp.submit_prop }}{% else %} method="POST"{% endif %}>
 	{% for field in comp.form.fields %}
 	{% if field.is_select %}
@@ -613,6 +636,8 @@
 {{ btn.gate_open }}<button type="button" data-testid="{{ btn.testid }}" onclick={% raw %}{() => {% endraw %}{{ btn.handler_name }}(){% raw %}}{% endraw %}>{{ btn.label }}</button>{{ btn.gate_close }}
 {%- endfor %}
 {% if comp.action_buttons %}{% raw %}{#if actionError}<span class="error"{% endraw %} data-testid="{{ comp.name }}-action-error"{% raw %}>{actionError}</span>{/if}{% endraw %}{% endif %}
+{%- endif %}
+
 {%- endif %}
 
 {% elif comp.chart %}

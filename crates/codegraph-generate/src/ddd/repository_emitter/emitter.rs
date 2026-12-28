@@ -1,6 +1,5 @@
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_type_contracts::RefClassificationKind;
 
 use crate::ProjectConfig;
 use crate::api::include_path::{ResolvedIncludePath, resolve_include_paths_gated};
@@ -14,6 +13,7 @@ use super::child::flatten_child_tables;
 use super::context::{
     ClassificationContext, build_columns_and_children, resolve_worker_detail_joins,
 };
+use super::include_fields::{IncludeField, IncludeTarget, resolve_include_fields};
 use super::{ChildTableInfo, EntityTree, TreeColumn, TreeIncludeResolved, UxSortColumn};
 
 /// Emits repository implementation Rust code by walking the entity's graph subtree.
@@ -74,24 +74,6 @@ async fn sort_columns_for_tree(
     Ok((has_sort_plan, sort_columns))
 }
 
-/// Per-segment resolved include metadata (extracted from `emit`,
-/// issue #751): one entry per segment per include path.
-struct IncludeSegments {
-    dto_fields: Vec<Vec<Vec<String>>>,
-    col_fields: Vec<Vec<Vec<String>>>,
-    is_structured: Vec<Vec<Vec<bool>>>,
-    is_codelist: Vec<Vec<Vec<bool>>>,
-    dto_rust_types: Vec<Vec<Vec<Option<String>>>>,
-    is_nullable: Vec<Vec<Vec<bool>>>,
-    /// The entity model column's Rust type — or, for a composite range's
-    /// bound (issue #1053), the codec reader (`pg_range::start::<T>`) that
-    /// splits the range column into the DTO field.
-    col_rust_types: Vec<Vec<Vec<String>>>,
-    /// Whether an included target carries a composite range with resolved
-    /// bounds: the file then imports the codec.
-    uses_range_codec: bool,
-}
-
 /// Everything the include-path emission needs (extracted from `emit`,
 /// issue #751); replaces a >6-argument helper signature.
 struct IncludeEmitContext<'a> {
@@ -104,264 +86,8 @@ struct IncludeEmitContext<'a> {
     domain: &'a str,
     tree: &'a EntityTree,
     include_paths: &'a [ResolvedIncludePath],
-    segments: &'a IncludeSegments,
-}
-
-/// Resolve scalar fields for each include path segment using resolve_field()
-/// so that both the DTO side and entity Model side use rust_field_name.
-/// EntityReference fields get _id appended; CodelistReference fields get _code
-/// stripped. Extracted verbatim from `emit` (issue #751).
-async fn resolve_include_segments(
-    db: &dyn GraphQuerier,
-    include_paths: &[ResolvedIncludePath],
-) -> Result<IncludeSegments> {
-    let all_props = db.list_all_properties().await?;
-    let mut include_segment_dto_fields: Vec<Vec<Vec<String>>> = Vec::new();
-    let mut include_segment_col_fields: Vec<Vec<Vec<String>>> = Vec::new();
-    let mut include_segment_is_structured: Vec<Vec<Vec<bool>>> = Vec::new();
-    let mut include_segment_is_codelist: Vec<Vec<Vec<bool>>> = Vec::new();
-    let mut include_segment_dto_rust_types: Vec<Vec<Vec<Option<String>>>> = Vec::new();
-    let mut include_segment_is_nullable: Vec<Vec<Vec<bool>>> = Vec::new();
-    let mut include_segment_col_rust_types: Vec<Vec<Vec<String>>> = Vec::new();
-    let mut uses_range_codec = false;
-    for path in include_paths {
-        let mut per_seg_dto: Vec<Vec<String>> = Vec::new();
-        let mut per_seg_col: Vec<Vec<String>> = Vec::new();
-        let mut per_seg_is_structured: Vec<Vec<bool>> = Vec::new();
-        let mut per_seg_is_codelist: Vec<Vec<bool>> = Vec::new();
-        let mut per_seg_dto_rust_types: Vec<Vec<Option<String>>> = Vec::new();
-        let mut per_seg_is_nullable: Vec<Vec<bool>> = Vec::new();
-        let mut per_seg_col_rust_types: Vec<Vec<String>> = Vec::new();
-        for (seg_idx, seg) in path.segments.iter().enumerate() {
-            // Use schema_title directly — include_path.rs already resolves
-            // it to the canonical title for each segment. The fallback graph
-            // query could return the wrong properties from a shared parent
-            // when schema inheritance is involved.
-            // Query consumed fields once per segment — fields consumed by
-            // composite range columns (e.g. start/end) that don't exist as
-            // direct columns on the entity Model.
-            let consumed_fields: std::collections::HashSet<String> = db
-                .get_consumed_fields(&seg.schema_title)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(p, _)| p.name)
-                .collect();
-            // A composite range whose bounds resolve hydrates them from the
-            // range column (issue #1053) — not for a VO child-table override,
-            // whose properties are not the range's schema.
-            let range_bounds = if seg.child_table_override.is_none() {
-                crate::composite_range::range_bounds(db, &seg.schema_title).await
-            } else {
-                None
-            };
-            uses_range_codec |= range_bounds.is_some();
-            let mut dto_fields: Vec<String> = Vec::new();
-            let mut col_fields: Vec<String> = Vec::new();
-            let mut is_structured: Vec<bool> = Vec::new();
-            let mut is_codelist: Vec<bool> = Vec::new();
-            let mut dto_rust_types: Vec<Option<String>> = Vec::new();
-            let mut is_nullable: Vec<bool> = Vec::new();
-            let mut col_rust_types: Vec<String> = Vec::new();
-            // When the segment has a child table override (VO→entity), use
-            // the VO's properties instead of the entity's properties.
-            let props_key = seg
-                .child_table_override
-                .as_ref()
-                .map_or(&seg.schema_title, |over| &over.vo_title);
-            if let Some(props) = all_props.get(props_key) {
-                let mut seen = std::collections::HashSet::new();
-                for prop in props {
-                    // Skip entity reference properties that match the next
-                    // segment's module_name — the nested field (e.g.,
-                    // {position: leaf_dto}) is added separately in the
-                    // dot-fetch method.  Matches DTO builder's skip at
-                    // build_include_dtos (dto.rs:1127-1131).
-                    if seg_idx < path.segments.len() - 1 {
-                        let next_module = &path.segments[seg_idx + 1].module_name;
-                        // Skip entity reference FK columns that match a leaf
-                        // segment — the combined DTO excludes these since the
-                        // enriched type has a nested field for the leaf entity
-                        // instead. Match both raw rust_field_name and with _id
-                        // suffix, since entity generators may differ in naming.
-                        if matches!(
-                            prop.effective_kind(),
-                            Some(RefClassificationKind::EntityReference)
-                        ) && (prop.rust_field_name() == *next_module
-                            || prop.rust_field_name() == format!("{}_id", next_module))
-                        {
-                            continue;
-                        }
-                    }
-                    // Skip properties that don't map to database columns —
-                    // the entity Model won't have them as Rust fields.
-                    if prop.pg_column_name().is_empty() {
-                        continue;
-                    }
-                    // Skip array properties — the entity generator expands
-                    // these into separate child tables, not direct Model fields.
-                    if prop.is_array {
-                        continue;
-                    }
-                    if consumed_fields.contains(&prop.name) {
-                        if let Some(b) = &range_bounds {
-                            let fd = codegraph_core::types::resolve_field(prop);
-                            let (side, field) = if b.start.dto_field == fd.rust_field_name {
-                                ("start", &b.start)
-                            } else {
-                                ("end", &b.end)
-                            };
-                            if seen.insert(fd.rust_field_name.clone()) {
-                                dto_fields.push(field.dto_field.clone());
-                                col_fields.push(b.column.clone());
-                                is_structured.push(false);
-                                is_codelist.push(false);
-                                dto_rust_types.push(None);
-                                is_nullable.push(!field.required);
-                                col_rust_types
-                                    .push(format!("pg_range::{side}::<{}>", b.bound_type));
-                            }
-                        }
-                        continue;
-                    }
-                    // Skip composite/media wrappers — expanded into sub-columns.
-                    if matches!(
-                        prop.effective_kind(),
-                        Some(
-                            RefClassificationKind::CompositeWrapper
-                                | RefClassificationKind::MediaWrapper
-                        )
-                    ) {
-                        continue;
-                    }
-                    if prop.rust_field_name() == "id"
-                        || prop.rust_field_name() == "created_at"
-                        || prop.rust_field_name() == "updated_at"
-                    {
-                        continue;
-                    }
-                    // Only include properties that produce a single direct
-                    // column on the entity Model — matching the entity
-                    // generator's match arm logic.
-                    match prop.effective_kind() {
-                        Some(
-                            RefClassificationKind::PrimitiveWrapper
-                            | RefClassificationKind::StructuredWrapper
-                            | RefClassificationKind::CodelistReference
-                            | RefClassificationKind::CodelistCheck
-                            | RefClassificationKind::EntityReference
-                            | RefClassificationKind::RangeWrapper
-                            | RefClassificationKind::InlineEnum,
-                        ) => {}
-                        _ => continue,
-                    }
-                    // Skip properties whose direct $ref target is a
-                    // force_value_object — the entity generator skips
-                    // composed/inherited properties from allOf chains,
-                    // so the Model doesn't have these columns.
-                    if prop.effective_kind().is_some()
-                        && let Ok(Some(target)) = db
-                            .get_property_ref_target(&prop.name, &seg.schema_title)
-                            .await
-                        && (!target.is_entity || target.pg_table_name().is_empty())
-                    {
-                        continue;
-                    }
-                    let fd = codegraph_core::types::resolve_field(prop);
-                    // Deduplicate by rust_field_name — list_all_properties()
-                    // can return duplicate entries from interface inheritance.
-                    if seen.insert(fd.rust_field_name.clone()) {
-                        // DTO side uses resolve_field().rust_field_name (with _id for
-                        // entity refs) — consistent with both base entity DTO
-                        // (build_dto_context) and include-path compound DTO
-                        // (build_include_dtos).
-                        dto_fields.push(fd.rust_field_name.clone());
-                        // Entity Model side uses column_name so it matches
-                        // config-specified FK column names (e.g. person_type_id).
-                        col_fields.push(fd.column_name.clone());
-                        // Type conversion flags for emit_field_assignments_typed.
-                        is_structured.push(matches!(
-                            prop.effective_kind(),
-                            Some(RefClassificationKind::StructuredWrapper)
-                        ));
-                        is_codelist.push(matches!(
-                            prop.effective_kind(),
-                            Some(RefClassificationKind::CodelistReference)
-                                | Some(RefClassificationKind::CodelistCheck)
-                        ));
-                        // Entity model column rust type — the same rule the
-                        // entity generator (entity.rs) and the tree context
-                        // (context.rs) apply: FK columns are Uuid, codelists
-                        // String, structured wrappers JSONB; everything else
-                        // keeps the graph-declared type.
-                        let col_rust_type = match prop.effective_kind() {
-                            Some(RefClassificationKind::EntityReference) => "Uuid".to_string(),
-                            Some(
-                                RefClassificationKind::CodelistReference
-                                | RefClassificationKind::CodelistCheck,
-                            ) => "String".to_string(),
-                            Some(RefClassificationKind::StructuredWrapper) => {
-                                "serde_json::Value".to_string()
-                            }
-                            _ => prop.rust_field_type().clone(),
-                        };
-                        // The DTO field type the Response template renders:
-                        // entity refs are uuid::Uuid, codelists the enum name,
-                        // everything else the graph-declared type (bare —
-                        // nullability rides is_nullable). Recorded only when it
-                        // differs from the column type so the hydrator adapts
-                        // (issue #459) without touching matching-type output.
-                        let dto_rust_type = match prop.effective_kind() {
-                            Some(
-                                RefClassificationKind::CodelistReference
-                                | RefClassificationKind::CodelistCheck,
-                            ) => crate::ddd::dto::codelist_enum_name_from_ref(&prop.ref_target),
-                            Some(RefClassificationKind::EntityReference) => {
-                                Some("Uuid".to_string())
-                            }
-                            _ => {
-                                let raw_owned = prop.rust_field_type();
-                                let raw = raw_owned.as_str();
-                                let bare = raw
-                                    .strip_prefix("Option<")
-                                    .and_then(|r| r.strip_suffix('>'))
-                                    .unwrap_or(raw);
-                                (bare != col_rust_type).then(|| bare.to_string())
-                            }
-                        };
-                        dto_rust_types.push(dto_rust_type);
-                        is_nullable.push(prop.is_nullable);
-                        col_rust_types.push(col_rust_type);
-                    }
-                }
-            }
-            per_seg_dto.push(dto_fields);
-            per_seg_col.push(col_fields);
-            per_seg_is_structured.push(is_structured);
-            per_seg_is_codelist.push(is_codelist);
-            per_seg_dto_rust_types.push(dto_rust_types);
-            per_seg_is_nullable.push(is_nullable);
-            per_seg_col_rust_types.push(col_rust_types);
-        }
-        include_segment_dto_fields.push(per_seg_dto);
-        include_segment_col_fields.push(per_seg_col);
-        include_segment_is_structured.push(per_seg_is_structured);
-        include_segment_is_codelist.push(per_seg_is_codelist);
-        include_segment_dto_rust_types.push(per_seg_dto_rust_types);
-        include_segment_is_nullable.push(per_seg_is_nullable);
-        include_segment_col_rust_types.push(per_seg_col_rust_types);
-    }
-
-    Ok(IncludeSegments {
-        dto_fields: include_segment_dto_fields,
-        col_fields: include_segment_col_fields,
-        is_structured: include_segment_is_structured,
-        is_codelist: include_segment_is_codelist,
-        dto_rust_types: include_segment_dto_rust_types,
-        is_nullable: include_segment_is_nullable,
-        col_rust_types: include_segment_col_rust_types,
-        uses_range_codec,
-    })
+    /// The fields each path's segments hydrate, in `include_paths` order.
+    fields: Vec<Vec<Vec<IncludeField>>>,
 }
 
 impl RepositoryImplEmitter {
@@ -515,8 +241,13 @@ impl RepositoryImplEmitter {
         // Per-segment include metadata (issue #751 helper), resolved before
         // the header: an included target's composite range needs the codec
         // import (issue #1053).
-        let segments = resolve_include_segments(db, &include_paths).await?;
-        let uses_range_codec = !tree.range_kinds().is_empty() || segments.uses_range_codec;
+        let fields = resolve_include_fields(db, &include_paths).await?;
+        let uses_range_codec = !tree.range_kinds().is_empty()
+            || fields
+                .iter()
+                .flatten()
+                .flatten()
+                .any(IncludeField::reads_range);
 
         // The body first (`code`); the header's `use` list is read off it.
         // The CRUD block, in declaration order. Which methods exist — and
@@ -574,9 +305,9 @@ impl RepositoryImplEmitter {
                 domain,
                 tree: &tree,
                 include_paths: &include_paths,
-                segments: &segments,
+                fields,
             };
-            self.emit_include_block(&ctx, &mut code).await?;
+            self.emit_include_block(ctx, &mut code).await?;
         }
 
         if let Some(names) = functions {
@@ -595,7 +326,7 @@ impl RepositoryImplEmitter {
     /// non-empty include paths.
     async fn emit_include_block(
         &self,
-        ctx: &IncludeEmitContext<'_>,
+        mut ctx: IncludeEmitContext<'_>,
         code: &mut CodeWriter,
     ) -> Result<()> {
         if !ctx.include_paths.is_empty() {
@@ -631,9 +362,12 @@ impl RepositoryImplEmitter {
             // skip child hydration. The trees also contribute their (nested)
             // child response struct names to the import resolution below — the
             // include-fetch child reads reference them.
-            let mut include_target_trees: Vec<Option<EntityTree>> = Vec::new();
-            let mut include_intermediate_trees: Vec<Option<EntityTree>> = Vec::new();
-            for path in ctx.include_paths {
+            let mut targets: Vec<IncludeTarget<'_>> = Vec::new();
+            for (path, fields) in ctx
+                .include_paths
+                .iter()
+                .zip(std::mem::take(&mut ctx.fields))
+            {
                 let last = path.segments.last().unwrap();
                 let ttree = self
                     .query_entity_tree(ctx.db, &last.schema_title, &last.domain, ctx.config, None)
@@ -656,8 +390,12 @@ impl RepositoryImplEmitter {
                 } else {
                     None
                 };
-                include_target_trees.push(ttree);
-                include_intermediate_trees.push(itree);
+                targets.push(IncludeTarget {
+                    path,
+                    fields,
+                    tree: ttree,
+                    intermediate_tree: itree,
+                });
             }
 
             let mut include_type_names: Vec<String> = Vec::new();
@@ -680,15 +418,12 @@ impl RepositoryImplEmitter {
             // dropped depending on emission order. Registration is
             // idempotent for identical paths (register_type ignores
             // conflicts), so a warm registry wins and this only fills gaps.
-            for (idx, path) in ctx.include_paths.iter().enumerate() {
-                let Some(last_seg) = path.segments.last() else {
+            for target in &targets {
+                let Some(last_seg) = target.path.segments.last() else {
                     continue;
                 };
                 let ns = crate::namespace_rust_prefix(
-                    include_target_trees
-                        .get(idx)
-                        .and_then(|t| t.as_ref())
-                        .and_then(|t| t.namespace.as_deref()),
+                    target.tree.as_ref().and_then(|t| t.namespace.as_deref()),
                     ctx.project,
                 );
                 let mut module: Vec<String> = match ns {
@@ -736,7 +471,7 @@ impl RepositoryImplEmitter {
                     .into_iter()
                     .map(|c| format!("{}Response", c.struct_name))
                     .collect();
-            for ttree in include_target_trees.iter().flatten() {
+            for ttree in targets.iter().filter_map(|t| t.tree.as_ref()) {
                 for child in flatten_child_tables(&ttree.child_tables) {
                     already_imported_children.insert(format!("{}Response", child.struct_name));
                 }
@@ -833,14 +568,14 @@ impl RepositoryImplEmitter {
                         walk_child_imports(nested, base, seen, out);
                     }
                 }
-                for (idx, path) in ctx.include_paths.iter().enumerate() {
-                    let Some(Some(ttree)) = include_target_trees.get(idx) else {
+                for target in &targets {
+                    let Some(ttree) = &target.tree else {
                         continue;
                     };
                     if ttree.child_tables.is_empty() {
                         continue;
                     }
-                    let last = path.segments.last().unwrap();
+                    let last = target.path.segments.last().unwrap();
                     // A self-targeting include path (the entity's own tree,
                     // e.g. a self-referencing FK) already had every child
                     // imported via `use super::dto_response::…` in the
@@ -854,18 +589,14 @@ impl RepositoryImplEmitter {
                     // Issue #268: namespace-derived target module path
                     // under namespace_layout (must match dto.rs's
                     // registered module paths for the target entity).
-                    let base = match crate::namespace_rust_prefix(
-                        include_target_trees
-                            .get(idx)
-                            .and_then(|t| t.as_ref())
-                            .and_then(|t| t.namespace.as_deref()),
-                        ctx.project,
-                    ) {
-                        Some(ns) => format!("crate::domain::{ns}::{}::", last.module_name),
-                        None => {
-                            format!("crate::domain::{}::{}::", last.domain, last.module_name)
-                        }
-                    };
+                    let base =
+                        match crate::namespace_rust_prefix(ttree.namespace.as_deref(), ctx.project)
+                        {
+                            Some(ns) => format!("crate::domain::{ns}::{}::", last.module_name),
+                            None => {
+                                format!("crate::domain::{}::{}::", last.domain, last.module_name)
+                            }
+                        };
                     // A self-targeting path whose segment entity_name diverged
                     // (rust_type_name vs schema title) still resolves to this
                     // very module — the header's `use super::dto_response::…`
@@ -899,20 +630,7 @@ impl RepositoryImplEmitter {
 
             wln!(code);
             wln!(code, "impl {}RepositoryImpl {{", ctx.tree.entity_name);
-            self.emit_include_fetch_methods(
-                ctx.tree,
-                code,
-                ctx.include_paths,
-                &include_target_trees,
-                &include_intermediate_trees,
-                &ctx.segments.dto_fields,
-                &ctx.segments.col_fields,
-                &ctx.segments.is_structured,
-                &ctx.segments.is_codelist,
-                &ctx.segments.dto_rust_types,
-                &ctx.segments.is_nullable,
-                &ctx.segments.col_rust_types,
-            );
+            self.emit_include_fetch_methods(ctx.tree, code, &targets);
             wln!(code, "}}");
         }
 

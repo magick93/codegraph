@@ -1086,15 +1086,10 @@ async fn resolve_entity_file_slots(
     config: &DomainConfig,
     entity: &str,
 ) -> HashMap<String, FileSlot> {
-    let schema = match db.get_schema(entity).await.ok().flatten() {
-        Some(schema) => schema,
-        None => {
-            let suffixed = format!("{entity}{}", config.defaults.type_suffix);
-            match db.get_schema(&suffixed).await.ok().flatten() {
-                Some(schema) => schema,
-                None => return HashMap::new(),
-            }
-        }
+    let Ok(Some(schema)) =
+        codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix).await
+    else {
+        return HashMap::new();
     };
     let Some(domain) = schema.domain.clone() else {
         return HashMap::new();
@@ -2804,15 +2799,20 @@ async fn action_target_routes(
     let Some(entity) = c.entity.as_deref().filter(|_| has_actions) else {
         return Vec::new();
     };
-    let schema = db.get_schema(entity).await.ok().flatten();
-    let Some(domain) = schema.and_then(|schema| schema.domain) else {
+    // The flow may name the class without the title's type suffix.
+    let Ok(Some(schema)) =
+        codegraph_core::class_title::schema_by_name(db, entity, &config.defaults.type_suffix).await
+    else {
+        return Vec::new();
+    };
+    let Some(domain) = schema.domain else {
         return Vec::new();
     };
     crate::ddd::service_ops::routes_for_entity(
         db,
         config,
         &domain,
-        entity,
+        &schema.title,
         &crate::ddd::service_ops::BodyRenderContext {
             dto_casing,
             ..Default::default()

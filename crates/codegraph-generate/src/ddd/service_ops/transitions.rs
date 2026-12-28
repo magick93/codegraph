@@ -59,8 +59,7 @@ fn condition_source_states(
     state_field_snake: &str,
     states: &[String],
 ) -> Vec<String> {
-    let parsed = phero_expr::parse(source);
-    let Some(ast) = parsed.ast.filter(|_| parsed.errors.is_empty()) else {
+    let Ok(ast) = crate::authored_expr::parse(source) else {
         return Vec::new();
     };
     let mut out = Vec::new();

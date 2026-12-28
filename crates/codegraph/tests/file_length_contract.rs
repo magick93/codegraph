@@ -49,10 +49,6 @@ const ALLOWED_OVER_LIMIT: &[(&str, &str)] = &[
         "crates/codegraph-generate/src/scaffold/worker.rs",
         "workers-topology scaffold; split scaffold/deploy-derivation",
     ),
-    (
-        "crates/codegraph-generate/src/ui/page.rs",
-        "entity UI page contexts; split per page kind",
-    ),
 ];
 
 /// Templates over [`MAX_TEMPLATE_LINES`] when the template half of the
@@ -76,10 +72,6 @@ const ALLOWED_TEMPLATES_OVER_LIMIT: &[(&str, &str)] = &[
     (
         "crates/codegraph-generate/templates/ifml/svelte/page.tera",
         "IFML page rendering; split per component kind",
-    ),
-    (
-        "crates/codegraph-generate/templates/ifml/svelte/page_tanstack.tera",
-        "TanStack form variant; split per component kind",
     ),
     (
         "crates/codegraph-generate/templates/scaffold/server.tera",

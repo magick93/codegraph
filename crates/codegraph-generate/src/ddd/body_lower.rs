@@ -58,10 +58,10 @@ use std::collections::{BTreeMap, HashMap};
 use phero_expr::stmt::{BodyRaise, Stmt, StmtBody};
 use phero_expr::{BinOp, Expr, ExprKind, UnOp};
 
-use crate::ddd::service_ops::{
-    FieldInfo, FieldKind, ServiceOpState, dto_wire_key, rust_string_literal,
-};
+use crate::authored_expr::{self, construct, source_text};
+use crate::ddd::service_ops::{FieldInfo, FieldKind, ServiceOpState, dto_wire_key};
 use crate::project_config::DtoKeyCasing;
+use crate::rust_literal;
 
 /// The declared error vocabulary one body lowers against (DD7).
 ///
@@ -961,7 +961,7 @@ impl<'a> Lowerer<'a> {
         let mut out = format!("    {local}.{} = {};\n", field.rust_name, value.text);
         out.push_str(&format!(
             "    patch.insert({key}.to_string(), serde_json::json!(&{local}.{field}));\n",
-            key = rust_string_literal(wire_key.as_str()),
+            key = rust_literal::string(wire_key.as_str()),
             field = field.rust_name,
         ));
         Ok(out)
@@ -1072,7 +1072,7 @@ impl<'a> Lowerer<'a> {
             RaiseTarget::Declared(error) => {
                 let joined = args.join(", ");
                 if joined.is_empty() {
-                    rust_string_literal(&format!(
+                    rust_literal::string(&format!(
                         "{}: operation `{}` refused",
                         error.variant, self.scope.op_name
                     ))
@@ -1108,7 +1108,7 @@ impl<'a> Lowerer<'a> {
                         .map(|(field, value)| {
                             format!(
                                 "crate::error::FieldError {{ field: {field}.to_string(), message: {value}.to_string() }}",
-                                field = rust_string_literal(&field.name),
+                                field = rust_literal::string(&field.name),
                             )
                         })
                         .collect();
@@ -1130,7 +1130,7 @@ impl<'a> Lowerer<'a> {
                             "axum::http::StatusCode::from_u16({}).unwrap_or(axum::http::StatusCode::UNPROCESSABLE_ENTITY)",
                             error.status
                         ),
-                        rust_string_literal(&error.code),
+                        rust_literal::string(&error.code),
                     )
                 };
                 format!(
@@ -1236,13 +1236,11 @@ impl<'a> Lowerer<'a> {
     // ── Expressions ─────────────────────────────────────────────────────
 
     fn parse_expr(&self, source: &str) -> Result<Expr, Refusal> {
-        let parsed = phero_expr::parse(source);
-        match parsed.ast {
-            Some(ast) if parsed.errors.is_empty() => Ok(ast),
-            _ => Err(self.refuse(&format!(
+        authored_expr::parse(source).map_err(|_| {
+            self.refuse(&format!(
                 "`{source}`, which is not valid pherolang expression syntax"
-            ))),
-        }
+            ))
+        })
     }
 
     fn lower_value(&mut self, expr: &Expr) -> Result<Val, Refusal> {
@@ -1252,7 +1250,7 @@ impl<'a> Lowerer<'a> {
                 kind: ValKind::Copy,
             }),
             ExprKind::String(text) => Ok(Val {
-                text: rust_string_literal(text),
+                text: rust_literal::string(text),
                 kind: ValKind::Str,
             }),
             ExprKind::Date { .. } => Err(self
@@ -1279,19 +1277,19 @@ impl<'a> Lowerer<'a> {
                 optional_safe,
             } => {
                 if *optional_safe {
-                    return Err(self.refuse("`?.` (safe navigation)"));
+                    return Err(self.refuse(&construct(expr)));
                 }
                 let ExprKind::Name(root) = &receiver.kind else {
                     return Err(self.refuse(&format!(
                         "the nested feature access `{}` (one hop off a loaded aggregate)",
-                        write_path(expr)
+                        source_text(expr)
                     )));
                 };
                 if !matches!(self.bindings.get(root), Some(Binding::Record)) {
                     return Err(self.refuse(&format!(
                         "the feature access `{}`, whose receiver `{root}` is not a \
                          loaded aggregate",
-                        write_path(expr)
+                        source_text(expr)
                     )));
                 }
                 let Some(field) = self.scope.fields.get(&name.value).cloned() else {
@@ -1334,19 +1332,17 @@ impl<'a> Lowerer<'a> {
                 "a binary expression in a value slot (arithmetic is outside the \
                  body subset)",
             )),
-            ExprKind::Coalesce { .. } => Err(self.refuse("`?:`")),
             ExprKind::Call { .. } => match self.lower_domain_op_call(expr) {
                 Some(result) => result,
                 None => Err(self.refuse("a call in a value slot")),
             },
             ExprKind::FunctionCall { .. } => Err(self.refuse("a call in a value slot")),
-            ExprKind::Algebra { kind, .. } => {
-                Err(self.refuse(&format!("collection algebra `{kind}`")))
-            }
-            ExprKind::If { .. } => Err(self.refuse("`if` as an expression")),
-            ExprKind::Let { .. } => Err(self.refuse("an expression-level `let`")),
-            ExprKind::Lambda { .. } => Err(self.refuse("a lambda")),
-            ExprKind::ListLiteral(_) => Err(self.refuse("a list literal")),
+            ExprKind::Coalesce { .. }
+            | ExprKind::Algebra { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::ListLiteral(_) => Err(self.refuse(&construct(expr))),
         }
     }
 
@@ -1387,7 +1383,7 @@ impl<'a> Lowerer<'a> {
             _ => Err(self.refuse(&format!(
                 "`{}` as a condition (only comparisons, `&&`, `||`, `!`, and \
                  boolean locals are supported)",
-                write_path(expr)
+                source_text(expr)
             ))),
         }
     }
@@ -1524,7 +1520,7 @@ impl<'a> Lowerer<'a> {
             _ => Err(self.refuse(&format!(
                 "a comparison of `{}` against the enum literal `{variant}` — only a \
                  codelist field compares to an enum member",
-                write_path(field_side)
+                source_text(field_side)
             ))),
         }
     }
@@ -1650,7 +1646,7 @@ impl<'a> Lowerer<'a> {
             "`self.findById({})` — the action route is addressed by id, so the \
              body loads the addressed aggregate: pass `\"current\"` (or `{}`), or a \
              parameter naming the entity's sole `id` business identity",
-            write_path(argument),
+            source_text(argument),
             self.scope.id_param
         )))
     }
@@ -1730,7 +1726,7 @@ impl<'a> Lowerer<'a> {
             ));
             out.push_str(&format!(
                 "    patch.insert({}.to_string(), serde_json::Value::String(target_state.to_string()));\n",
-                rust_string_literal(state.wire_key.as_str())
+                rust_literal::string(state.wire_key.as_str())
             ));
         }
         out
@@ -1742,9 +1738,7 @@ impl<'a> Lowerer<'a> {
         let (method, publish_args) = if self.publish_slot {
             (
                 "update_with_events",
-                format!(
-                    "{pad}    {PUBLISH_OUTGOING_SLOT},\n{pad}    extract_traceparent(&headers),\n"
-                ),
+                format!(", {PUBLISH_OUTGOING_SLOT}, extract_traceparent(&headers)"),
             )
         } else {
             ("update", String::new())
@@ -1766,16 +1760,7 @@ impl<'a> Lowerer<'a> {
             entity = self.scope.entity_name,
         ));
         out.push_str(&format!(
-            "{pad}state.{domain}_{module}_commands.{method}(\n\
-             {pad}    {id},\n\
-             {pad}    cmd,\n\
-             {pad}    {domain_types}::SourceContext::api(),\n\
-             {pad}    correlation_id,\n\
-             {pad}    api_key_info.api_key_id,\n\
-             {pad}    api_key_info.organization_id,\n\
-             {pad}    api_key_info.user_id,\n\
-             {pad}    api_key_info.role.clone(),\n\
-             {publish_args}{pad}).await.map_err(|error: {domain_error}| {{\n\
+            "{pad}state.{domain}_{module}_commands.{method}_in(&unit, {id}, cmd, {domain_types}::SourceContext::api(){publish_args}).await.map_err(|error: {domain_error}| {{\n\
              {pad}    AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to update {entity}\")\n\
              {pad}        .with_correlation_id(correlation_id)\n\
              {pad}}})?;\n",
@@ -1802,9 +1787,7 @@ impl<'a> Lowerer<'a> {
         let (method, publish_args) = if self.publish_slot {
             (
                 "update_with_events_returning",
-                format!(
-                    "{pad}    {PUBLISH_OUTGOING_SLOT},\n{pad}    extract_traceparent(&headers),\n"
-                ),
+                format!(", {PUBLISH_OUTGOING_SLOT}, extract_traceparent(&headers)"),
             )
         } else {
             ("update_returning", String::new())
@@ -1815,7 +1798,7 @@ impl<'a> Lowerer<'a> {
             codegraph_naming::to_pascal_case(self.scope.domain)
         );
         let expected = if self.scope.returning.optimistic_lock {
-            format!("{pad}    None,\n")
+            "None, ".to_string()
         } else {
             String::new()
         };
@@ -1826,17 +1809,7 @@ impl<'a> Lowerer<'a> {
              {pad}        AppError::bad_request(format!(\"invalid {entity} update body: {{error}}\"))\n\
              {pad}            .with_correlation_id(correlation_id)\n\
              {pad}    }})?;\n\
-             {pad}state.{domain}_{module}_commands.{method}(\n\
-             {pad}    {id},\n\
-             {pad}    cmd,\n\
-             {expected}\
-             {pad}    {domain_types}::SourceContext::api(),\n\
-             {pad}    correlation_id,\n\
-             {pad}    api_key_info.api_key_id,\n\
-             {pad}    api_key_info.organization_id,\n\
-             {pad}    api_key_info.user_id,\n\
-             {pad}    api_key_info.role.clone(),\n\
-             {publish_args}{pad}).await.map_err(|error: {domain_error}| {{\n\
+             {pad}state.{domain}_{module}_commands.{method}_in(&unit, {id}, cmd, {expected}{domain_types}::SourceContext::api(){publish_args}).await.map_err(|error: {domain_error}| {{\n\
              {pad}    AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to update {entity}\")\n\
              {pad}        .with_correlation_id(correlation_id)\n\
              {pad}}})?\n\
@@ -1861,8 +1834,7 @@ impl<'a> Lowerer<'a> {
             codegraph_naming::to_pascal_case(self.scope.domain)
         );
         format!(
-            "state.{domain}_{module}_queries.{method}({id}{scoped}{auditable}, api_key_info.api_key_id, \
-             api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone())\n\
+            "state.{domain}_{module}_queries.{method}_in(&unit, {id}{scoped}{auditable})\n\
              \x20       .await\n\
              \x20       .map_err(|error: {domain_error}| {{\n\
              \x20           AppError::from_domain_error(error.http_status(), error.to_string(), \"Failed to reload {entity}\")\n\
@@ -1940,49 +1912,9 @@ fn kind_name(kind: &ValKind) -> &'static str {
 fn literal_text(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Int(value) => value.to_string(),
-        ExprKind::Float(value) => {
-            if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-                format!("{value}.0")
-            } else {
-                format!("{value}")
-            }
-        }
+        ExprKind::Float(value) => rust_literal::float(*value),
         ExprKind::Bool(value) => value.to_string(),
         _ => String::new(),
-    }
-}
-
-fn write_path(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Name(name) => name.clone(),
-        ExprKind::String(text) => format!("{text:?}"),
-        ExprKind::Int(value) => value.to_string(),
-        ExprKind::Float(value) => value.to_string(),
-        ExprKind::Bool(value) => value.to_string(),
-        ExprKind::Null => "null".to_string(),
-        ExprKind::FeatureAccess {
-            receiver,
-            name,
-            optional_safe,
-        } => format!(
-            "{}{}{}",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value
-        ),
-        ExprKind::Call {
-            receiver,
-            name,
-            args,
-            optional_safe,
-        } => format!(
-            "{}{}{}({})",
-            write_path(receiver),
-            if *optional_safe { "?." } else { "." },
-            name.value,
-            args.iter().map(write_path).collect::<Vec<_>>().join(", ")
-        ),
-        _ => "<expression>".to_string(),
     }
 }
 
@@ -2201,14 +2133,19 @@ mod tests {
             plan.block
         );
         // The save flushes through the command plane and reloads.
-        assert!(plan.block.contains("_commands.update("), "{}", plan.block);
+        assert!(
+            plan.block.contains("_commands.update_in(&unit, "),
+            "{}",
+            plan.block
+        );
         assert!(
             plan.block.contains("dto_update::UpdatePayRunRequest"),
             "{}",
             plan.block
         );
         assert!(
-            plan.block.contains("find_by_id(pay_run_id, false"),
+            plan.block
+                .contains("find_by_id_in(&unit, pay_run_id, false"),
             "{}",
             plan.block
         );
@@ -2477,7 +2414,7 @@ mod tests {
         let plan = lower_body(&scope, &body(&json)).expect("lowering");
         assert!(
             plan.block
-                .contains("find_by_id_scoped(pay_run_id, parent_id, false"),
+                .contains("find_by_id_scoped_in(&unit, pay_run_id, parent_id, false"),
             "{}",
             plan.block
         );
@@ -2766,7 +2703,7 @@ mod tests {
         assert_eq!(plan.write_sites, 1);
         assert!(
             plan.block.contains(
-                "state.payroll_pay_run_commands.update_returning(\n            pay_run_id,\n            cmd,\n            None,"
+                "state.payroll_pay_run_commands.update_returning_in(&unit, pay_run_id, cmd, None,"
             ),
             "{}",
             plan.block
@@ -2780,13 +2717,13 @@ mod tests {
         // passes its events (issue #1091); still no reload.
         assert!(
             publishing.contains(
-                "state.payroll_pay_run_commands.update_with_events_returning(\n            pay_run_id,\n            cmd,\n            None,"
+                "state.payroll_pay_run_commands.update_with_events_returning_in(&unit, pay_run_id, cmd, None,"
             ),
             "{publishing}"
         );
         assert!(
             publishing.contains(&format!(
-                "            {PUBLISH_OUTGOING_SLOT},\n            extract_traceparent(&headers),\n        ).await"
+                "SourceContext::api(), {PUBLISH_OUTGOING_SLOT}, extract_traceparent(&headers)).await"
             )),
             "{publishing}"
         );
@@ -2815,7 +2752,7 @@ mod tests {
             .as_deref()
             .expect("publishing variant");
         assert!(
-            publishing.contains("_commands.update_with_events("),
+            publishing.contains("_commands.update_with_events_in("),
             "{publishing}"
         );
         assert!(publishing.contains(PUBLISH_OUTGOING_SLOT), "{publishing}");
@@ -2826,16 +2763,18 @@ mod tests {
         // The publishing variant differs ONLY at the flush.
         assert_eq!(
             publishing
-                .replace("update_with_events(", "update(")
-                .replace(&format!("            {PUBLISH_OUTGOING_SLOT},\n"), "")
-                .replace("            extract_traceparent(&headers),\n", ""),
+                .replace("update_with_events_in(", "update_in(")
+                .replace(
+                    &format!(", {PUBLISH_OUTGOING_SLOT}, extract_traceparent(&headers)"),
+                    ""
+                ),
             plan.block
         );
         // The handler fills the slot only for a publishing op.
         assert_eq!(plan.block_for(None), plan.block);
         assert!(
             plan.block_for(Some("&[X::Y]"))
-                .contains("            &[X::Y],\n")
+                .contains("SourceContext::api(), &[X::Y], extract_traceparent(&headers))")
         );
     }
 

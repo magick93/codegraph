@@ -175,15 +175,12 @@ fn fresh_fixture_verdict(
         return FreshFixtureGuard::Unverifiable;
     };
     match facts.fresh_fixture {
-        FreshFixtureGuard::Satisfied => {
-            let parsed = phero_expr::parse(source);
-            match parsed.ast.filter(|_| parsed.errors.is_empty()) {
-                Some(ast) if !reads_outside_root(&ast, own_fields, states) => {
-                    FreshFixtureGuard::Satisfied
-                }
-                _ => FreshFixtureGuard::Unverifiable,
+        FreshFixtureGuard::Satisfied => match crate::authored_expr::parse(source) {
+            Ok(ast) if !reads_outside_root(&ast, own_fields, states) => {
+                FreshFixtureGuard::Satisfied
             }
-        }
+            _ => FreshFixtureGuard::Unverifiable,
+        },
         other => other,
     }
 }

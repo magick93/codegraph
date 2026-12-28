@@ -342,8 +342,8 @@ async fn ifml_tanstack_forms_composes_with_the_client_fetch_transport() {
         page.contains("await fetch(`${API_BASE}` +"),
         "remote off ⇒ the client fetch transport:\n{page}"
     );
-    // 422 field details map onto the matching fields.
-    assert!(page.contains("body?.details"), "{page}");
+    // 422 field details (`{ error: { details } }`) map onto the matching fields.
+    assert!(page.contains("body?.error?.details"), "{page}");
     assert!(page.contains("fieldErrors = map"), "{page}");
     assert!(page.contains("serverMessage={fieldErrors.title}"), "{page}");
     // Edit-mode default values hydrate from the load's formData contract.
@@ -459,4 +459,34 @@ async fn ifml_tanstack_forms_off_keeps_the_plain_validation_spec() {
         !package_json.contains("@tanstack/svelte-form") && !package_json.contains("\"zod\""),
         "{package_json}"
     );
+}
+
+/// A form bound to no data has no endpoint: its submit only validates. The
+/// page must not render a request with an empty URL.
+#[tokio::test]
+async fn an_untyped_form_without_data_submits_nothing() {
+    let fixture = write_fixture();
+    fs::write(
+        &fixture.ifml,
+        r#"domain "portal" { schema "portal"; }
+
+view "Search" {
+    component "search" {
+        type: form;
+        fields: [term];
+        on save -> navigate("Search");
+    }
+}
+"#,
+    )
+    .unwrap();
+    let profiles = profiles_path(&fixture, true);
+    let output = fixture.root.path().join("generated");
+    let frameworks = vec!["svelte".to_string()];
+    codegraph::driver::run(run_args(&fixture, &profiles, &frameworks, &output))
+        .await
+        .expect("pipeline run must succeed");
+    let page = read(&output.join("ui"), "src/routes/(views)/search/+page.svelte");
+    assert!(!page.contains("fetch("), "{page}");
+    assert!(page.contains("goto(\"/search\")"), "{page}");
 }
