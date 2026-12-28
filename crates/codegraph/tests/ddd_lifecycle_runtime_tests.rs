@@ -54,7 +54,7 @@ use uuid::Uuid;
 
 use test_framework::cornucopia_sql::{EmittedQuery, assert_no_placeholders, parse_emitted_queries};
 use test_framework::pgmq::apply_pgmq_band;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 fn manifest_dir() -> PathBuf {
@@ -314,10 +314,6 @@ async fn the_emitted_lifecycle_sql_runs_under_rls() {
         println!("skipping: no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        println!("skipping: postgres not reachable");
-        return;
-    }
     let output = generate_tree().await;
     let queries = shop_queries(&output);
 

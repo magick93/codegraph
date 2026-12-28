@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use test_framework::axum_server;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 /// The emitted per-entity actions contract for the fixture's pay_run
@@ -755,10 +755,6 @@ async fn service_ops_contract_serves_over_http() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     // 1. Generate the fixture app (the compile-gate recipe). The output is
     //    persistent so the app-side cargo cache survives across runs.
@@ -1144,10 +1140,6 @@ async fn aggregate_child_actions_serve_over_http() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     println!("generating the aggregate-child fixture app…");
     let fixture = fixture::write_child_ops_fixture();
@@ -1467,10 +1459,6 @@ async fn root_guarded_child_actions_serve_over_http() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     println!("generating the root-guard fixture app…");
     let fixture = fixture::write_root_guard_fixture();
@@ -1792,10 +1780,6 @@ async fn contained_child_add_serves_over_http() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
 
     println!("generating the contained-add fixture app…");
     let fixture = fixture::write_contained_fixture();

@@ -33,7 +33,7 @@ use std::process::Command;
 
 use test_framework::axum_server;
 use test_framework::pgmq::{apply_pgmq_band, scalar};
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 const PAYROLL_MOX: &str = r#"
@@ -260,10 +260,6 @@ async fn producer_events_publish_in_the_command_transaction() {
         skip("no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        skip("postgres not reachable");
-        return;
-    }
     // The expanded write, then the statement-function write (issue #1091):
     // the same legs must hold for both. They run in sequence over one app
     // directory, so the second build reuses the first one's cache.

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use test_framework::pgmq::apply_pgmq_band;
-use test_framework::postgres::{GateDb, database_reachable, resolve_base_target};
+use test_framework::postgres::{GateDb, resolve_base_target};
 use test_framework::process::have_tool;
 
 const DOMAIN: &str = "shop";
@@ -161,10 +161,6 @@ async fn cornucopia_lifecycle_plane_compiles_against_real_queries() {
         println!("skipping: no usable postgres (DATABASE_URL + docker fallback failed)");
         return;
     };
-    if !database_reachable(&base).await {
-        println!("skipping: postgres not reachable");
-        return;
-    }
 
     let output = generate_tree().await;
     assert_emitted_surface(&output);
