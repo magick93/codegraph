@@ -557,6 +557,14 @@ fn sql_read_legs(op: &ServiceOpRoute, plan: &SqlReadPlan) -> Vec<OpLeg> {
             ..OpLeg::expecting(op, 422)
         });
     }
+    // Issue #1130: OpenAPI documents the read as `post`.
+    if let Some(first) = legs.first().cloned() {
+        legs.push(OpLeg {
+            method: String::new(),
+            note: "the same read over POST, as OpenAPI documents it".to_string(),
+            ..first
+        });
+    }
     legs
 }
 

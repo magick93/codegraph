@@ -963,10 +963,11 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   DD10 plane already lowers, so the route cannot drift from the repository
   method) instead of the 501 seam. The route is COLLECTION-level
   (`…/{entity}/actions/{op}`, no record load) and is served on the HTTP
-  `QUERY` method: axum has no `QUERY` filter, so the router mounts
-  `axum::routing::any` and the handler answers 405 to every other method,
-  except a `POST` carrying `X-HTTP-Method-Override: QUERY` (the workers
-  gateway relays it that way — worker-rs `Method` cannot spell QUERY; the
+  `QUERY` method and on `POST` (issue #1130: OpenAPI documents it as `post`,
+  so a generated client sends that): axum has no `QUERY` filter, so the router mounts
+  `axum::routing::any` and the handler answers 405 to every other method
+  (the workers gateway relays a `QUERY` as a `POST` with
+  `X-HTTP-Method-Override: QUERY` — worker-rs `Method` cannot spell QUERY; the
   gateway CORS allow-list gains `QUERY`). Parameters bind by AUTHORED name
   from the JSON body (a missing/mistyped one is a 422 `FieldError` naming
   it); the finder runs through a cornucopia query-handler method emitted per
