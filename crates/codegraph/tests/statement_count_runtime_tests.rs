@@ -1919,6 +1919,12 @@ async fn drive_previews(leg: Leg, base: &str, api_key: &str) -> Result<(), Strin
             return Err(format!("create {segment} answered {status}: {body}"));
         }
         let item = format!("{base}/{segment}/{}", data_id(&body));
+        // A single read ignores a list's parameters (issue #1138).
+        let url = format!("{item}?page=1&page_size=5&sort=title&filter[title]=x");
+        let (status, body) = http("GET", &url, api_key, None).await;
+        if status != 200 {
+            return Err(format!("GET {url} answered {status}: {body}"));
+        }
         for (request, wanted) in requests {
             for method in ["POST", "QUERY"] {
                 let url = format!("{item}/actions/{op}");

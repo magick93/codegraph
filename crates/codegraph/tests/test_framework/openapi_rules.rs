@@ -60,6 +60,15 @@ pub fn violations(document: &Value, free_form: Exceptions<'_>) -> Vec<String> {
                 }
             }
         }
+        // A single read uses these and nothing else (issue #1138).
+        if id.ends_with("_get_by_id") {
+            for parameter in operation["parameters"].as_array().into_iter().flatten() {
+                let name = parameter["name"].as_str().unwrap_or("");
+                if parameter["in"] == "query" && !["include", "include_deleted"].contains(&name) {
+                    out.push(format!("{at}: lists `{name}`, which a single read ignores"));
+                }
+            }
+        }
         let responses = object(&operation["responses"]);
         if !responses.iter().any(|(status, _)| *status == "401") {
             out.push(format!("{at}: no 401"));
