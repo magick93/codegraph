@@ -124,6 +124,41 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     Uuid::new_v4()
 }
 
+/// Who decides approval steps (issue #1137): the `[rbac]` role order, and the
+/// transitions whose requester may also approve them.
+const APPROVAL_POLICY: codegraph_workflow::ApprovalPolicy = codegraph_workflow::ApprovalPolicy {
+    roles_hierarchy: &[{% for role in roles_hierarchy %}"{{ role }}"{% if not loop.last %}, {% endif %}{% endfor %}],
+    own_approval: &[{% for t in own_approval %}("{{ t[0] }}", "{{ t[1] }}"){% if not loop.last %}, {% endif %}{% endfor %}],
+};
+
+/// The caller as the workflow records them: the user, or the API key when the
+/// session has no user.
+fn actor_id(info: &crate::middleware::ApiKeyInfo) -> Uuid {
+    if info.user_id.is_nil() {
+        info.api_key_id
+    } else {
+        info.user_id
+    }
+}
+
+/// The caller as the approval rules see them.
+fn approver(info: &crate::middleware::ApiKeyInfo) -> codegraph_workflow::Approver {
+{% if project.api_key_mode == "bypass" %}    // `api_key_mode = "bypass"`: an API key may decide any step.
+    let authority = if info.role == "api_key" {
+        codegraph_workflow::ApprovalAuthority::Any
+    } else {
+        codegraph_workflow::ApprovalAuthority::Role(info.role.clone())
+    };
+{% else %}    // `api_key_mode = "{{ project.api_key_mode }}"`: an agent key's role ("api_key") ranks
+    // nowhere, so it decides nothing; a delegated key has its creator's role.
+    let authority = codegraph_workflow::ApprovalAuthority::Role(info.role.clone());
+{% endif %}    codegraph_workflow::Approver {
+        id: actor_id(info),
+        authority,
+        policy: APPROVAL_POLICY,
+    }
+}
+
 /// The one answer to a failed workflow operation; the engine decides which
 /// failures are the caller's (4xx) and which are the server's (5xx).
 fn workflow_error(e: codegraph_workflow::WorkflowError, correlation_id: Uuid) -> AppError {

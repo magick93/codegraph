@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::error::WorkflowError;
 use crate::service::WorkflowService;
 use crate::tx::{WfParam, WorkflowTx};
-use crate::types::{ApprovalContext, ApprovalDecision, TransitionContext, TriggerSource};
+use crate::types::{ApprovalContext, ApprovalDecision, Approver, TransitionContext, TriggerSource};
 
 /// Sweep pending timers, firing any whose deadline has passed.
 ///
@@ -120,7 +120,7 @@ pub async fn process_pending_timers(
                                 entity_id,
                                 domain: entity_domain.clone(),
                                 entity_table: entity_table.clone(),
-                                actor_id: Uuid::nil(),
+                                approver: Approver::system(),
                                 decision,
                                 correlation_id: Uuid::new_v4(),
                                 idempotency_key: None,

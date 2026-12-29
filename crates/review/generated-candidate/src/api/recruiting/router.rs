@@ -82,8 +82,10 @@ fn candidate_routes() -> Router<AppState> {
 
 
         .route("/{candidate_id}/actions/transition", axum::routing::post(candidate_workflow::transition).guard("recruiting:candidate", "update"))
+        // A delegate may hold any role, so these need only "read": the workflow
+        // engine checks who may decide the step.
 
-        .route("/{candidate_id}/actions/delegate", axum::routing::post(candidate_workflow::delegate).guard("recruiting:candidate", "update"))
+        .route("/{candidate_id}/actions/delegate", axum::routing::post(candidate_workflow::delegate).guard("recruiting:candidate", "read"))
         .route("/{candidate_id}/workflow", axum::routing::get(candidate_workflow::get_workflow_state).guard("recruiting:candidate", "read"))
         .route("/{candidate_id}/workflow/history", axum::routing::get(candidate_workflow::get_process_history).guard("recruiting:candidate", "read"))
 

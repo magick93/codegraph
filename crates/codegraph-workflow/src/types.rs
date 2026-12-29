@@ -21,6 +21,8 @@ pub struct TransitionContext {
     pub domain: String,
     pub entity_table: String,
     pub target_state: String,
+    /// Who asks: the user, or the API key when the session has no user. An
+    /// approval remembers it, so the requester cannot approve it themselves.
     pub actor_id: Option<Uuid>,
     pub correlation_id: Uuid,
     pub idempotency_key: Option<Uuid>,
@@ -63,6 +65,60 @@ pub enum ApprovalDecision {
     Rejected,
 }
 
+/// Who decides an approval step: a user, an API key, or the system.
+#[derive(Debug, Clone)]
+pub struct Approver {
+    /// The user, or the API key when the session has no user. Compared with
+    /// whoever asked for the approval and with the step's delegates.
+    pub id: Uuid,
+    pub authority: ApprovalAuthority,
+    pub policy: ApprovalPolicy,
+}
+
+impl Approver {
+    /// The engine itself, deciding a step that timed out.
+    pub fn system() -> Self {
+        Self {
+            id: Uuid::nil(),
+            authority: ApprovalAuthority::Any,
+            policy: ApprovalPolicy::default(),
+        }
+    }
+}
+
+/// What an [`Approver`] may decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalAuthority {
+    /// Every step: the system, and API keys that bypass the actor policy.
+    Any,
+    /// What the approval rules give an organization role.
+    Role(String),
+}
+
+/// The configured part of the approval rules. It is compiled into the app,
+/// not seeded: a seeded value could not change after its migration ran.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApprovalPolicy {
+    /// `[rbac] roles_hierarchy`, highest role first.
+    pub roles_hierarchy: &'static [&'static str],
+    /// The `(from, to)` transitions whose requester may also approve them
+    /// (`allow_own_approval`).
+    pub own_approval: &'static [(&'static str, &'static str)],
+}
+
+impl ApprovalPolicy {
+    /// Whether `role` is `required` or a higher role. A role outside the
+    /// hierarchy holds nothing.
+    pub fn role_reaches(&self, role: &str, required: &str) -> bool {
+        let rank = |name: &str| self.roles_hierarchy.iter().position(|r| *r == name);
+        matches!((rank(role), rank(required)), (Some(held), Some(needed)) if held <= needed)
+    }
+
+    pub fn allows_own_approval(&self, from: &str, to: &str) -> bool {
+        self.own_approval.contains(&(from, to))
+    }
+}
+
 /// Context for an approval action.
 #[derive(Debug, Clone)]
 pub struct ApprovalContext {
@@ -70,7 +126,7 @@ pub struct ApprovalContext {
     pub entity_id: Uuid,
     pub domain: String,
     pub entity_table: String,
-    pub actor_id: Uuid,
+    pub approver: Approver,
     pub decision: ApprovalDecision,
     pub correlation_id: Uuid,
     pub idempotency_key: Option<Uuid>,
@@ -98,7 +154,9 @@ pub struct DelegationContext {
     pub entity_id: Uuid,
     pub domain: String,
     pub entity_table: String,
-    pub from_actor_id: Uuid,
+    /// Who passes the step on; it must be theirs to decide.
+    pub approver: Approver,
+    /// The organization member who may then decide it.
     pub to_actor_id: Uuid,
     pub correlation_id: Uuid,
     pub reason: Option<String>,

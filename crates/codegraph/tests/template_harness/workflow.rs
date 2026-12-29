@@ -183,9 +183,9 @@ async fn workflow_routes_share_one_error_mapping() {
 
     for (route, statuses) in [
         ("transition", "200 202 404 409 501"),
-        ("approve", "200 404 409"),
-        ("reject", "200 404 409"),
-        ("delegate", "200 404 409"),
+        ("approve", "200 403 404 409"),
+        ("reject", "200 403 404 409"),
+        ("delegate", "200 403 404 409 422"),
     ] {
         let at = content
             .find(&format!("pub async fn {route}("))
@@ -206,6 +206,70 @@ async fn workflow_routes_share_one_error_mapping() {
             .map(|response| &response[..3])
             .collect();
         assert_eq!(documented.join(" "), statuses, "{route}");
+    }
+}
+
+/// The approval rules reach the engine from the config, and only
+/// `api_key_mode = "bypass"` lets an API key decide any step (issue #1137).
+#[tokio::test]
+async fn workflow_routes_carry_the_approval_policy() {
+    use generate::profile::ApiKeyMode;
+
+    let mock = setup_mock().await;
+    let mut config = test_domain_config();
+    let workflow = config
+        .domains
+        .get_mut("recruiting")
+        .and_then(|domain| domain.entity_config.get_mut("CandidateType"))
+        .and_then(|entity| entity.workflow.as_mut())
+        .expect("the fixture workflow");
+    for (name, from, own) in [("a", "Draft", false), ("b", "Submitted", true)] {
+        let chain: codegraph_config::config::ApprovalChainDef = toml::from_str(&format!(
+            "from = \"{from}\"\nto = \"Approved\"\n{}steps = [{{ role = \"manager\" }}]",
+            if own {
+                "allow_own_approval = true\n"
+            } else {
+                ""
+            },
+        ))
+        .unwrap();
+        workflow.approval_chains.insert(name.to_string(), chain);
+    }
+
+    for mode in [
+        ApiKeyMode::Bypass,
+        ApiKeyMode::Agent,
+        ApiKeyMode::Delegated,
+        ApiKeyMode::PerKey,
+    ] {
+        let mut project = test_project_config();
+        project.codegen.api_key_mode = mode;
+        let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-wf-policy");
+        let files = generate::api::workflow_action::WorkflowActionGenerator::new(&output_dir)
+            .generate(
+                &mock,
+                "CandidateType",
+                "recruiting",
+                &config,
+                &test_tera(),
+                &project,
+            )
+            .await
+            .unwrap();
+        let content = &files[0].content;
+        for expected in [
+            r#"roles_hierarchy: &["owner", "manager", "member", "employee"],"#,
+            r#"own_approval: &[("Submitted", "Approved")],"#,
+            "actor_id: Some(actor_id(&api_key_info)),",
+            "approver: approver(&api_key_info),",
+        ] {
+            assert!(content.contains(expected), "{mode}: {expected}\n{content}");
+        }
+        assert_eq!(
+            content.contains("ApprovalAuthority::Any"),
+            mode == ApiKeyMode::Bypass,
+            "{mode}"
+        );
     }
 }
 

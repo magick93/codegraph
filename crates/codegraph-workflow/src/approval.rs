@@ -2,9 +2,86 @@
 
 use uuid::Uuid;
 
+use crate::engine::ApprovalRequest;
 use crate::error::WorkflowError;
 use crate::tx::{WfParam, WorkflowTx};
-use crate::types::PendingApproval;
+use crate::types::{ApprovalAuthority, Approver, PendingApproval};
+
+/// What a caller wants to do with an awaited approval step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepAction {
+    Approve,
+    Reject,
+    Delegate,
+}
+
+/// The approval rules, all of them. Every decision and delegation passes here
+/// before it writes anything.
+///
+/// - The step's role or a higher one decides, and so does whoever was given
+///   the step.
+/// - The requester may always reject (that withdraws the request), but not
+///   approve or delegate it, unless the chain allows own approval.
+pub(crate) async fn authorize(
+    tx: &dyn WorkflowTx,
+    approver: &Approver,
+    request: &ApprovalRequest,
+    action: StepAction,
+) -> Result<(), WorkflowError> {
+    let role = match &approver.authority {
+        ApprovalAuthority::Any => return Ok(()),
+        ApprovalAuthority::Role(role) => role,
+    };
+
+    if request.requested_by == Some(approver.id) {
+        if action == StepAction::Reject {
+            return Ok(());
+        }
+        if !approver
+            .policy
+            .allows_own_approval(&request.from, &request.to)
+        {
+            return Err(WorkflowError::OwnRequest);
+        }
+    }
+
+    if approver.policy.role_reaches(role, &request.step.role)
+        || is_delegate(tx, request, approver.id).await?
+    {
+        return Ok(());
+    }
+    Err(WorkflowError::ApproverRoleRequired {
+        role: request.step.role.clone(),
+    })
+}
+
+/// Whether the awaited step was delegated to `actor` in the current request
+/// (see [`get_pending_step`] for why the time decides that).
+async fn is_delegate(
+    tx: &dyn WorkflowTx,
+    request: &ApprovalRequest,
+    actor: Uuid,
+) -> Result<bool, WorkflowError> {
+    let row = tx
+        .query_one(
+            r#"SELECT d.id
+               FROM platform.approval_decision d
+               JOIN platform.workflow_instance i ON i.id = d.instance_id
+               WHERE d.instance_id = $1
+                 AND d.step_id = $2
+                 AND d.actor_id = $3
+                 AND d.decision = 'delegated'
+                 AND d.decided_at >= i.updated_at
+               LIMIT 1"#,
+            &[
+                WfParam::Uuid(request.instance_id),
+                WfParam::Uuid(request.step.step_id),
+                WfParam::Uuid(actor),
+            ],
+        )
+        .await?;
+    Ok(row.is_some())
+}
 
 /// Get the next pending approval step for a workflow instance.
 ///

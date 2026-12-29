@@ -9,9 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use codegraph_workflow::{
-    ApprovalContext, ApprovalDecision, DelegationContext, GenericWorkflowService,
-    TransitionContext, TriggerSource, WfParam, WfRow, WfValue, WorkflowClient, WorkflowError,
-    WorkflowService, WorkflowTx,
+    ApprovalAuthority, ApprovalContext, ApprovalDecision, ApprovalPolicy, Approver,
+    DelegationContext, GenericWorkflowService, TransitionContext, TriggerSource, WfParam, WfRow,
+    WfValue, WorkflowClient, WorkflowError, WorkflowService, WorkflowTx,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -22,6 +22,14 @@ struct FakeState {
     instance: Option<(Uuid, String, bool)>,
     /// Undecided approval steps: `(step, transition from, transition to)`.
     steps: Vec<(Uuid, String, String)>,
+    /// Who asked for the awaited approval.
+    requested_by: Option<Uuid>,
+    /// The awaited step's delegate in the current request.
+    delegate: Option<Uuid>,
+    /// The user a delegation may name.
+    member: Option<Uuid>,
+    /// The parameters of the update that parked the instance.
+    parked: Vec<WfParam>,
     /// Another request moved the instance first: its updates match no row.
     lost_race: bool,
     executed: Vec<String>,
@@ -98,6 +106,9 @@ impl WorkflowTx for FakeTx {
         if sql.contains("INSERT INTO platform.approval_decision") {
             state.decisions.push(params.to_vec());
         }
+        if sql.contains("approval_requested_by") {
+            state.parked = params.to_vec();
+        }
         if state.lost_race && sql.contains("UPDATE platform.workflow_instance") {
             return Ok(0);
         }
@@ -110,6 +121,27 @@ impl WorkflowTx for FakeTx {
         params: &[WfParam],
     ) -> Result<Option<WfRow>, codegraph_workflow::WorkflowError> {
         let state = self.state.lock().unwrap();
+        if sql.contains("d.decision = 'delegated'") {
+            assert!(
+                sql.contains("d.decided_at >= i.updated_at"),
+                "only a delegation of the current request counts: {sql}"
+            );
+            let [_, WfParam::Uuid(step), WfParam::Uuid(actor)] = params else {
+                panic!("the delegate lookup must name the step and the caller: {params:?}");
+            };
+            let awaited = state.steps.last().map(|(id, _, _)| id) == Some(step);
+            return Ok((awaited && state.delegate == Some(*actor))
+                .then(|| WfRow::Memory(vec![("id".to_string(), WfValue::Uuid(Uuid::new_v4()))])));
+        }
+        if sql.contains("resolve_jwt_context_for_org") {
+            let WfParam::Uuid(user) = &params[0] else {
+                panic!("the membership lookup must name the user first: {params:?}");
+            };
+            return Ok(Some(WfRow::Memory(vec![(
+                "is_member".to_string(),
+                WfValue::Bool(state.member == Some(*user)),
+            )])));
+        }
         if sql.contains("FROM platform.approval_step") {
             let [_, WfParam::Str(from), WfParam::Str(to), _] = params else {
                 panic!("the step lookup must name the awaited transition: {params:?}");
@@ -158,6 +190,10 @@ impl WorkflowTx for FakeTx {
                         WfValue::String(current.clone()),
                     ),
                     ("is_terminal".to_string(), WfValue::Bool(*terminal)),
+                    (
+                        "requested_by".to_string(),
+                        state.requested_by.map_or(WfValue::Null, WfValue::Uuid),
+                    ),
                 ])));
             }
             return Ok(None);
@@ -366,6 +402,8 @@ fn approval_state(current: Option<&str>) -> Arc<Mutex<FakeState>> {
     }))
 }
 
+const MEMBER: Uuid = Uuid::from_u128(1);
+
 fn service(state: &Arc<Mutex<FakeState>>) -> GenericWorkflowService<FakeClient> {
     GenericWorkflowService::new(FakeClient {
         state: state.clone(),
@@ -378,8 +416,8 @@ fn delegation() -> DelegationContext {
         entity_id: Uuid::new_v4(),
         domain: "recruiting".to_string(),
         entity_table: "candidate".to_string(),
-        from_actor_id: Uuid::new_v4(),
-        to_actor_id: Uuid::new_v4(),
+        approver: Approver::system(),
+        to_actor_id: MEMBER,
         correlation_id: Uuid::new_v4(),
         reason: None,
         session_user_id: None,
@@ -393,7 +431,7 @@ fn approval(decision: ApprovalDecision) -> ApprovalContext {
         entity_id: Uuid::new_v4(),
         domain: "recruiting".to_string(),
         entity_table: "candidate".to_string(),
-        actor_id: Uuid::new_v4(),
+        approver: Approver::system(),
         decision,
         correlation_id: Uuid::new_v4(),
         idempotency_key: None,
@@ -471,6 +509,7 @@ async fn deciding_without_a_pending_approval_is_the_callers_error() {
 #[tokio::test]
 async fn a_delegation_names_the_step_the_record_waits_for() {
     let state = approval_state(Some("pending_approval:active->closed"));
+    state.lock().unwrap().member = Some(MEMBER);
     service(&state).delegate(delegation()).await.unwrap();
     let state = state.lock().unwrap();
     let awaited = state.steps[1].0;
@@ -482,12 +521,186 @@ async fn a_delegation_names_the_step_the_record_waits_for() {
     );
 }
 
+// ── Who may decide (issue #1137) ──────────────────────────────────────────
+
+const REQUESTER: Uuid = Uuid::from_u128(2);
+const CALLER: Uuid = Uuid::from_u128(3);
+const HIERARCHY: &[&str] = &["owner", "manager", "member", "employee"];
+
+/// A caller with an organization role; `own` allows approving one's own
+/// request for the awaited transition.
+fn person(id: Uuid, role: &str, own: bool) -> Approver {
+    Approver {
+        id,
+        authority: ApprovalAuthority::Role(role.to_string()),
+        policy: ApprovalPolicy {
+            roles_hierarchy: HIERARCHY,
+            own_approval: if own { &[("active", "closed")] } else { &[] },
+        },
+    }
+}
+
+/// The HTTP status of approving, rejecting and delegating as `approver`, each
+/// on its own record that waits for a manager. Nothing is written when it is
+/// refused.
+async fn answers(approver: &Approver, delegate: Option<Uuid>) -> [u16; 3] {
+    let mut statuses = [0; 3];
+    for (i, status) in statuses.iter_mut().enumerate() {
+        let state = approval_state(Some("pending_approval:active->closed"));
+        {
+            let mut state = state.lock().unwrap();
+            state.requested_by = Some(REQUESTER);
+            state.delegate = delegate;
+            state.member = Some(MEMBER);
+        }
+        let service = service(&state);
+        let approver = approver.clone();
+        let result = match i {
+            0 | 1 => {
+                let decision = [ApprovalDecision::Approved, ApprovalDecision::Rejected][i];
+                let ctx = ApprovalContext {
+                    approver,
+                    ..approval(decision)
+                };
+                service.approval_action(ctx).await.map(|_| ())
+            }
+            _ => {
+                let ctx = DelegationContext {
+                    approver,
+                    ..delegation()
+                };
+                service.delegate(ctx).await
+            }
+        };
+        *status = result.as_ref().map_or_else(|e| e.http().0, |()| 200);
+        let state = state.lock().unwrap();
+        assert_eq!(state.committed, result.is_ok());
+        assert_eq!(state.executed.is_empty(), result.is_err());
+    }
+    statuses
+}
+
+#[tokio::test]
+async fn the_approval_rules() {
+    const YES: [u16; 3] = [200; 3];
+    const NO: [u16; 3] = [403; 3];
+    const WITHDRAW_ONLY: [u16; 3] = [403, 200, 403];
+
+    let cases = [
+        (
+            "the step's role",
+            person(CALLER, "manager", false),
+            None,
+            YES,
+        ),
+        ("a higher role", person(CALLER, "owner", false), None, YES),
+        ("a lower role", person(CALLER, "member", false), None, NO),
+        ("an agent key", person(CALLER, "api_key", false), None, NO),
+        (
+            "a delegate",
+            person(CALLER, "employee", false),
+            Some(CALLER),
+            YES,
+        ),
+        (
+            "someone else's delegate",
+            person(CALLER, "employee", false),
+            Some(MEMBER),
+            NO,
+        ),
+        (
+            "the requester",
+            person(REQUESTER, "owner", false),
+            None,
+            WITHDRAW_ONLY,
+        ),
+        (
+            "the requester, without the role",
+            person(REQUESTER, "employee", false),
+            None,
+            WITHDRAW_ONLY,
+        ),
+        (
+            "the requester, as a delegate",
+            person(REQUESTER, "employee", false),
+            Some(REQUESTER),
+            WITHDRAW_ONLY,
+        ),
+        (
+            "the requester, where the chain allows it",
+            person(REQUESTER, "manager", true),
+            None,
+            YES,
+        ),
+        (
+            "the requester, where the chain allows it but the role does not",
+            person(REQUESTER, "member", true),
+            None,
+            WITHDRAW_ONLY,
+        ),
+        ("the system or a bypass key", Approver::system(), None, YES),
+    ];
+    for (who, approver, delegate, wanted) in cases {
+        assert_eq!(answers(&approver, delegate).await, wanted, "{who}");
+    }
+}
+
+#[tokio::test]
+async fn a_step_goes_to_a_member_who_did_not_ask_for_it() {
+    for (to, own, wanted) in [
+        (CALLER, false, Some(422)),
+        (REQUESTER, false, Some(422)),
+        (REQUESTER, true, None),
+    ] {
+        let state = approval_state(Some("pending_approval:active->closed"));
+        {
+            let mut state = state.lock().unwrap();
+            state.requested_by = Some(REQUESTER);
+            state.member = Some(REQUESTER);
+        }
+        let result = service(&state)
+            .delegate(DelegationContext {
+                approver: person(MEMBER, "manager", own),
+                to_actor_id: to,
+                ..delegation()
+            })
+            .await;
+        assert_eq!(result.err().map(|e| e.http().0), wanted, "{to} {own}");
+    }
+}
+
+/// The request remembers who asked, and a timer's request forgets the last
+/// person who did.
+#[tokio::test]
+async fn asking_for_approval_records_the_requester() {
+    for actor_id in [Some(REQUESTER), None] {
+        let state = approval_state(Some("draft"));
+        service(&state)
+            .transition(TransitionContext {
+                actor_id,
+                ..ctx("active")
+            })
+            .await
+            .unwrap();
+        let state = state.lock().unwrap();
+        let recorded = match &state.parked[3] {
+            WfParam::Str(id) => Some(id.parse().unwrap()),
+            WfParam::Null("text") => None,
+            other => panic!("unexpected requester: {other:?}"),
+        };
+        assert_eq!(recorded, actor_id);
+    }
+}
+
 #[test]
 fn each_error_has_its_http_answer() {
     let text = || "x".to_string();
     let answers = [
         (WorkflowError::NotFound, 404),
         (WorkflowError::NoPendingApproval, 409),
+        (WorkflowError::ApproverRoleRequired { role: text() }, 403),
+        (WorkflowError::OwnRequest, 403),
+        (WorkflowError::InvalidDelegate("x"), 422),
         (WorkflowError::AlreadyTerminal, 409),
         (WorkflowError::ConcurrentModification, 409),
         (WorkflowError::IdempotencyConflict { key: Uuid::nil() }, 409),

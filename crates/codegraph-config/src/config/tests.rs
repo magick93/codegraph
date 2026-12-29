@@ -1157,3 +1157,48 @@ fn separation_of_duties_rules_parse_and_bad_ones_are_refused() {
         assert!(error.contains(reason), "{rule}: {error}");
     }
 }
+
+#[test]
+fn an_approval_step_names_a_ranked_role() {
+    let parse = |rbac: &str, chain: &str| {
+        parse_domain_config_str(&format!(
+            r#"{rbac}
+[domains.hr]
+label = "HR"
+schema_dir = "hr"
+postgres_schema = "hr"
+[domains.hr.entity_config.LeaveType.workflow]
+status_field = "status"
+states = ["Draft", "Approved"]
+initial_state = "Draft"
+[domains.hr.entity_config.LeaveType.workflow.approval_chains.lead]
+from = "Draft"
+to = "Approved"
+{chain}
+steps = [{{ role = "manager" }}, {{ role = "team_lead" }}]
+"#
+        ))
+    };
+    let ranked = "[rbac]\nroles_hierarchy = [\"manager\", \"team_lead\"]";
+    for (chain, own) in [("", false), ("allow_own_approval = true", true)] {
+        let config = parse(ranked, chain).expect("both roles are ranked");
+        let workflow = config.domains["hr"].entity_config["LeaveType"]
+            .workflow
+            .as_ref();
+        assert_eq!(
+            workflow.unwrap().approval_chains["lead"].allow_own_approval,
+            own
+        );
+    }
+
+    let error = parse("", "")
+        .expect_err("the default order has no team_lead")
+        .to_string();
+    assert!(
+        error.contains(
+            "[domains.hr.entity_config.LeaveType.workflow.approval_chains.lead] \
+             role \"team_lead\" is not in the [rbac] roles_hierarchy"
+        ),
+        "{error}"
+    );
+}

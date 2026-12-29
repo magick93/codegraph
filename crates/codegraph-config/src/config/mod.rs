@@ -383,6 +383,15 @@ fn validate_rbac_config(config: &DomainConfig) -> Result<(), DomainConfigError> 
 
     for (domain, entry) in &config.domains {
         for (entity, ec) in &entry.entity_config {
+            for (chain, def) in ec.workflow.iter().flat_map(|w| &w.approval_chains) {
+                if let Some(step) = def.steps.iter().find(|s| !hierarchy.contains(&s.role)) {
+                    return Err(DomainConfigError::Invalid(format!(
+                        "[domains.{domain}.entity_config.{entity}.workflow.approval_chains.\
+                         {chain}] role {:?} is not in the [rbac] roles_hierarchy",
+                        step.role
+                    )));
+                }
+            }
             let Some(min_roles) = &ec.permissions.min_roles else {
                 continue;
             };

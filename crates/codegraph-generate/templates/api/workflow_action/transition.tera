@@ -49,7 +49,7 @@ pub async fn transition(
         domain: "{{ domain }}".to_string(),
         entity_table: "{{ module_name }}".to_string(),
         target_state: body.target_state,
-        actor_id: Some(api_key_info.api_key_id),
+        actor_id: Some(actor_id(&api_key_info)),
         correlation_id,
         idempotency_key: body.idempotency_key,
         comment: body.comment,
