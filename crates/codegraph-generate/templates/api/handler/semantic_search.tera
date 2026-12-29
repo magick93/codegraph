@@ -19,7 +19,7 @@ fn default_semantic_limit() -> u64 { 10 }
     operation_id = "{{ domain }}_{{ module_name }}_semantic_search",
     request_body = SemanticSearchRequest,
     responses(
-        (status = 200, description = "OK", body = Vec<{{ entity_name }}Response>),
+        (status = 200, description = "OK", body = {{ entity_name }}MatchesEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers, body), fields(domain = "{{ domain }}", entity = "{{ module_name }}"))]

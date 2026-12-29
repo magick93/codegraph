@@ -57,13 +57,14 @@ async fn db_client(state: &AppState) -> Result<DbClient, AppError> {
         .map_err(|e| AppError::internal(format!("Failed to acquire database client: {e}")))
 }
 
+{% include "integration/catalog_handler_cornucopia/responses.tera" %}
 /// List all available integrations in the catalog.
 #[utoipa::path(
     get,
     path = "/api/{{ project.api_version }}/integrations/catalog",
     tag = "Integrations",
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = CatalogListResponse),
     )
 )]
 pub async fn list_catalog(
@@ -100,7 +101,7 @@ pub async fn list_catalog(
     path = "/api/{{ project.api_version }}/integrations/installations",
     tag = "Integrations",
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = InstallationListResponse),
     )
 )]
 pub async fn list_installations(
@@ -138,24 +139,23 @@ pub async fn list_installations(
     Ok(Json(serde_json::json!({ "data": items })))
 }
 
-/// Install an integration for the current tenant.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct InstallRequest {
     pub catalog_id: String,
     pub settings: Option<serde_json::Value>,
-    /// Optional HMAC-SHA256 signing secret for event delivery (issue #511,
-    /// provisionable via the API since #552 — no raw SQL). NULL/omitted ⇒
-    /// unsigned delivery.
+    /// Optional HMAC-SHA256 signing secret for event delivery. Null or omitted
+    /// means unsigned delivery.
     pub signing_secret: Option<String>,
 }
 
+/// Install an integration for the current tenant.
 #[utoipa::path(
     post,
     path = "/api/{{ project.api_version }}/integrations/installations",
     tag = "Integrations",
     request_body = InstallRequest,
     responses(
-        (status = 201, description = "Created"),
+        (status = 201, description = "Created", body = NewInstallationResponse),
         (status = 404, description = "Not found"),
     )
 )]
@@ -263,7 +263,7 @@ pub async fn uninstall_integration(
     tag = "Integrations",
     params(("id" = String, Path, description = "Catalog entry ID")),
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = CatalogEntryResponse),
         (status = 404, description = "Not found"),
     )
 )]
@@ -308,7 +308,7 @@ pub async fn get_catalog_entry(
     tag = "Integrations",
     params(("id" = Uuid, Path, description = "Installation ID")),
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = InstallationResponse),
         (status = 404, description = "Not found"),
     )
 )]
@@ -362,9 +362,9 @@ pub async fn get_installation(
     path = "/api/{{ project.api_version }}/integrations/installations/{id}/settings",
     tag = "Integrations",
     params(("id" = Uuid, Path, description = "Installation ID")),
-    request_body(content = serde_json::Value, description = "The settings to merge"),
+    request_body(content = std::collections::HashMap<String, serde_json::Value>, description = "The settings to merge"),
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = InstallationSettingsResponse),
         (status = 404, description = "Not found"),
     )
 )]
@@ -406,17 +406,16 @@ pub async fn update_installation_settings(
     Ok(Json(serde_json::json!({ "data": { "id": installation_id.to_string(), "settings": body } })))
 }
 
-/// Provision (or clear) the HMAC signing secret for an installation
-/// (issue #511 rider, API-provisionable since #552 — no raw SQL). The
-/// dispatcher SELECTs `i.signing_secret` fresh on every dispatch, so the
-/// next dispatch picks the new value up. The secret itself is never
-/// echoed back.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct SigningSecretRequest {
     /// The new secret, or null to clear it (unsigned delivery).
     pub signing_secret: Option<String>,
 }
 
+/// Provision (or clear) the HMAC signing secret for an installation.
+///
+/// The next delivery uses the new value. The secret itself is never echoed
+/// back.
 #[utoipa::path(
     put,
     path = "/api/{{ project.api_version }}/integrations/installations/{id}/signing-secret",
@@ -424,7 +423,7 @@ pub struct SigningSecretRequest {
     request_body = SigningSecretRequest,
     params(("id" = Uuid, Path, description = "Installation ID")),
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = SigningSecretResponse),
         (status = 404, description = "Not found"),
     )
 )]
@@ -468,7 +467,7 @@ pub async fn set_signing_secret(
     path = "/api/{{ project.api_version }}/integrations/extension-points",
     tag = "Integrations",
     responses(
-        (status = 200, description = "OK"),
+        (status = 200, description = "OK", body = ExtensionPointListResponse),
     )
 )]
 pub async fn list_extension_points(

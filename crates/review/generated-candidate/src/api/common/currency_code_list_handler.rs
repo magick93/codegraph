@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One CurrencyCodeList.
+#[derive(utoipa::ToSchema)]
+pub struct CurrencyCodeListEnvelope {
+    pub data: crate::domain::common::currency_code_list::dto_response::CurrencyCodeListResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One CurrencyCodeList with its links.
+#[derive(utoipa::ToSchema)]
+pub struct CurrencyCodeListLinkedEnvelope {
+    pub data: crate::domain::common::currency_code_list::dto_response::CurrencyCodeListLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of CurrencyCodeList records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct CurrencyCodeListListEnvelope {
+    pub data: Vec<crate::domain::common::currency_code_list::dto_response::CurrencyCodeListResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more CurrencyCodeList records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single CurrencyCodeList object or an array of CurrencyCodeList objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = CurrencyCodeListResponse),
+        (status = 201, description = "Single item created", body = CurrencyCodeListEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "CurrencyCodeList",
     responses(
-        (status = 200, description = "OK", body = CurrencyCodeListLinkedResponse),
+        (status = 200, description = "OK", body = CurrencyCodeListLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_currency_code_list_update",
     request_body = UpdateCurrencyCodeListRequest,
     responses(
-        (status = 200, description = "Updated", body = CurrencyCodeListResponse),
+        (status = 200, description = "Updated", body = CurrencyCodeListEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "CurrencyCodeList",
     operation_id = "common_currency_code_list_list",
     responses(
-        (status = 200, description = "OK", body = Vec<CurrencyCodeListResponse>),
+        (status = 200, description = "OK", body = CurrencyCodeListListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "currency_code_list"))]

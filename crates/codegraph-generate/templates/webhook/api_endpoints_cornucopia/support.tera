@@ -45,6 +45,7 @@ pub struct UpdateWebhookEndpoint {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = CreateWebhookSubscription)]
 pub struct CreateSubscription {
     pub event_domain: String,
     pub event_entity: Option<String>,
@@ -53,6 +54,7 @@ pub struct CreateSubscription {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookDeliverySummary)]
 pub struct DeliverySummary {
     pub id: Uuid,
     pub response_status: Option<i32>,
@@ -70,8 +72,8 @@ pub struct WebhookEndpointResponse {
     pub headers: serde_json::Value,
     pub is_active: bool,
     pub last_delivery: Option<DeliverySummary>,
-    /// The HMAC signing secret, present ONLY on the create response (issue
-    /// #1080): it is shown once, and every read omits it.
+    /// The HMAC signing secret, present ONLY on the create response: it is
+    /// shown once, and every read omits it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -79,6 +81,7 @@ pub struct WebhookEndpointResponse {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookSubscriptionResponse)]
 pub struct SubscriptionResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -91,6 +94,7 @@ pub struct SubscriptionResponse {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookDeliveryResponse)]
 pub struct DeliveryResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -102,6 +106,24 @@ pub struct DeliveryResponse {
     pub delivered_at: Option<chrono::DateTime<chrono::Utc>>,
     pub next_retry_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The error body of the webhook API: the text only.
+#[derive(utoipa::ToSchema)]
+pub struct WebhookError {
+    pub error: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct WebhookSecret {
+    /// The new signing secret. It is shown only here.
+    pub secret: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct WebhookRetry {
+    /// `queued_for_retry`.
+    pub status: String,
 }
 
 type ApiError = (StatusCode, Json<serde_json::Value>);

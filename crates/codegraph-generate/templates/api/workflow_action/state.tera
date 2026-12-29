@@ -14,7 +14,7 @@
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_workflow_state",
     responses(
-        (status = 200, description = "OK", body = WorkflowStateResponse),
+        (status = 200, description = "OK", body = {% if machine %}WorkflowMachineStateEnvelope{% else %}WorkflowStateEnvelope{% endif %}),
         (status = 404, description = "Not found"),
     )
 )]

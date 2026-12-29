@@ -116,10 +116,11 @@ mod own {
         }
     }
 
+{% include "api/openapi_errors.tera" %}
     #[derive(OpenApi)]
     #[openapi(
         info(title = "{{ gateway_name }}", version = "{{ project.api_version }}"),
-        modifiers(&ApiKeySecurity),
+        modifiers(&ApiKeySecurity, &ErrorResponses),
         security(("ApiKeyAuth" = [])),
         paths(
 {% if gateway_auth_routes %}            crate::auth_routes::whoami,

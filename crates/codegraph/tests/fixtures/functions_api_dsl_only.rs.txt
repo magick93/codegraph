@@ -14,6 +14,16 @@ use utoipa::ToSchema;
 
 use crate::app_state::AppState;
 
+/// What a modeled function answers when its body did not transpile.
+#[derive(ToSchema)]
+#[schema(as = FunctionNotImplemented)]
+pub struct FunctionNotImplemented {
+    /// `not_implemented`.
+    pub error: String,
+    pub function: String,
+    pub hint: String,
+}
+
 /// 501 payload naming the function and the gap.
 fn not_implemented(function: &str, hint: &str) -> (StatusCode, Json<serde_json::Value>) {
     (
@@ -59,7 +69,6 @@ pub struct SurchargeForResponse {
     request_body(content = SurchargeForRequest),
     responses(
         (status = 200, description = "Function result", body = SurchargeForResponse),
-        (status = 501, description = "Function not implemented (partial transpilation or awaiting hand-owned provider)"),
     ),
 )]
 #[tracing::instrument(skip(state, body), fields(domain = "store", function = "SurchargeFor"))]

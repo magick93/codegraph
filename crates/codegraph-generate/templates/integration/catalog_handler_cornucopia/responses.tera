@@ -1,0 +1,130 @@
+// The response bodies as the handlers send them. Documentation only.
+
+/// An integration of the catalog.
+#[derive(utoipa::ToSchema)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub extension_point_id: String,
+    pub tier: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct CatalogListResponse {
+    pub data: Vec<CatalogEntry>,
+}
+
+/// An integration with what it needs and touches.
+#[derive(utoipa::ToSchema)]
+pub struct CatalogEntryDetail {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub extension_point_id: String,
+    pub tier: String,
+    pub categories: serde_json::Value,
+    pub markets: serde_json::Value,
+    pub config_schema: serde_json::Value,
+    pub permissions: serde_json::Value,
+    pub data_flows: serde_json::Value,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct CatalogEntryResponse {
+    pub data: CatalogEntryDetail,
+}
+
+/// An integration the organization installed.
+#[derive(utoipa::ToSchema)]
+pub struct Installation {
+    pub id: Uuid,
+    pub catalog_id: String,
+    pub extension_point_id: String,
+    pub status: String,
+    pub installed_at: String,
+    pub name: String,
+    pub vendor: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct InstallationListResponse {
+    pub data: Vec<Installation>,
+}
+
+/// An installation with its settings and its catalog entry's facts.
+#[derive(utoipa::ToSchema)]
+pub struct InstallationDetail {
+    pub id: Uuid,
+    pub catalog_id: String,
+    pub extension_point_id: String,
+    pub status: String,
+    pub installed_at: String,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub tier: String,
+    pub config_schema: serde_json::Value,
+    pub permissions: serde_json::Value,
+    pub data_flows: serde_json::Value,
+    pub settings: serde_json::Value,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct InstallationResponse {
+    pub data: InstallationDetail,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct NewInstallation {
+    pub id: Uuid,
+    pub status: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct NewInstallationResponse {
+    pub data: NewInstallation,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct InstallationSettings {
+    pub id: Uuid,
+    /// The settings that were merged in.
+    pub settings: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct InstallationSettingsResponse {
+    pub data: InstallationSettings,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct SigningSecretState {
+    pub id: Uuid,
+    /// Whether deliveries are signed now.
+    pub signing_secret_set: bool,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct SigningSecretResponse {
+    pub data: SigningSecretState,
+}
+
+/// A place in the application an integration can plug into.
+#[derive(utoipa::ToSchema)]
+pub struct ExtensionPoint {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub cardinality: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct ExtensionPointListResponse {
+    pub data: Vec<ExtensionPoint>,
+}

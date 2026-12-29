@@ -307,7 +307,7 @@ fn render_restore(
     let cap = &holders.name;
     format!(
         "\n{helper}\n\n\
-         /// Restore a soft-deleted {entity_name} (issue #1049).\n\
+         /// Restore a soft-deleted {entity_name}.\n\
          #[utoipa::path(\n\
          \x20   post,\n\
          \x20   path = \"{path}\",\n\
@@ -376,7 +376,7 @@ fn render_purge(
     let cap = &holders.name;
     format!(
         "\n{helper}\n\n\
-         /// Hard-delete a soft-deleted {entity_name} (issue #1049).\n\
+         /// Hard-delete a soft-deleted {entity_name}.\n\
          #[utoipa::path(\n\
          \x20   delete,\n\
          \x20   path = \"{path}\",\n\

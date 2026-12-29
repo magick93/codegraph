@@ -15,11 +15,10 @@
     operation_id = "{{ domain }}_{{ module_name }}_workflow_transition",
     request_body = TransitionRequest,
     responses(
-        (status = 200, description = "Transitioned", body = WorkflowStateResponse),
-        (status = 202, description = "Accepted (approval required)"),
-        (status = 400, description = "Invalid transition"),
+        (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
         (status = 404, description = "Not found"),
-        (status = 409, description = "Conflict"),
+        (status = 409, description = "The current state has no such transition"),
+        (status = 501, description = "The transition names a guard the application does not implement"),
     )
 )]
 pub async fn transition(

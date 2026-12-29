@@ -732,6 +732,7 @@ async fn service_op_route(
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        doc: Default::default(),
         decision_calls,
     };
     finish_route(
@@ -1749,6 +1750,7 @@ async fn child_op_routes(
                     exec_in_block: String::new(),
                     in_block: String::new(),
                     job_fns: String::new(),
+                    doc: Default::default(),
                 };
                 super::separation::attach_to_root(&mut route, &ctx, parent_title).await?;
                 // Issue #778: the pre-rendered execution body (a child op

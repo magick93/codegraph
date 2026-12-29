@@ -18,31 +18,33 @@ fn service_op_not_implemented(reason: impl Into<String>) -> AppError {
 {%- if manual_context_block | default(value="") | length > 0 %}
 {{ manual_context_block }}
 {%- endif %}
+
+/// An operation's optional JSON body. The alias keeps utoipa from documenting
+/// it as an untyped body: each operation names the type it reads.
+type ActionBody = Option<Json<serde_json::Value>>;
 {% for op in service_ops %}
 {{ op.authorize_fn | default(value="") }}
-{% if op.execution.kind == "composite" %}/// The request body of composite service operation `{{ op.op_name }}`
-/// (issue #1104): one key per step, each the step's input boundary. A
-/// member a step binds from an earlier step's record is filled by the
-/// server and must be left out.
+{% if op.execution.kind == "composite" %}/// One input per step. A member the server fills from an earlier step's
+/// record must be left out.
 #[derive(utoipa::ToSchema)]
 pub struct {{ op.execution.plan.request_struct }} {
 {% for step in op.execution.plan.steps %}    /// The input of step `{{ step.label }}`{% if step.bindings %} (filled by the server:{% for b in step.bindings %} `{{ b.member }}` from `{{ b.from }}`{% endfor %}){% endif %}.
     #[schema(rename = "{{ step.key }}")]
     pub {{ step.local }}: {{ step.request_body }},
 {% endfor %}}
-{% endif %}/// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
-/// #590): `{% if op.execution.kind == "sql_read" %}QUERY …/actions/{% elif op.execution.kind == "evaluate" %}QUERY …/{id}/actions/{% else %}POST …/{id}/actions/{% endif %}{{ op.snake }}` — the IFML action button's
-/// wire shape (#559) with the actor policy enforced server-side. Child
-/// entities nest the route under the parent and load the record through
-/// the parent-scoped read (WS4).{% if op.execution.kind == "child_op" %}
-///
-/// Aggregate child operation (issue #661): declared by the root's
-/// `children {{ op.service }} {{ '{' }} … => {{ op.execution.feature }}.{{ op.execution.action }} }`
-/// block, lowered against the CHILD's command plane through the parent's
-/// aggregate path — `add` creates and links one element (collection route),
-/// `save`/`remove` act on the parent-scoped element.{% endif %}
+{% endif %}{{ op.doc.types }}// Service operation `{{ op.op_name }}` (service `{{ op.service }}`, issue
+// #590): the IFML action button's wire shape (#559) with the actor policy
+// enforced server-side. A child entity nests the route under its parent and
+// loads the record through the parent-scoped read.{% if op.execution.kind == "child_op" %}
+//
+// Aggregate child operation (issue #661): declared by the root's
+// `children {{ op.service }} {{ '{' }} … => {{ op.execution.feature }}.{{ op.execution.action }} }` block and run against the CHILD's command
+// plane: `add` creates and links one element, `save`/`remove` act on the
+// parent-scoped element.{% endif %}
+/// {{ op.doc.summary }}
 #[utoipa::path(
     post,
+    tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_action_{{ op.snake }}",
 {% if role == "child" %}
 {% if op.execution.kind == "child_op" and op.execution.action == "add" %}
@@ -75,7 +77,6 @@ pub struct {{ op.execution.plan.request_struct }} {
 {% if op.execution.kind == "sql_read" %}    // Served on the HTTP QUERY method (issue #977) and on POST: OpenAPI 3.1
     // has no `query` operation, so `post` is what a generated client calls.
     extensions(("x-http-method" = json!("QUERY"))),
-    request_body(content = serde_json::Value, description = "The checked SQL read model's parameters, by name"),
 {% endif %}{% else %}
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/actions/{{ op.snake }}",
     params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
@@ -83,88 +84,9 @@ pub struct {{ op.execution.plan.request_struct }} {
     // and on POST, which is what a generated client calls.
     extensions(("x-http-method" = json!("QUERY"))),
 {% endif %}{% endif %}
-{% if op.execution.kind == "child_op" and op.execution.action == "add" %}
-{% if op.execution.payload %}
-    request_body(content = {{ op.execution.payload.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary payload"),
-{% else %}
-    request_body(content = Create{{ entity_name }}Body, description = "The child element to add"),
-{% endif %}
-{% endif %}
-{% if op.execution.kind == "create" %}
-    request_body(content = {{ op.execution.plan.request_body | default(value="serde_json::Value") }}, description = "The modeled DTO boundary create body"),
-{% endif %}{% if op.execution.kind == "composite" %}
-    request_body(content = {{ op.execution.plan.request_struct }}, description = "One input per step of the composite operation"),
-{% endif %}{% if op.execution.kind == "contained_add" %}
-    request_body(content = {{ op.execution.request_type }}, description = "The {{ op.execution.feature }} row to add"),
-{% endif %}
-{% if op.execution.kind == "body" and op.execution.plan.params | length == 1 and op.execution.plan.params[0].direct_body %}
-    request_body(content = {{ op.execution.plan.params[0].request_body }}, description = "The modeled DTO boundary request body"),
-{% endif %}
-    responses(
-{% if op.execution.kind == "composite" %}
-        (status = 201, description = "Created: one record per step, keyed by step", body = serde_json::Value),
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 409, description = "A step conflicts with a stored record; nothing was written"),
-        (status = 422, description = "Invalid request body, or a failed validation; nothing was written"),
-{% elif op.execution.kind == "create" %}
-        (status = 201, description = "Created", body = {{ entity_name }}Response),
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 422, description = "Invalid request body, or a failed validation"),
-{% if create_invariant_block | default(value="") | length > 0 %}        (status = 409, description = "Denied by a design invariant (INVARIANT_VIOLATION)"),
-{% endif %}{% elif op.execution.kind == "projection_read" %}
-{% if op.execution.plan.collection %}
-        (status = 200, description = "The projection over the session's collection", body = [{{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.projection }}]),
-{% else %}
-        (status = 200, description = "The projection over the loaded record", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.projection }}),
-{% endif %}
-        (status = 403, description = "Denied by the actor policy"),
-{% if not op.execution.plan.collection %}        (status = 404, description = "Not found"),
-{% endif %}{% elif op.execution.kind == "sql_read" %}
-{% if op.execution.plan.returns_many %}
-        (status = 200, description = "The checked SQL read model's rows", body = [{{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}]),
-{% else %}
-        (status = 200, description = "The checked SQL read model's row", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
-        (status = 404, description = "The query returned no row"),
-{% endif %}
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 405, description = "Neither the QUERY nor the POST method"),
-        (status = 422, description = "A missing or mistyped parameter"),
-{% elif op.execution.kind == "contained_add" %}
-        (status = 201, description = "The row was added; the reloaded aggregate", body = {{ entity_name }}Response),
-        (status = 403, description = "Denied by the actor policy or the root guard"),
-        (status = 404, description = "Not found"),
-        (status = 422, description = "Invalid row"),
-{% elif op.execution.kind == "evaluate" %}
-        (status = 200, description = "The decision outputs, evaluated without writing", body = {{ project.domain_types_crate }}::dto::{{ op.execution.plan.module }}::{{ op.execution.plan.dto }}),
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 404, description = "Not found"),
-        (status = 405, description = "Neither the QUERY nor the POST method"),
-        (status = 422, description = "A decision failed, or its outputs do not fill the DTO"),
-{% elif op.execution.kind == "manual" and op.execution.background %}
-        (status = 202, description = "Accepted: the operation runs in the background and records its outcome on the record", body = {{ entity_name }}Response),
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 404, description = "Not found"),
-{% else %}
-        (status = 200, description = "Accepted"),
-        (status = 403, description = "Denied by the actor policy"),
-        (status = 404, description = "Not found"),
-{% endif %}
-{% if op.execution.kind == "child_op" %}
-        (status = 422, description = "Invalid child payload"),
-{% endif %}
-{% if op.execution.kind == "update" and (op.execution.state | default(value=false)) and op.invariant_block %}        (status = 409, description = "The transition is not allowed from the current state, or a design invariant denied the write"),
-{% elif op.execution.kind == "update" and (op.execution.state | default(value=false)) %}        (status = 409, description = "The transition is not allowed from the current state"),
-{% elif op.execution.kind == "manual" and op.execution.state %}        (status = 409, description = "The declared transition is not allowed from the current state{% if op.invariant_block %}, or a design invariant denied it{% endif %}"),
-{% elif op.execution.kind == "update" and op.invariant_block %}        (status = 409, description = "Denied by a design invariant (INVARIANT_VIOLATION)"),
-{% endif %}
-{% if op.execution.kind == "seam" %}
-        (status = 501, description = "Operation body not lowered"),
-{% endif %}{% if op.raise_responses %}
-{% for raise in op.raise_responses %}        (status = {{ raise.status }}, description = "The operation raised {{ raise.errors }} (declared `throws`)"),
-{% endfor %}{% endif %}{% if op.execution.kind == "body" %}
-{% for raise in op.execution.plan.responses %}        (status = {{ raise.status }}, description = "The operation body raised {{ raise.errors }}"),
-{% endfor %}{% endif %}
-    )
+{% if op.doc.request_body %}    {{ op.doc.request_body }},
+{% endif %}    responses(
+{{ op.doc.responses }}    )
 )]
 #[tracing::instrument(skip(state, headers, body), fields(domain = "{{ domain }}", entity = "{{ module_name }}", op = "{{ op.snake }}"))]
 pub async fn {{ op.fn_name }}(
@@ -172,24 +94,24 @@ pub async fn {{ op.fn_name }}(
     Extension(api_key_info): Extension<ApiKeyInfo>,
     headers: HeaderMap,
 {% if op.execution.kind == "create" or op.execution.kind == "composite" %}
-    body: Option<Json<serde_json::Value>>,
+    body: ActionBody,
 {% elif op.execution.kind == "child_op" and op.execution.action == "add" %}
 {% if op.execution.payload %}
 {{ path_extractor_child_op_add }}
-    body: Option<Json<serde_json::Value>>,
+    body: ActionBody,
 {% else %}
 {{ path_extractor_child_op_add }}
     CreateBody(body): CreateBody,
 {% endif %}
 {% elif op.execution.kind == "projection_read" and op.execution.plan.collection %}
-    body: Option<Json<serde_json::Value>>,
+    body: ActionBody,
 {% elif op.execution.kind == "sql_read" %}
     method: axum::http::Method,
-    body: Option<Json<serde_json::Value>>,
+    body: ActionBody,
 {% else %}
 {% if op.execution.kind == "evaluate" %}    method: axum::http::Method,
 {% endif %}{{ path_extractor_item_named }}
-    body: Option<Json<serde_json::Value>>,
+    body: ActionBody,
 {% endif %}
 ) -> Result<axum::response::Response, AppError> {
 {% if op.execution.kind == "sql_read" or op.execution.kind == "evaluate" %}    // A checked SQL read (issue #977) or a decision evaluation (#980) is

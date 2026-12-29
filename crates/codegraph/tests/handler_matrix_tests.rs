@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 use codegraph::generate::ProjectConfig;
 use codegraph::generate::api::include_path::{IncludeSegment, ResolvedIncludePath};
 use codegraph::generate::api::include_plan::{IncludePlanCtx, build_include_plan};
+use codegraph::generate::ddd::service_ops::operation_doc;
 use codegraph::generate::ddd::service_ops::render::render_execution_block;
 use codegraph::generate::ddd::service_ops::{ExecutionRenderFacts, ServiceOpRoute};
 use codegraph::generate::profile::PersistenceProvider;
@@ -831,6 +832,7 @@ fn with_execution_blocks(ctx: &mut Value) {
             route.create_invariant_block = create_invariant_block.clone();
         }
         op["execution_block"] = serde_json::json!(render_execution_block(&route));
+        op["doc"] = serde_json::json!(operation_doc(&route));
     }
 }
 
@@ -1133,6 +1135,7 @@ fn cases() -> Vec<Case> {
         {
             "name": "Reopen",
             "snake": "reopen",
+            "return_type": "bool",
             "params": [
                 { "name": "reason", "rust_type": "String" },
                 { "name": "priority", "rust_type": "i32" },
@@ -1141,6 +1144,7 @@ fn cases() -> Vec<Case> {
         {
             "name": "Touch",
             "snake": "touch",
+            "return_type": "bool",
             "params": [],
         },
     ]);

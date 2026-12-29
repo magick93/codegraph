@@ -84,6 +84,7 @@ pub(crate) use composite::step_operation;
 pub mod contained;
 mod create_shape;
 mod direct_load;
+mod doc;
 mod entity_facts;
 mod execution;
 mod injected_guard;
@@ -108,6 +109,7 @@ mod predicate_tests;
 mod tests;
 
 pub use background::{BackgroundPlan, JobTarget, background_config_refusals, job_targets};
+pub use doc::{OperationDoc, operation_doc};
 pub use execution::RouteShape;
 pub use projection::projection_shape_candidate_public;
 pub use routes::{BodyRenderContext, routes_for_entity};

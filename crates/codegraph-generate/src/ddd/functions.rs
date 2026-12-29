@@ -199,8 +199,8 @@ impl DomainGenerator for FunctionsGenerator {
         let partial: HashSet<String> = surfaces
             .iter()
             .filter(|s| {
-                implementation(s) != FunctionImplementation::Manual
-                    && implementation(s) != FunctionImplementation::Sql
+                // Only a `dsl` function runs its modeled body here (issue #1134).
+                implementation(s) == FunctionImplementation::Dsl
                     && is_http(s)
                     && surface_is_partial(s, &surfaces, project)
             })
@@ -249,8 +249,8 @@ impl DomainGenerator for FunctionsGenerator {
             });
         }
         if (!manual.is_empty() || !external.is_empty()) && !manual_present {
-            let manual_imports =
-                fn_imports(&manual.iter().chain(external.iter()).collect::<Vec<_>>());
+            // The external hook names only the wire structs of `mod.rs`.
+            let manual_imports = fn_imports(&manual.iter().collect::<Vec<_>>());
             files.push(GeneratedFile {
                 path: manual_rs,
                 content: emit_manual_stub(domain, &manual, &external, &manual_imports),
@@ -284,6 +284,9 @@ impl DomainGenerator for FunctionsGenerator {
         } else {
             render_function_session(tera, project, domain)?
         };
+        // The types the sql trait and the external wire structs name.
+        let mut module_imports = fn_imports(&external.iter().collect::<Vec<_>>());
+        module_imports.extend(crate::ddd::functions_sql::codelist_imports(&sql_plans));
         files.push(GeneratedFile {
             path: module_dir.join("functions").join("mod.rs"),
             content: emit_functions_module(
@@ -298,6 +301,7 @@ impl DomainGenerator for FunctionsGenerator {
                     has_generated: !generated.is_empty(),
                 },
                 &session,
+                &module_imports,
             ),
         });
 
@@ -573,6 +577,7 @@ fn emit_functions_module(
     project: &ProjectConfig,
     flags: ModuleFlags,
     session: &str,
+    imports: &BTreeSet<String>,
 ) -> String {
     let ModuleFlags {
         manual_present,
@@ -596,6 +601,15 @@ fn emit_functions_module(
     );
     wln!(code, "//! (regeneration never overwrites it).");
     wln!(code);
+    if !external.is_empty() {
+        wln!(code, "use serde::{{Deserialize, Serialize}};");
+    }
+    for path in imports {
+        wln!(code, "use {path};");
+    }
+    if !external.is_empty() || !imports.is_empty() {
+        wln!(code);
+    }
     if has_generated {
         wln!(code, "pub mod generated;");
         wln!(code, "pub use generated::*;");
@@ -613,7 +627,8 @@ fn emit_functions_module(
         emit_external_surface(&mut code, external, project);
     }
 
-    if manual.is_empty() {
+    // `manual.rs` carries the hand-owned bodies and the external client.
+    if manual.is_empty() && external.is_empty() {
         return code.into_string();
     }
 
@@ -628,6 +643,9 @@ fn emit_functions_module(
         }
     );
     wln!(code, "pub use manual::*;");
+    if manual.is_empty() {
+        return code.into_string();
+    }
     wln!(code);
     emit_function_context(&mut code, project, session);
     wln!(code);
@@ -865,7 +883,11 @@ fn emit_external_hook(code: &mut CodeWriter, external: &[FunctionSurface]) {
                 "        response.error_for_status().map_err(|e| format!(\"{fn} failed: {{e}}\"))?;",
                 fn = function.fn_name,
             );
-            wln!(code, "        Ok(())");
+            wln!(
+                code,
+                "        Ok({Response} {{}})",
+                Response = response_struct(&function.node.name),
+            );
         }
         wln!(code, "    }}");
     }
@@ -1428,10 +1450,17 @@ fn emit_function_endpoint(
             "        (status = 500, description = \"The function failed\", body = crate::error::ErrorResponse),"
         );
     }
-    wln!(
-        code,
-        "        (status = 501, description = \"Function not implemented (partial transpilation or awaiting hand-owned provider)\"),"
-    );
+    let not_implemented = match (can_fail, partial) {
+        (true, _) => Some("crate::error::ErrorResponse"),
+        (false, true) => Some("FunctionNotImplemented"),
+        (false, false) => None,
+    };
+    if let Some(body) = not_implemented {
+        wln!(
+            code,
+            "        (status = 501, description = \"The function is not implemented\", body = {body}),"
+        );
+    }
     wln!(code, "    ),");
     wln!(code, ")]");
     wln!(
@@ -1567,6 +1596,9 @@ fn emit_function_endpoint(
         wln!(code, "        )),");
         wln!(code, "    }}");
     } else if external {
+        if function.args.is_empty() {
+            wln!(code, "    let _ = body;");
+        }
         let env_var = format!("{}_SERVICE_BASE_URL", domain.to_uppercase());
         let field_inits = function
             .args
@@ -1618,6 +1650,13 @@ fn emit_function_endpoint(
         wln!(code, "        )),");
         wln!(code, "    }}");
     } else if sql {
+        if function.args.is_empty() {
+            wln!(code, "    let _ = body;");
+        }
+        wln!(
+            code,
+            "    use crate::domain::{domain}::functions::SqlFnImpls;"
+        );
         wln!(
             code,
             "    let provider = crate::domain::{domain}::functions::DefaultSqlImpls;",

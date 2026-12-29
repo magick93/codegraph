@@ -887,6 +887,10 @@ pub struct ServiceOpRoute {
     /// (issue #1115): `{fn}_job` and `{fn}_failed`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub job_fns: String,
+    /// What the OpenAPI document says about the operation. Filled with
+    /// [`Self::execution_block`].
+    #[serde(default)]
+    pub doc: super::doc::OperationDoc,
 }
 
 /// The compact injected-scope guard facts the hurl contract's planner

@@ -25,10 +25,11 @@ impl Modify for ApiKeySecurity {
     }
 }
 
+{% include "api/openapi_errors.tera" %}
 #[derive(OpenApi)]
 #[openapi(
     info(title = "{{ gateway_name }}", version = "{{ project.api_version }}"),
-    modifiers(&ApiKeySecurity),
+    modifiers(&ApiKeySecurity, &ErrorResponses),
     paths(
         crate::auth_routes::whoami,
         crate::auth_routes::memberships,

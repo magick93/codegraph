@@ -22,3 +22,5 @@ impl Modify for ApiKeySecurity {
         );
     }
 }
+
+{% include "api/openapi_errors.tera" %}

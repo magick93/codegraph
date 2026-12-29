@@ -26,7 +26,7 @@
 {% endif %}
     tag = "{{ tag }}",
     responses(
-        (status = 200, description = "OK", body = {% if has_include %}{{ entity_name }}WithIncludeResponse{% else %}{{ entity_name }}LinkedResponse{% endif %}),
+        (status = 200, description = "OK", body = {% if has_include %}{{ entity_name }}WithIncludeResponse{% else %}{{ entity_name }}LinkedEnvelope{% endif %}),
         (status = 404, description = "Not found"),
 {% if read_guarded %}        (status = 403, description = "Denied by an eligibility rule"),
 {% endif %}    )

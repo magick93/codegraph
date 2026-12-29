@@ -119,6 +119,8 @@ jobs:
               cargo test -p codegraph-ops --test authz_contract -- --ignored --nocapture
               cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
               cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
+              cargo test -p codegraph --test rosetta_function_tests -- --ignored --nocapture
+              cargo test -p codegraph --test openapi_mounted_routes_tests -- --ignored --nocapture
           # service_ops_compile_gate (#551 — the depth-2 grandchild surface
           # #629, design invariants #666, injected-scope when #663/#746, …)
           # is ~23 min alone, so it splits by test name. Shard b runs the
@@ -207,7 +209,9 @@ jobs:
     # unchanged): the image creates that role too.
     services:
       postgres:
-        image: public.ecr.aws/supabase/postgres:17.6.1.132
+        # The same image (one digest) as public.ecr.aws, whose anonymous pull
+        # limit failed whole shards ("toomanyrequests: Data limit exceeded").
+        image: ghcr.io/supabase/postgres:17.6.1.132
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_USER: supabase_admin
@@ -267,6 +271,10 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Install psql
         run: scripts/ci/apt-install.sh --if-missing psql postgresql-client
+      # The generated docker-compose.yml names the public.ecr.aws copy: give the
+      # image this job already holds that name too, so the gate pulls nothing.
+      - name: Name the Postgres image as the generated compose file does
+        run: docker tag ghcr.io/supabase/postgres:17.6.1.132 public.ecr.aws/supabase/postgres:17.6.1.132
       - name: Pull RustFS (media runtime gate's S3 store)
         if: matrix.rustfs
         run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a

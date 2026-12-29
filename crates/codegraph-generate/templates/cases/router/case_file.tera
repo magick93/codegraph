@@ -48,7 +48,7 @@ pub fn write_case_file_on(
     view(ctx, case, &updated)
 }
 
-/// Write one case-file item of a case instance (issue #910).
+/// Write one case-file item of a case instance.
 #[utoipa::path(
     put,
     path = "/api/{{ api_version }}/cases/{case}/{id}/case-file/{item}",

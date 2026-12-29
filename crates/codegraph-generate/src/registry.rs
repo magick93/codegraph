@@ -425,7 +425,11 @@ fn platform_generators(ctx: &GeneratorContext<'_>) -> Vec<Box<dyn GlobalGenerato
         Box::new(db::cornucopia_config::CornucopiaConfigGenerator::new(
             output_dir,
         )) as Box<dyn GlobalGenerator>,
-        Box::new(api::openapi::OpenApiGenerator::new(output_dir)) as Box<dyn GlobalGenerator>,
+        Box::new(
+            api::openapi::OpenApiGenerator::new(output_dir)
+                // Issue #1135: documented exactly when mounted.
+                .with_webhooks(webhook_api_mounted(ctx)),
+        ) as Box<dyn GlobalGenerator>,
         Box::new(api::contract::ApiContractIndexGenerator::new(output_dir))
             as Box<dyn GlobalGenerator>,
     ]

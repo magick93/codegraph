@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Code.
+#[derive(utoipa::ToSchema)]
+pub struct CodeEnvelope {
+    pub data: crate::domain::common::code::dto_response::CodeResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One Code with its links.
+#[derive(utoipa::ToSchema)]
+pub struct CodeLinkedEnvelope {
+    pub data: crate::domain::common::code::dto_response::CodeLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Code records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct CodeListEnvelope {
+    pub data: Vec<crate::domain::common::code::dto_response::CodeResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Code records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single Code object or an array of Code objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = CodeResponse),
+        (status = 201, description = "Single item created", body = CodeEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Code",
     responses(
-        (status = 200, description = "OK", body = CodeLinkedResponse),
+        (status = 200, description = "OK", body = CodeLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_code_update",
     request_body = UpdateCodeRequest,
     responses(
-        (status = 200, description = "Updated", body = CodeResponse),
+        (status = 200, description = "Updated", body = CodeEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Code",
     operation_id = "common_code_list",
     responses(
-        (status = 200, description = "OK", body = Vec<CodeResponse>),
+        (status = 200, description = "OK", body = CodeListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "code"))]

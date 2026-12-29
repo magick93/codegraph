@@ -16,8 +16,7 @@
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
-        (status = 400, description = "No pending approval to delegate"),
-        (status = 404, description = "Not found"),
+        (status = 500, description = "No pending approval to delegate, or the delegation failed"),
     )
 )]
 pub async fn delegate(

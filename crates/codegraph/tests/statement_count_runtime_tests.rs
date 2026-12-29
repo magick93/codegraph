@@ -53,6 +53,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use test_framework::axum_server;
+use test_framework::openapi_rules::{Conformance, Exchange};
 use test_framework::personas;
 use test_framework::pgmq::apply_pgmq_band;
 use test_framework::postgres::{GateDb, resolve_base_target};
@@ -164,6 +165,7 @@ const WORKER_DESIGN_MEMBERS: &str = r#"        entity TaskType repository TaskRe
             inject TaskRepository;
             inject decision grade_service;
             grade => TaskRepository.save invokes grade_service;
+            facts => TaskRepository.facts;
         }
 "#;
 
@@ -968,6 +970,7 @@ fn normalize_body(body: &str) -> serde_json::Value {
 
 /// curl with the API key; returns (status, body).
 async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u16, String) {
+    let request = body.map(str::to_string);
     let mut cmd = tokio::process::Command::new("curl");
     cmd.args([
         "-s",
@@ -991,7 +994,32 @@ async fn http(method: &str, url: &str, api_key: &str, body: Option<&str>) -> (u1
     let out = cmd.output().await.expect("spawn curl");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
-    (status.trim().parse().unwrap_or(0), body.to_string())
+    let status = status.trim().parse().unwrap_or(0);
+    record(method, url, request.as_deref(), status, body);
+    (status, body.to_string())
+}
+
+/// The requests of the running leg, checked against its document at the end.
+static EXCHANGES: std::sync::Mutex<Vec<Exchange>> = std::sync::Mutex::new(Vec::new());
+
+fn record(method: &str, url: &str, request: Option<&str>, status: u16, response: &str) {
+    // A sparse fieldset leaves out members the schema requires, which an
+    // OpenAPI document cannot say; the parameter's description does.
+    if url.contains("fields[") {
+        return;
+    }
+    let path = url
+        .splitn(4, '/')
+        .nth(3)
+        .and_then(|rest| rest.split('?').next())
+        .unwrap_or("");
+    EXCHANGES.lock().unwrap().push(Exchange {
+        method: method.to_string(),
+        path: format!("/{path}"),
+        request: request.map(str::to_string),
+        status,
+        response: response.to_string(),
+    });
 }
 
 /// curl with the API key and extra headers; returns (status, ETag, body).
@@ -1002,6 +1030,7 @@ async fn http_versioned(
     if_match: Option<&str>,
     body: Option<&str>,
 ) -> (u16, Option<String>, String) {
+    let request = body.map(str::to_string);
     let mut cmd = tokio::process::Command::new("curl");
     cmd.args([
         "-s",
@@ -1034,7 +1063,9 @@ async fn http_versioned(
         name.eq_ignore_ascii_case("etag")
             .then(|| value.trim().to_string())
     });
-    (status.trim().parse().unwrap_or(0), etag, body.to_string())
+    let status = status.trim().parse().unwrap_or(0);
+    record(method, url, request.as_deref(), status, body);
+    (status, etag, body.to_string())
 }
 
 /// `{"status": …, "body": …}`: an error answer recorded with its status.
@@ -1793,6 +1824,108 @@ async fn drive_decision(
     Ok(())
 }
 
+/// A checked-SQL read, for the document check: the answer, then a 422.
+async fn drive_checked_sql(base: &str, api_key: &str) -> Result<(), String> {
+    let facts = format!("{base}/task/actions/facts");
+    for (body, wanted) in [(r#"{"title":"alpha"}"#, 200), ("{}", 422)] {
+        let (status, answer) = http("POST", &facts, api_key, Some(body)).await;
+        if status != wanted {
+            return Err(format!("facts {body} answered {status}: {answer}"));
+        }
+    }
+    Ok(())
+}
+
+/// The document the leg's app serves: the monolith's own, or the one the
+/// workers' gateway embeds, which the generated dump crate writes.
+async fn served_document(
+    leg: Leg,
+    output: &Path,
+    base: &str,
+    api_key: &str,
+    cornucopia_url: &str,
+) -> Result<serde_json::Value, String> {
+    if !leg.is_worker() {
+        let origin = base.trim_end_matches(&format!("/api/v1/{DOMAIN}"));
+        let (status, body) = http(
+            "GET",
+            &format!("{origin}/api-docs/openapi.json"),
+            api_key,
+            None,
+        )
+        .await;
+        // The document does not describe itself.
+        EXCHANGES.lock().unwrap().pop();
+        return serde_json::from_str(&body).map_err(|e| format!("openapi.json {status}: {e}"));
+    }
+    let workers = output.join("workers");
+    let package = worker_package(output).replace(&format!("-{DOMAIN}"), "-openapi");
+    let out = tokio::process::Command::new("cargo")
+        .args(["run", "--quiet", "-p", &package])
+        .current_dir(&workers)
+        .env("CORNUCOPIA_DATABASE_URL", cornucopia_url)
+        .env("CARGO_TARGET_DIR", leg.target_dir())
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "the OpenAPI dump failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let text =
+        fs::read_to_string(workers.join("gateway/openapi.json")).map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// Every answer the leg gave, checked against the document it serves.
+fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
+    let mut conformance = Conformance::new(document);
+    let mut wrong = std::collections::BTreeSet::new();
+    let exchanges = std::mem::take(&mut *EXCHANGES.lock().unwrap());
+    for mut exchange in exchanges {
+        if leg.is_worker() {
+            // The gateway serves the worker's `/task` as `/api/v1/time/task`.
+            exchange.path = format!("/api/v1/{DOMAIN}{}", exchange.path);
+        }
+        if let Err(e) = conformance.check(&exchange) {
+            wrong.insert(e);
+        }
+    }
+    let mut wanted = vec![
+        ("time_timecard_create", 201),
+        ("time_timecard_get_by_id", 200),
+        ("time_timecard_list", 200),
+        ("time_timecard_update", 200),
+        ("time_document_action_rename", 200),
+        ("time_run_action_calculate", 202),
+    ];
+    if leg.is_worker() {
+        wanted.push(("time_task_action_facts", 200));
+        wanted.push(("time_task_action_grade", 200));
+    }
+    for (id, status) in wanted {
+        if !conformance.checked.contains(&(id.to_string(), status)) {
+            wrong.insert(format!("no {status} of `{id}` was checked"));
+        }
+    }
+    if wrong.is_empty() {
+        println!(
+            "{}: {} kinds of answer match the document",
+            leg.name(),
+            conformance.checked.len()
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "the served document is wrong about:\n{}",
+            wrong.into_iter().collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
 /// The decided `grade` of a decision action's response.
 fn expect_grade(body: &str, grade: &str, why: &str) -> Result<(), String> {
     let value: serde_json::Value =
@@ -1885,6 +2018,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
         )
         .await?;
         let base = api_base(leg, server.port);
+        EXCHANGES.lock().unwrap().clear();
         let reports = async {
             let (mut reports, mut bodies) =
                 drive(leg, &counter, &base, &api_key, &other_org_key).await?;
@@ -1900,6 +2034,11 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
             .drive(&mut reports, &mut bodies)
             .await
             .map_err(|e| format!("hand-written operations: {e}"))?;
+            if leg.is_worker() {
+                drive_checked_sql(&base, &api_key).await?;
+            }
+            let document = served_document(leg, &output, &base, &api_key, &db_url).await?;
+            check_answers(leg, document)?;
             Ok::<_, String>((reports, bodies))
         }
         .await;

@@ -83,7 +83,7 @@ pub async fn read_case(
 
 /// A case's history: every engine event, with the acting session and verb
 /// of the rows a case route appended, plus the audit rows (decision and
-/// task outcomes, dispatcher errors — issue #879).
+/// task outcomes, dispatcher errors).
 #[utoipa::path(
     get,
     path = "/api/{{ api_version }}/cases/{case}/{id}/history",
@@ -112,7 +112,7 @@ pub async fn case_history(
 }
 
 /// Admin: the organization's stuck cases — `Active` instances idle past
-/// `idle_secs` (default 3600) or carrying a faulted task (issue #879).
+/// `idle_secs` (default 3600) or carrying a faulted task.
 #[utoipa::path(
     get,
     path = "/api/{{ api_version }}/cases/admin/stuck",
@@ -137,7 +137,7 @@ pub async fn stuck_cases(
     Ok(Json(StuckCasesResponse { data }))
 }
 
-/// Admin: inspect one sentry of an instance's pinned definition (issue #879).
+/// Admin: inspect one sentry of an instance's pinned definition.
 #[utoipa::path(
     get,
     path = "/api/{{ api_version }}/cases/admin/{case}/{id}/sentries/{sentry}",

@@ -40,7 +40,7 @@ mod update;
 use super::types::{ExecutionKind, ExecutionRenderFacts, ServiceOpRoute};
 
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 
 /// The handler-template execution body for one service op (issue #778).
 ///

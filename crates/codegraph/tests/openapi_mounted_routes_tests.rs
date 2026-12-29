@@ -17,6 +17,8 @@
 mod fixture;
 #[path = "test_framework/mounted_routes.rs"]
 mod mounted_routes;
+#[path = "test_framework/openapi_rules.rs"]
+mod openapi_rules;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,9 @@ use codegraph::driver::{ExecutionArgs, GenerationArgs, RunArgs, SourceArgs, run}
 use mounted_routes::{Operations, domain_routes, registered_operations, router_routes};
 
 /// A second domain with what the payroll fixture lacks: a workflow with an
-/// approval, a hierarchy, a dedicated search route and webhooks.
+/// approval and one without, a hierarchy, dedicated and semantic search routes,
+/// a mox operation and webhooks. `Subscription` shares its response type's name
+/// with the webhook API.
 const STAFFING_MOX: &str = r#"
 package staffing
 
@@ -45,9 +49,22 @@ class ShiftType {
     ApprovalStatus approvalStatus
 }
 
+class RosterType {
+    String title
+    ShiftStatus status
+}
+
 class TeamType {
     String name
     refers TeamType[0..1] parentTeam
+
+    op boolean isUnnamed() {
+        expr { name == "" }
+    }
+}
+
+class Subscription {
+    String plan
 }
 "#;
 
@@ -69,12 +86,23 @@ generate_action_endpoints = true
 [domains.staffing.entity_config.ShiftType.workflow.transitions]
 Draft = ["Published"]
 
+[domains.staffing.entity_config.RosterType.workflow]
+status_field = "status"
+states = ["Draft", "Published"]
+initial_state = "Draft"
+terminal_states = ["Published"]
+generate_action_endpoints = true
+
+[domains.staffing.entity_config.RosterType.workflow.transitions]
+Draft = ["Published"]
+
 [domains.staffing.entity_config.TeamType]
 hierarchy_field = "parent_team_id"
 
 [domains.staffing.entity_config.TeamType.search]
 fts_columns = ["name"]
 fts_rest_mode = "dedicated"
+embedding_columns = ["name"]
 
 [functions."FeeQuote"]
 exposure = "http"
@@ -112,6 +140,10 @@ async fn generate(root: &Path, features: &str, scaffold: &str, output: &Path) {
     ];
     let ddd = write("payroll.ddd", fixture::PAYROLL_DDD);
     let rosetta = write("payroll_funcs.rosetta", FUNCS_ROSETTA);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
     let profiles = write(
         "profiles.toml",
         &format!(
@@ -122,17 +154,21 @@ version = "1.0.0"
 description = "issue #1130"
 app_name = "demo"
 domain_types_base = "domain-types"
+type_contracts_base = "{}"
 [profiles.default.features]
 rosetta_backend = true
+dependency_strategy = "path"
 {features}
 [profiles.default.api]
 generators = [
     "ddl", "codelist", "dto", "repository", "command", "query", "handler",
-    "workflow_action", "router", "functions", "errors", "openapi",
+    "workflow_action", "router", "links", "functions", "errors", "openapi",
     "platform_schema", "domain_types_scaffold", "domain_types_dto",
-    {scaffold}
+    "domain_types_query_service",
+    "mox_ops", {scaffold}
 ]
-"#
+"#,
+            repo.join("crates/codegraph-type-contracts").display(),
         ),
     );
     run(RunArgs {
@@ -233,42 +269,183 @@ async fn workers_output_holds_no_uncompiled_document() {
     );
 }
 
-/// The monolith's combined document against the monolith's routers. The
-/// document never listed the workflow, tree, dedicated search and webhook
-/// routes; issue #1130 leaves the monolith's output alone, so that gap is
-/// pinned here route by route and anything else missing fails.
-#[tokio::test]
-async fn monolith_documents_its_mounted_routes() {
-    let dir = tempfile::tempdir().unwrap();
-    let output = dir.path().join("generated");
-    generate(dir.path(), "", "\"sea_orm_entity\", \"scaffold\",", &output).await;
-    let mut mounted = domain_routes(&output, "payroll");
-    mounted.extend(domain_routes(&output, "staffing"));
-    mounted.extend(router_routes(
+const MONOLITH_GENERATORS: &str =
+    "\"sea_orm_entity\", \"scaffold\", \"webhook_dispatch\", \"webhook_endpoint_api\",";
+
+/// Every route the monolith mounts, and the ones each domain's router mounts.
+fn monolith_routes(output: &Path) -> (Operations, Vec<(&'static str, Operations)>) {
+    let domains: Vec<_> = ["payroll", "staffing"]
+        .into_iter()
+        .map(|domain| (domain, domain_routes(output, domain)))
+        .collect();
+    let mut all: Operations = domains
+        .iter()
+        .flat_map(|(_, routes)| routes.iter().cloned())
+        .collect();
+    all.extend(router_routes(
         &output.join("src/api/auth_routes.rs"),
         "auth_routes",
         "/api/v1",
     ));
-
-    let undocumented = [
+    all.extend(router_routes(
+        &output.join("src/webhook_router.rs"),
+        "webhook_routes",
+        "/api/v1/webhooks",
+    ));
+    // The routes the document left out before issue #1135: the fixture must
+    // keep mounting them, or the comparison would not cover them.
+    for (method, path) in [
         ("post", "/api/v1/staffing/shift/{}/actions/transition"),
         ("post", "/api/v1/staffing/shift/{}/actions/approve"),
         ("post", "/api/v1/staffing/shift/{}/actions/reject"),
         ("post", "/api/v1/staffing/shift/{}/actions/delegate"),
         ("get", "/api/v1/staffing/shift/{}/workflow"),
         ("get", "/api/v1/staffing/shift/{}/workflow/history"),
+        ("get", "/api/v1/staffing/roster/{}/workflow"),
         ("get", "/api/v1/staffing/team/{}/tree"),
         ("get", "/api/v1/staffing/team/search"),
-    ];
-    for (method, path) in undocumented {
+        ("post", "/api/v1/staffing/team/semantic-search"),
+        ("post", "/api/v1/staffing/team/{}/op/is_unnamed"),
+        ("post", "/api/v1/webhooks/webhook-endpoints"),
+    ] {
         assert!(
-            mounted.remove(&mounted_routes::operation(method, path)),
-            "{method} {path} is no longer mounted: {mounted:#?}"
+            all.contains(&mounted_routes::operation(method, path)),
+            "{method} {path} is not mounted: {all:#?}"
         );
     }
-    let documented = registered_operations(
-        &read(output.join("src/api/openapi/all.rs")),
-        &output.join("src"),
+    (all, domains)
+}
+
+/// The monolith's combined document lists every route the app mounts, and each
+/// domain's document every route that domain's router mounts (issue #1135).
+/// The identity, API-key and webhook routes belong to no domain, so only the
+/// combined document lists them.
+#[tokio::test]
+async fn monolith_documents_every_mounted_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("generated");
+    generate(dir.path(), "", MONOLITH_GENERATORS, &output).await;
+    let (all, domains) = monolith_routes(&output);
+
+    let documented = |name: &str| {
+        let path = output.join("src/api/openapi").join(format!("{name}.rs"));
+        registered_operations(&read(path), &output.join("src"))
+    };
+    assert_same(&documented("all"), &all, "monolith");
+    for (domain, mounted) in &domains {
+        assert_same(&documented(domain), mounted, domain);
+    }
+}
+
+/// An app without the webhook API does not document it.
+#[tokio::test]
+async fn monolith_without_webhooks_does_not_document_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("generated");
+    generate(dir.path(), "", "\"sea_orm_entity\", \"scaffold\",", &output).await;
+    let all = read(output.join("src/api/openapi/all.rs"));
+    assert!(!all.contains("webhook"), "{all}");
+}
+
+/// Prints the documents the generated app serves.
+const DUMP_EXAMPLE: &str = r#"
+use utoipa::OpenApi;
+
+fn main() {
+    let documents = serde_json::json!({
+        "all": app::api::openapi::all::AllApiDoc::openapi(),
+        "payroll": app::api::openapi::payroll::PayrollApiDoc::openapi(),
+        "staffing": app::api::openapi::staffing::StaffingApiDoc::openapi(),
+    });
+    println!("{documents}");
+}
+"#;
+
+/// The documents the compiled app serves: the same routes, unique operation
+/// ids, every referenced schema defined, and no schema lost to another of the
+/// same name (utoipa keeps one of them, silently).
+#[tokio::test]
+#[ignore = "builds the generated app (minutes); ops-core lane"]
+async fn monolith_serves_a_complete_document() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let output = dir.path().join("generated");
+    generate(dir.path(), "", MONOLITH_GENERATORS, &output).await;
+    let (all, domains) = monolith_routes(&output);
+
+    // The tree sits under this repo's `target/`, so it names itself the
+    // workspace root.
+    let manifest = output.join("Cargo.toml");
+    let mut text = read(manifest.clone());
+    if !text.contains("[workspace]") {
+        text.push_str("\n[workspace]\n");
+        fs::write(&manifest, &text).unwrap();
+    }
+    let lib = text
+        .split("[lib]")
+        .nth(1)
+        .and_then(|rest| rest.split("name = \"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .expect("the app names its library");
+    fs::create_dir_all(output.join("examples")).unwrap();
+    fs::write(
+        output.join("examples/dump_openapi.rs"),
+        DUMP_EXAMPLE.replace("app::", &format!("{lib}::")),
+    )
+    .unwrap();
+    let run = std::process::Command::new("cargo")
+        .args(["run", "--quiet", "--example", "dump_openapi"])
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .current_dir(&output)
+        .output()
+        .expect("cargo runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
     );
-    assert_same(&documented, &mounted, "monolith");
+    let documents: serde_json::Value = serde_json::from_slice(&run.stdout).expect("JSON");
+
+    let served = |name: &str| mounted_routes::document_operations(&documents[name]);
+    assert_same(&served("all"), &all, "the served combined document");
+    for (domain, mounted) in &domains {
+        assert_same(&served(domain), mounted, domain);
+    }
+    for name in ["all", "payroll", "staffing"] {
+        assert_well_formed(name, &documents[name]);
+        let broken = openapi_rules::violations(&documents[name], &[]);
+        assert!(broken.is_empty(), "{name}:\n{}", broken.join("\n"));
+    }
+
+    let fields = |schema: &str| -> Vec<String> {
+        documents["all"]["components"]["schemas"][schema]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("no schema {schema}"))
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let has = |schema: &str, field: &str| fields(schema).iter().any(|name| name == field);
+    assert!(!has("WorkflowStateResponse", "approval_state"));
+    assert!(has("WorkflowApprovalStateResponse", "approval_state"));
+    assert!(has("SubscriptionResponse", "plan"));
+    assert!(has("WebhookSubscriptionResponse", "event_domain"));
+}
+
+fn assert_well_formed(name: &str, document: &serde_json::Value) {
+    let mut ids = std::collections::BTreeSet::new();
+    for item in document["paths"].as_object().unwrap().values() {
+        for operation in item.as_object().unwrap().values() {
+            if let Some(id) = operation["operationId"].as_str() {
+                assert!(ids.insert(id), "{name}: operation id `{id}` repeats");
+            }
+        }
+    }
+    let text = document.to_string();
+    for reference in text.split("\"#/components/schemas/").skip(1) {
+        let schema = reference.split('"').next().unwrap();
+        assert!(
+            document["components"]["schemas"][schema].is_object(),
+            "{name}: `{schema}` is referenced and not defined"
+        );
+    }
 }

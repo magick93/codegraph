@@ -34,6 +34,14 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct ErrorResponse {
     pub error: ErrorBody,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ErrorMeta>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct ErrorMeta {
+    /// Correlation ID for request tracing.
+    pub correlation_id: String,
 }
 
 impl AppError {

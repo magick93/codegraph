@@ -90,7 +90,7 @@ use codegraph::profile::BuildPlan;
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 
-use test_framework::{cornucopia_queries_stub, mounted_routes};
+use test_framework::{cornucopia_queries_stub, mounted_routes, openapi_client, openapi_rules};
 
 /// The fixture's entity: one covered root entity with a required and a
 /// nullable text column. Deliberately minimal — the gate targets the
@@ -3249,6 +3249,58 @@ fn assert_stub_tripwire(output_dir: &Path) {
     );
 }
 
+/// Operations whose request body has no fixed shape.
+const FREE_FORM_BODIES: openapi_rules::Exceptions<'_> = &[(
+    "_action_calculate",
+    "its body is hand-written and reads whatever it likes",
+)];
+
+/// What an SDK user writes against the document: the envelope, a save
+/// operation and a checked-SQL read, each with a misuse the types refuse.
+const CLIENT_TS: &str = r#"
+import createClient from "openapi-fetch";
+import type { paths } from "./types";
+
+const api = createClient<paths>({ baseUrl: "https://api.example.test" });
+const id = "00000000-0000-0000-0000-000000000000";
+
+export async function read(): Promise<string> {
+  const { data, error } = await api.GET("{read}", { params: { path: { pay_run_id: id } } });
+  if (error) {
+    return error.error.message;
+  }
+  const correlation: string = data.meta.correlation_id;
+  // @ts-expect-error the record is inside the envelope
+  data.name;
+  return data.data.name + correlation;
+}
+
+export async function list(): Promise<string[]> {
+  const { data } = await api.GET("{list}", { params: { query: {} } });
+  const total: number = data?.total ?? 0;
+  return total > 0 ? data!.data.map((row) => row.name) : [];
+}
+
+export async function save(): Promise<string | undefined> {
+  const { data } = await api.POST("{save}", {
+    params: { path: { pay_run_id: id } },
+    body: { name: "March" },
+  });
+  // The body is optional.
+  await api.POST("{save}", { params: { path: { pay_run_id: id } } });
+  // @ts-expect-error a name is text
+  await api.POST("{save}", { params: { path: { pay_run_id: id } }, body: { name: 5 } });
+  return data?.data.name;
+}
+
+export async function checkedSql(): Promise<string[]> {
+  const { data } = await api.POST("{sql}", { body: { prefix: "M%" } });
+  // @ts-expect-error `prefix` is required
+  await api.POST("{sql}", { body: {} });
+  return data?.data.map((row) => row.label) ?? [];
+}
+"#;
+
 /// Issue #1130: runs the emitted dump crate and compares the document it
 /// writes, and the one the compiled gateway then serves, with the routes the
 /// emitted routers mount.
@@ -3301,6 +3353,21 @@ fn assert_openapi_document(output_dir: &Path) {
         let name = &reference[..reference.find('"').unwrap()];
         assert!(schemas.contains_key(name), "`{name}` is not defined");
     }
+
+    let broken = openapi_rules::violations(&document, FREE_FORM_BODIES);
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+
+    let client = [
+        ("{read}", "compensation_pay_run_get_by_id"),
+        ("{list}", "compensation_pay_run_list"),
+        ("{save}", "compensation_pay_run_action_annotate"),
+        ("{sql}", "compensation_pay_run_action_labels"),
+    ]
+    .into_iter()
+    .fold(CLIENT_TS.to_string(), |client, (slot, id)| {
+        client.replace(slot, openapi_client::path_of(&document, id))
+    });
+    openapi_client::assert_typechecks(&output_dir.join("ts-client"), &document_path, &client);
 
     // The gateway embeds the file, so it is built after the dump.
     let built = cargo_check(&["build", "-p", GATEWAY_CRATE]);

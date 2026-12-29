@@ -8,6 +8,8 @@ pub mod hyperdrive_cache;
 pub mod mounted_routes;
 pub mod node_project;
 pub mod normalize;
+pub mod openapi_client;
+pub mod openapi_rules;
 pub mod personas;
 pub mod pgmq;
 pub mod playwright;

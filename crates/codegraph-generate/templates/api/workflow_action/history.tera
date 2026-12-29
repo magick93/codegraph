@@ -14,7 +14,7 @@
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_workflow_history",
     responses(
-        (status = 200, description = "OK", body = Vec<ProcessHistoryEntry>),
+        (status = 200, description = "OK", body = ProcessHistoryEnvelope),
         (status = 404, description = "Not found"),
     )
 )]

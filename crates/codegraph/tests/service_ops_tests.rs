@@ -384,11 +384,11 @@ async fn statement_bodies_lower_into_the_action_handler() {
     );
     // utoipa documents the declared raises.
     assert!(
-        handler.contains("description = \"The operation body raised Conflict\""),
+        handler.contains("The operation raised Conflict\"),"),
         "the 409 response must document the declared raise:\n{handler}"
     );
     assert!(
-        handler.contains("description = \"The operation body raised NotFound\""),
+        handler.contains("The operation raised NotFound\"),"),
         "the 404 response must document the declared raise:\n{handler}"
     );
 
@@ -2732,13 +2732,13 @@ async fn declared_error_vocabulary_generates_and_documents_on_delegations() {
     let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
     assert!(
         handler.contains(
-            "(status = 422, description = \"The operation raised PaymentDeclined (declared `throws`)\")"
+            "(status = 422, description = \"A field value was refused. The operation raised PaymentDeclined\")"
         ),
         "the declared 422 must document on the declines action:\n{handler}"
     );
     // 404 is already in the base set — no duplicate entry for NotFound.
     assert!(
-        !handler.contains("The operation raised NotFound"),
+        !handler.contains("description = \"The operation raised NotFound"),
         "a base-set-covered status must not duplicate:\n{handler}"
     );
 
@@ -2902,7 +2902,7 @@ async fn domain_error_override_keeps_status_and_adopts_fields() {
     let handler = read(&out.path().join("src/api/payroll/pay_run_handler.rs"));
     assert!(
         handler.contains(
-            "(status = 409, description = \"The operation raised PaymentDeclined (declared `throws`)\")"
+            "(status = 409, description = \"Not allowed from the record's current state. The operation raised PaymentDeclined\")"
         ),
         "the documented status must follow the override:\n{handler}"
     );

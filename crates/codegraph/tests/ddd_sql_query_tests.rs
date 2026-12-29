@@ -547,7 +547,8 @@ async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
         "let worker_id: uuid::Uuid = serde_json::from_value(args.get(\"workerId\").cloned().unwrap_or_default())",
         "let period_start: chrono::NaiveDate =",
         ".history_for_in(&unit, worker_id, period_start, period_end)",
-        "body = [domain_types::dto::employment::EmploymentHistory]",
+        "body = EmploymentHistoryEnvelope",
+        "pub data: Vec<domain_types::dto::employment::EmploymentHistory>",
     ] {
         assert!(
             handler.contains(needle),
@@ -692,7 +693,7 @@ async fn a_decision_input_reads_a_checked_sql_model_and_an_evaluation_is_a_query
     );
     for needle in [
         "path = \"/api/v1/crew/worker/{worker_id}/actions/rate\"",
-        "`QUERY …/{id}/actions/rate`",
+        "body = WorkerRateEnvelope",
         "extensions((\"x-http-method\" = json!(\"QUERY\")))",
         "state.crew_worker_queries.hours_worked_in(&unit, ",
         "domain_types::dto::employment::WorkerRating",

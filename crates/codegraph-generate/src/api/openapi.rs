@@ -34,6 +34,10 @@ pub struct OpenApiContext {
     pub auth_routes: bool,
     /// The separation-of-duties routes (issue #968) are served with them.
     pub separation_of_duties: bool,
+    /// The webhook management handlers, as paths below `crate::` (issue
+    /// #1135). No domain owns them, so only this document lists them. Empty
+    /// when the app does not mount them. (NO skip_serializing_if.)
+    pub webhook_paths: Vec<String>,
 }
 
 /// One embedded case documented by the case API (issue #874).
@@ -69,6 +73,9 @@ pub struct OpenApiDomain {
     /// too — their utoipa paths nest under the parent. (NO
     /// skip_serializing_if — the Tera context needs the empty vec.)
     pub service_ops: Vec<OpenApiServiceOp>,
+    /// Handlers to register beside the ones the entity flags name, as paths
+    /// below `crate::` (issue #1135). (NO skip_serializing_if.)
+    pub extra_paths: Vec<String>,
 }
 
 /// One HTTP-exposed function's OpenAPI registration context.
@@ -143,8 +150,7 @@ pub struct PerDomainOpenApiContext {
     /// its own security modifier.
     pub worker: bool,
     /// Handlers to register beside the ones the entity flags name, as paths
-    /// below `crate::`. Empty on the monolith, whose document has never
-    /// listed them.
+    /// below `crate::`.
     pub extra_paths: Vec<String>,
 }
 
@@ -176,6 +182,8 @@ pub struct ApiCatalogDomain {
 pub struct OpenApiGenerator {
     output_dir: PathBuf,
     boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache,
+    /// The app mounts the webhook management API.
+    webhooks: bool,
 }
 
 /// The media route surface an entity DOCUMENTS (issue #704): the publisher's
@@ -204,7 +212,15 @@ impl OpenApiGenerator {
         Self {
             boundaries: crate::ddd::dto_boundaries::BoundaryIndexCache::new(),
             output_dir: output_dir.to_path_buf(),
+            webhooks: false,
         }
+    }
+
+    /// Document the webhook management routes (issue #1135). The registry
+    /// passes the decision that mounts them.
+    pub fn with_webhooks(mut self, webhooks: bool) -> Self {
+        self.webhooks = webhooks;
+        self
     }
 }
 
@@ -430,6 +446,8 @@ impl GlobalGenerator for OpenApiGenerator {
                 .remove(domain_name.as_str())
                 .unwrap_or_default();
             if !entities.is_empty() || !functions.is_empty() || !service_ops.is_empty() {
+                let router =
+                    domain_router(db, config, generation_order, project, domain_name).await?;
                 domains.push(OpenApiDomain {
                     name: domain_name.clone(),
                     label: domain_entry.label.clone(),
@@ -437,6 +455,7 @@ impl GlobalGenerator for OpenApiGenerator {
                     entities,
                     functions,
                     service_ops,
+                    extra_paths: unlisted_paths(domain_name, &router),
                 });
             }
         }
@@ -479,6 +498,11 @@ impl GlobalGenerator for OpenApiGenerator {
             auth_routes: project.auth_api_routes_enabled(),
             separation_of_duties: project.auth_api_routes_enabled()
                 && !crate::separation_of_duties::rules(config.rbac.as_ref()).is_empty(),
+            webhook_paths: if self.webhooks {
+                webhook_paths()
+            } else {
+                Vec::new()
+            },
         };
         let all_content =
             render_template_with_project(tera, "api/openapi_all.tera", &all_ctx, project)?;
@@ -504,7 +528,7 @@ impl GlobalGenerator for OpenApiGenerator {
                     .cloned()
                     .collect(),
                 worker: false,
-                extra_paths: Vec::new(),
+                extra_paths: domain.extra_paths.clone(),
             };
             let content =
                 render_template_with_project(tera, "api/openapi_domain.tera", &ctx, project)?;
@@ -595,7 +619,25 @@ async fn documented_functions(
         .collect())
 }
 
-/// The webhook management handlers (`webhook/api_router_cornucopia.tera`).
+/// The context the domain's router renders from. A document reads it, so a
+/// route cannot be mounted and left out.
+async fn domain_router(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+    project: &ProjectConfig,
+    domain: &str,
+) -> Result<super::router::RouterContext> {
+    let titles: Vec<String> = generation_order
+        .iter()
+        .filter(|entry| entry.domain == domain)
+        .map(|entry| entry.schema_title.clone())
+        .collect();
+    super::router::build_router_context(db, domain, &titles, config, &[], project).await
+}
+
+/// The webhook management handlers (`webhook/api_router.tera` and
+/// `webhook/api_router_cornucopia.tera`).
 /// The router's `/_dispatch` test pump is internal and stays out.
 const WEBHOOK_HANDLERS: [&str; 11] = [
     "list_endpoints",
@@ -612,9 +654,8 @@ const WEBHOOK_HANDLERS: [&str; 11] = [
 ];
 
 /// One domain worker's document, `workers/{domain}/src/openapi.rs` (issue
-/// #1130). It reads the context the worker's router renders from, so a route
-/// cannot be mounted and left out. `webhooks` adds the webhook management
-/// routes: the gateway forwards them to one worker, which documents them.
+/// #1130). `webhooks` adds the webhook management routes: the gateway forwards
+/// them to one worker, which documents them.
 pub(crate) async fn worker_document(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
@@ -624,34 +665,18 @@ pub(crate) async fn worker_document(
     domain: &str,
     webhooks: bool,
 ) -> Result<String> {
-    let titles: Vec<String> = generation_order
-        .iter()
-        .filter(|entry| entry.domain == domain)
-        .map(|entry| entry.schema_title.clone())
-        .collect();
-    let router =
-        super::router::build_router_context(db, domain, &titles, config, &[], project).await?;
+    let router = domain_router(db, config, generation_order, project, domain).await?;
 
-    let mut extra_paths = Vec::new();
+    let mut extra_paths = unlisted_paths(domain, &router);
     let mut service_ops = Vec::new();
     for entity in &router.entities {
-        let module = &entity.module_name;
-        extra_paths.extend(
-            unlisted_handlers(entity)
-                .into_iter()
-                .map(|handler| format!("api::{domain}::{module}_{handler}")),
-        );
         service_ops.extend(entity.service_ops.iter().map(|op| OpenApiServiceOp {
             fn_name: op.fn_name.clone(),
-            module: module.clone(),
+            module: entity.module_name.clone(),
         }));
     }
     if webhooks {
-        extra_paths.extend(
-            WEBHOOK_HANDLERS
-                .iter()
-                .map(|handler| format!("webhook_api::{handler}")),
-        );
+        extra_paths.extend(webhook_paths());
     }
 
     let label = config
@@ -678,6 +703,27 @@ pub(crate) async fn worker_document(
         extra_paths,
     };
     render_template_with_project(tera, "api/openapi_domain.tera", &ctx, project)
+}
+
+fn webhook_paths() -> Vec<String> {
+    WEBHOOK_HANDLERS
+        .iter()
+        .map(|handler| format!("webhook_api::{handler}"))
+        .collect()
+}
+
+/// [`unlisted_handlers`] of every entity the domain mounts, as paths below
+/// `crate::`.
+fn unlisted_paths(domain: &str, router: &super::router::RouterContext) -> Vec<String> {
+    router
+        .entities
+        .iter()
+        .flat_map(|entity| {
+            unlisted_handlers(entity)
+                .into_iter()
+                .map(move |handler| format!("api::{domain}::{}_{handler}", entity.module_name))
+        })
+        .collect()
 }
 
 /// The handlers `api/router.tera` mounts for an entity that no

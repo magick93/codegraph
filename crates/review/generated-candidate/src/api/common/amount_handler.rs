@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Amount.
+#[derive(utoipa::ToSchema)]
+pub struct AmountEnvelope {
+    pub data: crate::domain::common::amount::dto_response::AmountResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One Amount with its links.
+#[derive(utoipa::ToSchema)]
+pub struct AmountLinkedEnvelope {
+    pub data: crate::domain::common::amount::dto_response::AmountLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Amount records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct AmountListEnvelope {
+    pub data: Vec<crate::domain::common::amount::dto_response::AmountResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Amount records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single Amount object or an array of Amount objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = AmountResponse),
+        (status = 201, description = "Single item created", body = AmountEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Amount",
     responses(
-        (status = 200, description = "OK", body = AmountLinkedResponse),
+        (status = 200, description = "OK", body = AmountLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -351,7 +380,7 @@ pub async fn get_by_id(
     operation_id = "common_amount_update",
     request_body = UpdateAmountRequest,
     responses(
-        (status = 200, description = "Updated", body = AmountResponse),
+        (status = 200, description = "Updated", body = AmountEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -550,7 +579,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Amount",
     operation_id = "common_amount_list",
     responses(
-        (status = 200, description = "OK", body = Vec<AmountResponse>),
+        (status = 200, description = "OK", body = AmountListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "amount"))]

@@ -24,7 +24,7 @@ pub struct TreeParams {
         TreeParams,
     ),
     responses(
-        (status = 200, description = "Subtree as flat list ordered by depth"),
+        (status = 200, description = "Subtree as flat list ordered by depth", body = Vec<{% if tree_include %}serde_json::Value{% else %}{{ entity_name }}Response{% endif %}>),
         (status = 404, description = "Root not found"),
     )
 )]

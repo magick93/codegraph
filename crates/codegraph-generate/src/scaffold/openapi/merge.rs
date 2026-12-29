@@ -41,6 +41,7 @@ impl Source {
 ///   source's prefix, with
 ///   every reference rewritten.
 /// - An `operationId` two operations share gets its source's prefix.
+/// - A prefixed name that is already taken is an error.
 /// - Two sources describing one operation is an error: only one of them can
 ///   be the route the gateway reaches.
 pub fn merge(info: Value, sources: Vec<Source>) -> Result<Value, String> {
@@ -97,7 +98,7 @@ pub fn merge(info: Value, sources: Vec<Source>) -> Result<Value, String> {
         let components = &mut document["components"];
         for (name, schema) in take_object(&mut components["schemas"]) {
             let name = renamed(&name, &prefix, &schema_names);
-            schemas.insert(name, schema);
+            insert_once(&mut schemas, "schema", name, schema, &source)?;
         }
         for (name, scheme) in take_object(&mut components["securitySchemes"]) {
             security_schemes.entry(name).or_insert(scheme);
@@ -106,7 +107,7 @@ pub fn merge(info: Value, sources: Vec<Source>) -> Result<Value, String> {
             if let Some(name) = tag["name"].as_str() {
                 let name = renamed(name, &prefix, &tag_names);
                 tag["name"] = Value::String(name.clone());
-                tags.insert(name, tag);
+                insert_once(&mut tags, "tag", name, tag, &source)?;
             }
         }
     }
@@ -122,6 +123,30 @@ pub fn merge(info: Value, sources: Vec<Source>) -> Result<Value, String> {
     }
     merged.insert("tags".into(), tags.into_values().collect());
     Ok(Value::Object(merged))
+}
+
+/// Adds a definition. A name that already holds a different one is refused: a
+/// prefixed name can meet one a source declares itself (`leave`'s `Note` as
+/// `LeaveNote`, beside a `LeaveNote`), and every reference would then point at
+/// whichever came last.
+fn insert_once(
+    into: &mut BTreeMap<String, Value>,
+    kind: &str,
+    name: String,
+    definition: Value,
+    source: &str,
+) -> Result<(), String> {
+    match into.get(&name) {
+        Some(existing) if *existing != definition => Err(format!(
+            "{kind} `{name}` has two definitions, the second from `{source}`: rename the \
+             class the name belongs to, or the one that takes its domain's prefix"
+        )),
+        Some(_) => Ok(()),
+        None => {
+            into.insert(name, definition);
+            Ok(())
+        }
+    }
 }
 
 fn renamed(name: &str, prefix: &str, conflicts: &BTreeSet<String>) -> String {

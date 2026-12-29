@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Name.
+#[derive(utoipa::ToSchema)]
+pub struct NameEnvelope {
+    pub data: crate::domain::common::name::dto_response::NameResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One Name with its links.
+#[derive(utoipa::ToSchema)]
+pub struct NameLinkedEnvelope {
+    pub data: crate::domain::common::name::dto_response::NameLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Name records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct NameListEnvelope {
+    pub data: Vec<crate::domain::common::name::dto_response::NameResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Name records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single Name object or an array of Name objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = NameResponse),
+        (status = 201, description = "Single item created", body = NameEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Name",
     responses(
-        (status = 200, description = "OK", body = NameLinkedResponse),
+        (status = 200, description = "OK", body = NameLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_name_update",
     request_body = UpdateNameRequest,
     responses(
-        (status = 200, description = "Updated", body = NameResponse),
+        (status = 200, description = "Updated", body = NameEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Name",
     operation_id = "common_name_list",
     responses(
-        (status = 200, description = "OK", body = Vec<NameResponse>),
+        (status = 200, description = "OK", body = NameListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "name"))]

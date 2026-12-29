@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One DistributionBase.
+#[derive(utoipa::ToSchema)]
+pub struct DistributionBaseEnvelope {
+    pub data: crate::domain::common::distribution_base::dto_response::DistributionBaseResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One DistributionBase with its links.
+#[derive(utoipa::ToSchema)]
+pub struct DistributionBaseLinkedEnvelope {
+    pub data: crate::domain::common::distribution_base::dto_response::DistributionBaseLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of DistributionBase records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct DistributionBaseListEnvelope {
+    pub data: Vec<crate::domain::common::distribution_base::dto_response::DistributionBaseResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more DistributionBase records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single DistributionBase object or an array of DistributionBase objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = DistributionBaseResponse),
+        (status = 201, description = "Single item created", body = DistributionBaseEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "DistributionBase",
     responses(
-        (status = 200, description = "OK", body = DistributionBaseLinkedResponse),
+        (status = 200, description = "OK", body = DistributionBaseLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_distribution_base_update",
     request_body = UpdateDistributionBaseRequest,
     responses(
-        (status = 200, description = "Updated", body = DistributionBaseResponse),
+        (status = 200, description = "Updated", body = DistributionBaseEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "DistributionBase",
     operation_id = "common_distribution_base_list",
     responses(
-        (status = 200, description = "OK", body = Vec<DistributionBaseResponse>),
+        (status = 200, description = "OK", body = DistributionBaseListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "distribution_base"))]

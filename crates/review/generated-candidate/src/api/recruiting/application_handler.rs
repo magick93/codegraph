@@ -137,6 +137,31 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Application.
+#[derive(utoipa::ToSchema)]
+pub struct ApplicationEnvelope {
+    pub data: crate::domain::recruiting::application::dto_response::ApplicationResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Application records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct ApplicationListEnvelope {
+    pub data: Vec<crate::domain::recruiting::application::dto_response::ApplicationResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    /// The records asked for with `include`, by path and then by record id.
+    #[schema(required = false)]
+    pub included: std::collections::HashMap<String, serde_json::Value>,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Application records.
 ///
@@ -154,7 +179,7 @@ where
         description = "A single Application object or an array of Application objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = ApplicationResponse),
+        (status = 201, description = "Single item created", body = ApplicationEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -386,7 +411,7 @@ pub async fn get_by_id(
     operation_id = "recruiting_application_update",
     request_body = UpdateApplicationRequest,
     responses(
-        (status = 200, description = "Updated", body = ApplicationResponse),
+        (status = 200, description = "Updated", body = ApplicationEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -610,7 +635,7 @@ const ALLOWED_INCLUDE_KEYS: &[&str] = &[
     tag = "Applications",
     operation_id = "recruiting_application_list",
     responses(
-        (status = 200, description = "OK", body = Vec<ApplicationResponse>),
+        (status = 200, description = "OK", body = ApplicationListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "recruiting", entity = "application"))]

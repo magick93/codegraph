@@ -18,7 +18,7 @@
         description = "A single {{ entity_name }} object or an array of {{ entity_name }} objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = {{ entity_name }}Response),
+        (status = 201, description = "Single item created", body = {{ entity_name }}Envelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),

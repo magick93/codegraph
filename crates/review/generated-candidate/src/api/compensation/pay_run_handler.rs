@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One PayRun.
+#[derive(utoipa::ToSchema)]
+pub struct PayRunEnvelope {
+    pub data: crate::domain::compensation::pay_run::dto_response::PayRunResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One PayRun with its links.
+#[derive(utoipa::ToSchema)]
+pub struct PayRunLinkedEnvelope {
+    pub data: crate::domain::compensation::pay_run::dto_response::PayRunLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of PayRun records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct PayRunListEnvelope {
+    pub data: Vec<crate::domain::compensation::pay_run::dto_response::PayRunResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more PayRun records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single PayRun object or an array of PayRun objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = PayRunResponse),
+        (status = 201, description = "Single item created", body = PayRunEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Pay Runs",
     responses(
-        (status = 200, description = "OK", body = PayRunLinkedResponse),
+        (status = 200, description = "OK", body = PayRunLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "compensation_pay_run_update",
     request_body = UpdatePayRunRequest,
     responses(
-        (status = 200, description = "Updated", body = PayRunResponse),
+        (status = 200, description = "Updated", body = PayRunEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -548,7 +577,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Pay Runs",
     operation_id = "compensation_pay_run_list",
     responses(
-        (status = 200, description = "OK", body = Vec<PayRunResponse>),
+        (status = 200, description = "OK", body = PayRunListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "compensation", entity = "pay_run"))]

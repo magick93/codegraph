@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One StringTypeArray.
+#[derive(utoipa::ToSchema)]
+pub struct StringTypeArrayEnvelope {
+    pub data: crate::domain::common::string_type_array::dto_response::StringTypeArrayResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One StringTypeArray with its links.
+#[derive(utoipa::ToSchema)]
+pub struct StringTypeArrayLinkedEnvelope {
+    pub data: crate::domain::common::string_type_array::dto_response::StringTypeArrayLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of StringTypeArray records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct StringTypeArrayListEnvelope {
+    pub data: Vec<crate::domain::common::string_type_array::dto_response::StringTypeArrayResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more StringTypeArray records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single StringTypeArray object or an array of StringTypeArray objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = StringTypeArrayResponse),
+        (status = 201, description = "Single item created", body = StringTypeArrayEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "StringTypeArray",
     responses(
-        (status = 200, description = "OK", body = StringTypeArrayLinkedResponse),
+        (status = 200, description = "OK", body = StringTypeArrayLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_string_type_array_update",
     request_body = UpdateStringTypeArrayRequest,
     responses(
-        (status = 200, description = "Updated", body = StringTypeArrayResponse),
+        (status = 200, description = "Updated", body = StringTypeArrayEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "StringTypeArray",
     operation_id = "common_string_type_array_list",
     responses(
-        (status = 200, description = "OK", body = Vec<StringTypeArrayResponse>),
+        (status = 200, description = "OK", body = StringTypeArrayListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "string_type_array"))]
