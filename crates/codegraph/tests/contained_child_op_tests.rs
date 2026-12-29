@@ -52,7 +52,7 @@ async fn contained_add_inserts_one_row_into_the_roots_child_table() {
     let router = read(&src.join("api/time/router.rs"));
     assert!(
         router.contains(
-            r#".route("/{timecard_id}/actions/add_timecard_item", axum::routing::post(timecard_handler::service_op_add_timecard_item))"#
+            r#".route("/{id}/actions/add_timecard_item", axum::routing::post(timecard_handler::service_op_add_timecard_item))"#
         ),
         "the contained add must mount on the timecard router:\n{router}"
     );
@@ -252,7 +252,7 @@ action "AddTimecardItem" {
     );
     let router = read(&out.path().join("src/api/time/router.rs"));
     assert!(
-        router.contains("\"/{timecard_id}/actions/add_timecard_item\""),
+        router.contains("\"/{id}/actions/add_timecard_item\""),
         "the page's route must be the mounted one:\n{router}"
     );
 }

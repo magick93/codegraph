@@ -51,25 +51,25 @@ pub struct {{ op.execution.plan.request_struct }} {
 {% if ancestor_path_params >= 2 %}
     path = "/api/{{ project.api_version }}/{{ grandparent_domain | default(value=domain) }}/{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/actions/{{ op.snake }}",
     params(
-        ("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"),
-        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
+        ("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"),
+        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
     ),
 {% else %}
     path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/actions/{{ op.snake }}",
-    params(("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID")),
+    params(("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}")),
 {% endif %}
 {% elif ancestor_path_params >= 2 %}
-    path = "/api/{{ project.api_version }}/{{ grandparent_domain | default(value=domain) }}/{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/actions/{{ op.snake }}",
+    path = "/api/{{ project.api_version }}/{{ grandparent_domain | default(value=domain) }}/{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- path_params.own -}} }/actions/{{ op.snake }}",
     params(
-        ("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"),
-        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        ("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"),
+        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
     ),
 {% else %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/actions/{{ op.snake }}",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- path_params.own -}} }/actions/{{ op.snake }}",
     params(
-        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        ("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
     ),
 {% endif %}
 {% elif op.execution.kind == "create" or op.execution.kind == "composite" or op.execution.kind == "sql_read" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}
@@ -78,8 +78,8 @@ pub struct {{ op.execution.plan.request_struct }} {
     // has no `query` operation, so `post` is what a generated client calls.
     extensions(("x-http-method" = json!("QUERY"))),
 {% endif %}{% else %}
-    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/actions/{{ op.snake }}",
-    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- path_params.own -}} }/actions/{{ op.snake }}",
+    params(("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}")),
 {% if op.execution.kind == "evaluate" %}    // A decision evaluation is served on the HTTP QUERY method (issue #980)
     // and on POST, which is what a generated client calls.
     extensions(("x-http-method" = json!("QUERY"))),

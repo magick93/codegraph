@@ -20,10 +20,10 @@ pub struct {{ op_type }}Envelope {
 /// Run `{{ op.name }}` on a {{ entity_name }}.
 #[utoipa::path(
     post,
-    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/op/{{ op.snake }}",
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- path_params.own -}} }/op/{{ op.snake }}",
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_op_{{ op.snake }}",
-    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+    params(("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}")),
 {% if op.params | length > 0 %}    request_body(content = {{ op_type }}Body, description = "The operation's parameters, by name"),
 {% endif %}    responses(
         (status = 200, description = "The operation's result", body = {{ op_type }}Envelope),

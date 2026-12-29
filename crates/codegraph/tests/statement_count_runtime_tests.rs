@@ -73,6 +73,7 @@ class ProjectType {
 
 class TimecardType {
     String label
+    String[0..1] timecardId
     String[0..1] memo
     refers ProjectType[0..*] projects
     contains TimecardItemType[0..*] items

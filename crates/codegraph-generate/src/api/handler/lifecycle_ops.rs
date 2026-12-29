@@ -29,15 +29,14 @@ pub(crate) struct LifecycleHandlerNames<'a> {
     pub entity_name: &'a str,
     pub module_name: &'a str,
     pub path_segment: &'a str,
-    pub param_name: &'a str,
+    pub path_params: &'a crate::route_topology::PathParams,
     pub tag: &'a str,
     /// The handler topology role (`child` routes nest under the parent).
     pub role: &'a str,
     /// Ancestor path parameters (1 child, 2+ grandchild).
     pub depth: usize,
-    /// The parent's domain, entity, path segment and parameter (children).
+    /// The parent's domain, path segment and parameter (children).
     pub parent_domain: Option<&'a str>,
-    pub parent_entity: Option<&'a str>,
     pub parent_path_segment: Option<&'a str>,
     pub parent_param_name: Option<&'a str>,
     /// The grandparent's `(path segment, path parameter)`, depth-2 children only.
@@ -93,12 +92,11 @@ pub(crate) async fn attach(
             entity_name: &ctx.entity_name,
             module_name: &ctx.module_name,
             path_segment: &ctx.path_segment,
-            param_name: &ctx.param_name,
+            path_params: &ctx.path_params,
             tag: &ctx.tag,
             role: &ctx.role,
             depth: ctx.ancestor_path_params,
             parent_domain: ctx.parent_domain.as_deref(),
-            parent_entity: ctx.parent_entity.as_deref(),
             parent_path_segment: ctx.parent_path_segment.as_deref(),
             parent_param_name: ctx.parent_param_name.as_deref(),
             grandparent: ctx
@@ -174,31 +172,32 @@ fn item_path(project: &ProjectConfig, names: &LifecycleHandlerNames<'_>, verb: &
             project.identity.api_version,
             names.parent_domain.unwrap_or(names.domain),
             names.path_segment,
-            names.param_name
+            names.path_params.own
         );
     }
     format!(
         "/api/{}/{}/{}/{{{}}}/{verb}",
-        project.identity.api_version, names.domain, names.path_segment, names.param_name
+        project.identity.api_version, names.domain, names.path_segment, names.path_params.own
     )
 }
 
 /// The utoipa `params(...)` entries.
 fn path_params(names: &LifecycleHandlerNames<'_>) -> String {
     let own = format!(
-        "(\"{}\" = Uuid, Path, description = \"{} ID\")",
-        names.param_name, names.entity_name
+        "(\"{}\" = Uuid, Path, description = \"{}\")",
+        names.path_params.own, names.path_params.own_description
     );
     match (nested(names), names.parent_param_name) {
         (true, Some(parent_param)) => format!(
-            "{}(\"{parent_param}\" = Uuid, Path, description = \"{} ID\"), {own}",
+            "{}(\"{parent_param}\" = Uuid, Path, description = \"{}\"), {own}",
             names
                 .grandparent
                 .map(|(_, param)| format!(
-                    "(\"{param}\" = Uuid, Path, description = \"Grandparent ID\"), "
+                    "(\"{param}\" = Uuid, Path, description = \"{}\"), ",
+                    names.path_params.grandparent_description
                 ))
                 .unwrap_or_default(),
-            names.parent_entity.unwrap_or("Parent")
+            names.path_params.parent_description
         ),
         _ => own,
     }

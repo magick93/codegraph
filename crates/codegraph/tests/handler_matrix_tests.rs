@@ -136,6 +136,13 @@ fn attach_path_extractors(ctx: &mut Value, role: &str, depth: usize, param_name:
     ctx["exec_item_args"] = json!(extractors.exec_item_args);
     ctx["exec_add_params"] = json!(extractors.exec_add_params);
     ctx["exec_add_args"] = json!(extractors.exec_add_args);
+    let described = |entity: &Value| format!("{} ID", entity.as_str().unwrap_or_default());
+    ctx["path_params"] = json!({
+        "own": param_name,
+        "own_description": described(&ctx["entity_name"]),
+        "parent_description": described(&ctx["parent_entity"]),
+        "grandparent_description": "Task ID",
+    });
 }
 
 fn full_crud(ctx: &mut Value) {

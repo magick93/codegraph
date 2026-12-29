@@ -56,47 +56,47 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
 {% endif %}
 {% if entity.has_read and entity.has_update and entity.has_delete %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::get({{ entity.module_name }}_handler::get_by_id).guard("{{ domain }}:{{ entity.path_segment }}", "read")
                 .merge(axum::routing::put({{ entity.module_name }}_handler::update).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
                 .merge(axum::routing::delete({{ entity.module_name }}_handler::delete).guard("{{ domain }}:{{ entity.path_segment }}", "delete")),
         )
 {% elif entity.has_read and entity.has_update %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::get({{ entity.module_name }}_handler::get_by_id).guard("{{ domain }}:{{ entity.path_segment }}", "read")
                 .merge(axum::routing::put({{ entity.module_name }}_handler::update).guard("{{ domain }}:{{ entity.path_segment }}", "update")),
         )
 {% elif entity.has_read and entity.has_delete %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::get({{ entity.module_name }}_handler::get_by_id).guard("{{ domain }}:{{ entity.path_segment }}", "read")
                 .merge(axum::routing::delete({{ entity.module_name }}_handler::delete).guard("{{ domain }}:{{ entity.path_segment }}", "delete")),
         )
 {% elif entity.has_read %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::get({{ entity.module_name }}_handler::get_by_id).guard("{{ domain }}:{{ entity.path_segment }}", "read"),
         )
 {% elif entity.has_update and entity.has_delete %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::put({{ entity.module_name }}_handler::update).guard("{{ domain }}:{{ entity.path_segment }}", "update")
                 .merge(axum::routing::delete({{ entity.module_name }}_handler::delete).guard("{{ domain }}:{{ entity.path_segment }}", "delete")),
         )
 {% elif entity.has_update %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::put({{ entity.module_name }}_handler::update).guard("{{ domain }}:{{ entity.path_segment }}", "update"),
         )
 {% elif entity.has_delete %}
         .route(
-            "/{ {{- entity.param_name -}} }",
+            "/{ {{- entity.path_param -}} }",
             axum::routing::delete({{ entity.module_name }}_handler::delete).guard("{{ domain }}:{{ entity.path_segment }}", "delete"),
         )
 {% endif %}
 {% if entity.hierarchy_field %}
-        .route("/{ {{- entity.param_name -}} }/tree", axum::routing::get({{ entity.module_name }}_handler::tree).guard("{{ domain }}:{{ entity.path_segment }}", "list"))
+        .route("/{ {{- entity.path_param -}} }/tree", axum::routing::get({{ entity.module_name }}_handler::tree).guard("{{ domain }}:{{ entity.path_segment }}", "list"))
 {% endif %}
 {% if entity.has_embeddings %}
         .route("/semantic-search", axum::routing::post({{ entity.module_name }}_handler::semantic_search).guard("{{ domain }}:{{ entity.path_segment }}", "list"))
@@ -105,31 +105,31 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
         .route("/search", axum::routing::get({{ entity.module_name }}_handler::search).guard("{{ domain }}:{{ entity.path_segment }}", "list"))
 {% endif %}
 {% if entity.has_workflow %}
-        .route("/{ {{- entity.param_name -}} }/actions/transition", axum::routing::post({{ entity.module_name }}_workflow::transition).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.path_param -}} }/actions/transition", axum::routing::post({{ entity.module_name }}_workflow::transition).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
 {% if entity.has_approval_status %}
-        .route("/{ {{- entity.param_name -}} }/actions/approve", axum::routing::post({{ entity.module_name }}_workflow::approve).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
-        .route("/{ {{- entity.param_name -}} }/actions/reject", axum::routing::post({{ entity.module_name }}_workflow::reject).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.path_param -}} }/actions/approve", axum::routing::post({{ entity.module_name }}_workflow::approve).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.path_param -}} }/actions/reject", axum::routing::post({{ entity.module_name }}_workflow::reject).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
 {% endif %}
-        .route("/{ {{- entity.param_name -}} }/actions/delegate", axum::routing::post({{ entity.module_name }}_workflow::delegate).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
-        .route("/{ {{- entity.param_name -}} }/workflow", axum::routing::get({{ entity.module_name }}_workflow::get_workflow_state).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
-        .route("/{ {{- entity.param_name -}} }/workflow/history", axum::routing::get({{ entity.module_name }}_workflow::get_process_history).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
+        .route("/{ {{- entity.path_param -}} }/actions/delegate", axum::routing::post({{ entity.module_name }}_workflow::delegate).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.path_param -}} }/workflow", axum::routing::get({{ entity.module_name }}_workflow::get_workflow_state).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
+        .route("/{ {{- entity.path_param -}} }/workflow/history", axum::routing::get({{ entity.module_name }}_workflow::get_process_history).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {% endif %}{% if entity.has_machine %}
         // The machine read model (issue #817): the kernel-derived
         // projection the UI renders — buttons come from
         // `available_transitions`, never from a declared-edge list.
-        .route("/{ {{- entity.param_name -}} }/machine", axum::routing::get({{ entity.module_name }}_machine::get_machine).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
+        .route("/{ {{- entity.path_param -}} }/machine", axum::routing::get({{ entity.module_name }}_machine::get_machine).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {% endif %}
 {%- if entity.lifecycle_ops.restore %}
         // Restore a soft-deleted row (issue #1049) — gated in the handler
         // on the `{{ entity.lifecycle_ops.restore }}` capability.
-        .route("/{ {{- entity.param_name -}} }/restore", axum::routing::post({{ entity.module_name }}_handler::restore).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.path_param -}} }/restore", axum::routing::post({{ entity.module_name }}_handler::restore).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
 {%- endif %}{%- if entity.lifecycle_ops.purge %}
         // Hard-delete a soft-deleted row (issue #1049) — gated in the
         // handler on the `{{ entity.lifecycle_ops.purge }}` capability.
-        .route("/{ {{- entity.param_name -}} }/purge", axum::routing::delete({{ entity.module_name }}_handler::purge).guard("{{ domain }}:{{ entity.path_segment }}", "delete"))
+        .route("/{ {{- entity.path_param -}} }/purge", axum::routing::delete({{ entity.module_name }}_handler::purge).guard("{{ domain }}:{{ entity.path_segment }}", "delete"))
 {%- endif %}
 {%- for op in entity.mox_ops | default(value=[]) %}
-        .route("/{ {{- entity.param_name -}} }/op/{{ op.snake }}", axum::routing::post({{ entity.module_name }}_handler::mox_op_{{ op.snake }}).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
+        .route("/{ {{- entity.path_param -}} }/op/{{ op.snake }}", axum::routing::post({{ entity.module_name }}_handler::mox_op_{{ op.snake }}).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {%- endfor %}
 {%- for op in entity.service_ops | default(value=[]) %}
         // Service op `{{ op.op_name }}` (issue #590) — the actor policy is
@@ -146,9 +146,9 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
 {%- elif op.execution.kind == "evaluate" %}
         // Decision evaluation (issue #980): served on HTTP QUERY and POST;
         // the handler refuses every other method with a 405.
-        .route("/{ {{- entity.param_name -}} }/actions/{{ op.snake }}", axum::routing::any({{ entity.module_name }}_handler::{{ op.fn_name }}))
+        .route("/{ {{- entity.path_param -}} }/actions/{{ op.snake }}", axum::routing::any({{ entity.module_name }}_handler::{{ op.fn_name }}))
 {%- else %}
-        .route("{% if (op.execution.kind == "child_op" and op.execution.action == "add") or op.execution.kind == "create" or op.execution.kind == "composite" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}/actions/{{ op.snake }}{% else %}/{ {{- entity.param_name -}} }/actions/{{ op.snake }}{% endif %}", axum::routing::post({{ entity.module_name }}_handler::{{ op.fn_name }}))
+        .route("{% if (op.execution.kind == "child_op" and op.execution.action == "add") or op.execution.kind == "create" or op.execution.kind == "composite" or (op.execution.kind == "projection_read" and op.execution.plan.collection) %}/actions/{{ op.snake }}{% else %}/{ {{- entity.path_param -}} }/actions/{{ op.snake }}{% endif %}", axum::routing::post({{ entity.module_name }}_handler::{{ op.fn_name }}))
 {%- endif %}
 {%- endfor %}
 {% for mf in entity.media_fields %}

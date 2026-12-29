@@ -47,7 +47,8 @@ pub struct WorkflowActionContext {
     /// Number of ancestor path params (1 for depth-1 child, 2 for depth-2).
     pub ancestor_path_params: usize,
     /// Named path parameter for this entity's ID (e.g. `"worker_id"`).
-    pub param_name: String,
+    /// What the document calls the path parameters.
+    pub path_params: crate::route_topology::PathParams,
     /// Named path parameter for the parent's ID (child entities only).
     pub parent_param_name: Option<String>,
     /// Path segment for the parent entity (child entities only, e.g. `"orders"`).
@@ -252,8 +253,15 @@ impl EntityGenerator for WorkflowActionGenerator {
                 .await?;
         let resolved_role = route.role.clone();
         let ancestor_path_params = route.path_params();
-        let param_name =
-            super::router::param_name_from_path_segment(&resolve_path_segment(entity_cfg, &schema));
+        let path_params = crate::route_topology::PathParams::new(
+            &entity_name,
+            &super::router::param_name_from_path_segment(&resolve_path_segment(
+                entity_cfg, &schema,
+            )),
+            &db.get_properties(schema_title).await?,
+            &route,
+            project.codegen.dto_key_casing,
+        );
         let parent = route.named_parent();
         let parent_param_name = parent.map(|p| p.param_name.clone());
         let parent_path_segment = parent.map(|p| p.path_segment.clone());
@@ -300,7 +308,7 @@ impl EntityGenerator for WorkflowActionGenerator {
                 has_dual_status_guards,
                 role: resolved_role.clone(),
                 ancestor_path_params,
-                param_name: param_name.clone(),
+                path_params: path_params.clone(),
                 parent_param_name: parent_param_name.clone(),
                 parent_path_segment: parent_path_segment.clone(),
                 parent_domain: parent_domain.clone(),
@@ -346,7 +354,7 @@ impl EntityGenerator for WorkflowActionGenerator {
                 scoped_load: machine.scoped_load,
                 role: resolved_role.clone(),
                 ancestor_path_params,
-                param_name,
+                path_params,
                 parent_param_name,
                 parent_path_segment,
                 parent_domain,
@@ -393,7 +401,8 @@ pub struct MachineReadContext {
     pub scoped_load: bool,
     pub role: String,
     pub ancestor_path_params: usize,
-    pub param_name: String,
+    /// What the document calls the path parameters.
+    pub path_params: crate::route_topology::PathParams,
     pub parent_param_name: Option<String>,
     pub parent_path_segment: Option<String>,
     pub parent_domain: Option<String>,
