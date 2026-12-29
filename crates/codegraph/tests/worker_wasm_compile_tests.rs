@@ -1901,6 +1901,50 @@ fn fixture_compensation_repository() -> codegraph_core::types::DddRepositoryNode
     repository
 }
 
+/// Issue #1091 Phase 3: a decision op whose DMN input reads a checked-SQL read
+/// model — gathered with the record in one statement-function call.
+fn fixture_grade_operation() -> codegraph_core::types::DddServiceOperation {
+    codegraph_core::types::DddServiceOperation {
+        name: "grade".to_string(),
+        return_type: None,
+        return_multiplicity: None,
+        params: Vec::new(),
+        delegation_target: Some("PayRunRepository".to_string()),
+        delegation_operation: Some("save".to_string()),
+        capabilities: vec!["ApprovePayRun".to_string()],
+        is_protected: false,
+        condition: None,
+        emits: Vec::new(),
+        invokes: vec!["PeerNote".to_string()],
+        decision_refs: vec![codegraph_core::types::DddDecisionRef {
+            service: "PeerNote".to_string(),
+            contract: Some("peers.dmn".to_string()),
+            version: None,
+        }],
+        throws: Vec::new(),
+        bodies: Default::default(),
+        body_receiver: None,
+        transition: None,
+        child_scope: None,
+        condition_paths: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
+        ordinal: 2,
+    }
+}
+
+/// Issue #1138: the same decision previewed, nothing saved.
+fn fixture_preview_operation() -> codegraph_core::types::DddServiceOperation {
+    codegraph_core::types::DddServiceOperation {
+        name: "previewGrade".to_string(),
+        return_type: Some(serde_json::json!({"dto": "PayRunGrade"})),
+        delegation_target: None,
+        delegation_operation: None,
+        ordinal: 3,
+        ..fixture_grade_operation()
+    }
+}
+
 fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
     vec![
         codegraph_core::types::DddServiceNode {
@@ -2043,64 +2087,8 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     emitted_refs: Vec::new(),
                     ordinal: 1,
                 },
-                // Issue #1091 Phase 3: a decision op whose DMN input reads a
-                // checked-SQL read model — gathered with the record in one
-                // statement-function call.
-                codegraph_core::types::DddServiceOperation {
-                    name: "grade".to_string(),
-                    return_type: None,
-                    return_multiplicity: None,
-                    params: Vec::new(),
-                    delegation_target: Some("PayRunRepository".to_string()),
-                    delegation_operation: Some("save".to_string()),
-                    capabilities: vec!["ApprovePayRun".to_string()],
-                    is_protected: false,
-                    condition: None,
-                    emits: Vec::new(),
-                    invokes: vec!["PeerNote".to_string()],
-                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
-                        service: "PeerNote".to_string(),
-                        contract: Some("peers.dmn".to_string()),
-                        version: None,
-                    }],
-                    throws: Vec::new(),
-                    bodies: Default::default(),
-                    body_receiver: None,
-                    transition: None,
-                    child_scope: None,
-                    condition_paths: Vec::new(),
-                    steps: Vec::new(),
-                    emitted_refs: Vec::new(),
-                    ordinal: 2,
-                },
-                // Issue #1138: the same decision previewed, nothing saved.
-                codegraph_core::types::DddServiceOperation {
-                    name: "previewGrade".to_string(),
-                    return_type: Some(serde_json::json!({"dto": "PayRunGrade"})),
-                    return_multiplicity: None,
-                    params: Vec::new(),
-                    delegation_target: None,
-                    delegation_operation: None,
-                    capabilities: vec!["ApprovePayRun".to_string()],
-                    is_protected: false,
-                    condition: None,
-                    emits: Vec::new(),
-                    invokes: vec!["PeerNote".to_string()],
-                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
-                        service: "PeerNote".to_string(),
-                        contract: Some("peers.dmn".to_string()),
-                        version: None,
-                    }],
-                    throws: Vec::new(),
-                    bodies: Default::default(),
-                    body_receiver: None,
-                    transition: None,
-                    child_scope: None,
-                    condition_paths: Vec::new(),
-                    steps: Vec::new(),
-                    emitted_refs: Vec::new(),
-                    ordinal: 3,
-                },
+                fixture_grade_operation(),
+                fixture_preview_operation(),
                 codegraph_core::types::DddServiceOperation {
                     name: "approve".to_string(),
                     return_type: None,
