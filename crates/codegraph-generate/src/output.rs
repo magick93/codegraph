@@ -828,6 +828,25 @@ pub(crate) fn sweep_unemitted_machine_modules(
     }
 }
 
+/// Remove the root OpenAPI modules an earlier revision wrote on the Workers
+/// topology (issue #1130). No crate compiles `src/api/openapi/` there: each
+/// worker carries its own document. Only generated files are removed, and the
+/// directories only once empty.
+pub(crate) fn sweep_uncompiled_openapi(output_dir: &Path) {
+    let dir = output_dir.join("src").join("api").join("openapi");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let generated = fs::read_to_string(&path)
+            .is_ok_and(|content| content.lines().take(3).any(|l| l.contains("DO NOT EDIT")));
+        if generated {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let _ = fs::remove_dir(&dir);
+}
+
 /// Remove stale `mod.rs` files from a previous generation run.
 /// This ensures `generate_mod_files` always creates fresh module declarations
 /// that include all `.rs` files in the directory.

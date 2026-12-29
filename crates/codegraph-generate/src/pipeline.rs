@@ -451,6 +451,12 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
     }
 
+    // Issue #1130: gated like the sweeps above, on the plan carrying the
+    // generator that used to write the files.
+    if ctx.workers_topology && ctx.plan_has_global("openapi") {
+        crate::output::sweep_uncompiled_openapi(ctx.output_dir);
+    }
+
     // The later phases read the graph too.
     ctx.cached_db.check_reads()?;
 

@@ -13,7 +13,11 @@ pub mod entity;
 pub mod workflow_client;
 {% endif %}pub mod domain;
 pub mod error;
-/// Request unit of work: one transaction per request (issue #1086).
+{% if has_openapi %}/// This domain's OpenAPI document (issue #1130). Native only: the
+/// `{{ openapi_crate }}` crate reads it at build time, and the worker carries none of it.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod openapi;
+{% endif %}/// Request unit of work: one transaction per request (issue #1086).
 pub mod uow;
 {% if operation_queue %}/// Background service operations (issue #1115).
 pub mod operation_jobs;

@@ -40,6 +40,8 @@ pub(crate) struct LifecycleHandlerNames<'a> {
     pub parent_entity: Option<&'a str>,
     pub parent_path_segment: Option<&'a str>,
     pub parent_param_name: Option<&'a str>,
+    /// The grandparent's `(path segment, path parameter)`, depth-2 children only.
+    pub grandparent: Option<(&'a str, &'a str)>,
 }
 
 /// Set the handler context's deleted-row surface (issue #792 and #1049):
@@ -99,6 +101,10 @@ pub(crate) async fn attach(
             parent_entity: ctx.parent_entity.as_deref(),
             parent_path_segment: ctx.parent_path_segment.as_deref(),
             parent_param_name: ctx.parent_param_name.as_deref(),
+            grandparent: ctx
+                .grandparent_path_segment
+                .as_deref()
+                .zip(ctx.grandparent_param_name.as_deref()),
         },
     )
     .await?;
@@ -151,16 +157,20 @@ fn nested(names: &LifecycleHandlerNames<'_>) -> bool {
     names.role == "child" && names.parent_param_name.is_some()
 }
 
-/// The utoipa path. A child's mirrors its CRUD item routes (the immediate
-/// parent hop, the `delete.tera` shape).
+/// The utoipa path. A child's mirrors its CRUD item routes, every ancestor
+/// included.
 fn item_path(project: &ProjectConfig, names: &LifecycleHandlerNames<'_>, verb: &str) -> String {
     if let (true, Some(parent_segment), Some(parent_param)) = (
         nested(names),
         names.parent_path_segment,
         names.parent_param_name,
     ) {
+        let grandparent = names
+            .grandparent
+            .map(|(segment, param)| format!("{segment}/{{{param}}}/"))
+            .unwrap_or_default();
         return format!(
-            "/api/{}/{}/{parent_segment}/{{{parent_param}}}/{}/{{{}}}/{verb}",
+            "/api/{}/{}/{grandparent}{parent_segment}/{{{parent_param}}}/{}/{{{}}}/{verb}",
             project.identity.api_version,
             names.parent_domain.unwrap_or(names.domain),
             names.path_segment,
@@ -181,7 +191,13 @@ fn path_params(names: &LifecycleHandlerNames<'_>) -> String {
     );
     match (nested(names), names.parent_param_name) {
         (true, Some(parent_param)) => format!(
-            "(\"{parent_param}\" = Uuid, Path, description = \"{} ID\"), {own}",
+            "{}(\"{parent_param}\" = Uuid, Path, description = \"{} ID\"), {own}",
+            names
+                .grandparent
+                .map(|(_, param)| format!(
+                    "(\"{param}\" = Uuid, Path, description = \"Grandparent ID\"), "
+                ))
+                .unwrap_or_default(),
             names.parent_entity.unwrap_or("Parent")
         ),
         _ => own,

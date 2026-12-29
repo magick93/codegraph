@@ -963,10 +963,11 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   DD10 plane already lowers, so the route cannot drift from the repository
   method) instead of the 501 seam. The route is COLLECTION-level
   (`…/{entity}/actions/{op}`, no record load) and is served on the HTTP
-  `QUERY` method: axum has no `QUERY` filter, so the router mounts
-  `axum::routing::any` and the handler answers 405 to every other method,
-  except a `POST` carrying `X-HTTP-Method-Override: QUERY` (the workers
-  gateway relays it that way — worker-rs `Method` cannot spell QUERY; the
+  `QUERY` method and on `POST` (issue #1130: OpenAPI documents it as `post`,
+  so a generated client sends that): axum has no `QUERY` filter, so the router mounts
+  `axum::routing::any` and the handler answers 405 to every other method
+  (the workers gateway relays a `QUERY` as a `POST` with
+  `X-HTTP-Method-Override: QUERY` — worker-rs `Method` cannot spell QUERY; the
   gateway CORS allow-list gains `QUERY`). Parameters bind by AUTHORED name
   from the JSON body (a missing/mistyped one is a 422 `FieldError` naming
   it); the finder runs through a cornucopia query-handler method emitted per
@@ -6869,8 +6870,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     session-bundle `set_config` round trip ending in `role = app_user`, its
     own SQLSTATE mapping — P0403/42501 → 403, 23505 → 409, class 22 and
     23503/23502/23514 → 422) and `src/openapi.rs`
-    (`scaffold/gateway_openapi.tera`, `GatewayApiDoc`, served unauthenticated
-    at `GET /api-docs/openapi.json`). The worker scaffold emits
+    (`GatewayApiDoc`; see "OpenAPI on Workers" below). The worker scaffold emits
     `0011_api_keys_admin.sql` beside 0002/0016.
   - **No database, still a proxy.** Without `PLATFORM_DB`/`DATABASE_URL`
     (wasm) or `DATABASE_URL` (native) the gateway keeps forwarding and its
@@ -6889,6 +6889,49 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     warning-free, with and without extension points) and
     `worker_wasm_compile_tests -- --ignored` (the wasm32 gateway leg).
     The live hurl leg is `05_api_keys.hurl` in the workers suite.
+- **OpenAPI on Workers (issue #1130)**: the gateway serves the whole API at
+  `/api-docs/openapi.json` and one domain at `/api-docs/{domain}/openapi.json`,
+  unauthenticated, as the monolith does.
+  - **Where the parts come from.** Each worker crate carries its own document,
+    `workers/{domain}/src/openapi.rs` (`api::openapi::worker_document`, built
+    from the router's own `RouterContext`; native builds only). The dump crate
+    `workers/openapi-dump` (package `{app}-openapi`) links every worker behind
+    the gateway, merges the documents and writes `workers/gateway/openapi.json`,
+    which the gateway embeds. `OpenApiGenerator` emits nothing on Workers, and
+    `output::sweep_uncompiled_openapi` removes the root `src/api/openapi/` an
+    older revision left.
+  - **Build order.** Generation resets `openapi.json` to a placeholder, so a
+    stale document is never served; until the dump runs the gateway answers 503
+    naming the command. The gateway's `wrangler.toml` build command and
+    `testkit workers` run it first. By hand: `cargo run -p {app}-openapi` in
+    `workers/`, then build the gateway. The dump builds every worker natively
+    and needs `CORNUCOPIA_DATABASE_URL`, like the workers' own builds.
+  - **Merging** (`scaffold/openapi/merge.rs`, emitted verbatim). A schema or tag
+    two sources define alike is listed once; one they define differently gets
+    each domain's prefix (`LeaveNote`). A repeated `operationId` gets its
+    domain's prefix, and one that is still repeated fails the dump.
+  - **Undeployed domains.** At request time the gateway drops the paths of the
+    domains this deployment does not bind (`scaffold/openapi/select.rs`).
+  - **Left out, and named in `info.description`**: `/cases` (a TypeScript
+    worker) and the hand-written routes of a `custom_routes` domain. Also not
+    listed: health and version probes, the webhook `/_dispatch` test pump, and
+    the `/api/{v}/{domain}/webhook-*` aliases of `/api/{v}/webhooks/*`.
+  - **A route is documented or a test fails.** `openapi_mounted_routes_tests`
+    compares each document with the routes read out of the emitted routers, on
+    both topologies. The monolith's document has never listed the workflow,
+    tree, dedicated search and semantic search routes; that gap is pinned there.
+    A new mounted handler goes into `api::openapi::unlisted_handlers`.
+  - **Every operation has a unique `operation_id`**:
+    `{domain}_{module}_action_{op}` for service ops,
+    `{domain}_{module}_workflow_{transition|approve|…}`, `…_machine`.
+  - **Ops suites** (`codegraph-ops/src/suites/openapi.rs`): `api`, `workers`
+    and `smoke` check the document's contents (every domain, the smoke entity,
+    unique ids) and call each listed path without credentials: one no router
+    mounts fails.
+  - Gates: `openapi_mounted_routes_tests`, `codegraph-generate --lib --
+    scaffold::openapi`, `worker_wasm_compile_tests -- --ignored
+    generated_worker_wasm_check_is_in_ci` (runs the dump, compares the JSON
+    with the routers, and boots the gateway) and `workers_live_gate`.
 - **Connect lifecycle (#994, landed)**: the generated CLI (`cli_scaffold`,
   `templates/cli/`) signs in like `gh`/`wrangler`.
   - **Profiles.** `config.toml` holds `{ current_profile, profiles: { name:
@@ -11704,9 +11747,8 @@ plain-Postgres portability paths added).
   fixture carries a grandchild entity + service ops, the gate asserts the
   depth-2 route/handler/authorize emission and the app `cargo check`s
   clean; the pin's first runs caught the depth-2 service-op utoipa path
-  missing the grandparent hop — fixed in `handler.tera`; the CRUD child
-  utoipa paths still render only the immediate-parent hop at depth 2, a
-  recorded pre-existing gap). Two bug fixes: `bind_entity`'s
+  missing the grandparent hop — fixed in `handler.tera`; the CRUD,
+  workflow and restore/purge paths followed with issue #1130). Two bug fixes: `bind_entity`'s
   class-typed-signature arm now reads the adjacently-tagged pherolang `TypeRef`
   JSON (`{"type":"class","value":{package,name}}` — it could never match
   before), and `hurl_contract::payload_fields` is workflow-aware

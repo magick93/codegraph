@@ -3,7 +3,20 @@
 /// Mox operation `{{ op.name }}` (issue #508 R2): `POST …/{id}/op/{{ op.snake }}`
 /// on the loaded row — the tested invocation contract. Params arrive as
 /// JSON body members; the result rides the standard `{"data": …}` envelope.
-pub async fn mox_op_{{ op.snake }}(
+{% if project.deployment_topology == "workers" %}#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/op/{{ op.snake }}",
+    tag = "{{ tag }}",
+    operation_id = "{{ domain }}_{{ module_name }}_op_{{ op.snake }}",
+    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+    request_body(content = serde_json::Value, description = "The operation's parameters, by name"),
+    responses(
+        (status = 200, description = "The operation's result", body = serde_json::Value),
+        (status = 400, description = "A missing or invalid parameter"),
+        (status = 404, description = "Not found"),
+    )
+)]
+{% endif %}pub async fn mox_op_{{ op.snake }}(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
     headers: HeaderMap,

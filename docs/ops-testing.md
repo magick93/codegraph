@@ -174,7 +174,9 @@ testkit smoke [--api-url URL] [--web-url URL] [--expected-commit SHA]
 Nine checks against a deployed environment: API health, health/ready (soft),
 Swagger UI, OpenAPI spec, frontend, Supabase auth health (soft, opt-in),
 integration worker pings (soft, repeatable), metrics, version
-(`--expected-commit` mismatch warns).
+(`--expected-commit` mismatch warns). The OpenAPI check reads the document: it
+must list routes of every domain the gateway's `/version` names, and each `GET`
+it lists must be served.
 
 ### quality
 

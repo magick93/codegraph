@@ -541,7 +541,9 @@ async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
         "path = \"/api/v1/crew/employment/actions/history\"",
         "extensions((\"x-http-method\" = json!(\"QUERY\")))",
         "method: axum::http::Method,",
-        "if method.as_str() != \"QUERY\" && !overridden {",
+        // Issue #1130: OpenAPI documents the read as `post`, so a plain POST
+        // is served too.
+        "if method.as_str() != \"QUERY\" && method != axum::http::Method::POST {",
         "let worker_id: uuid::Uuid = serde_json::from_value(args.get(\"workerId\").cloned().unwrap_or_default())",
         "let period_start: chrono::NaiveDate =",
         ".history_for_in(&unit, worker_id, period_start, period_end)",
@@ -584,6 +586,10 @@ async fn a_service_op_over_a_checked_sql_read_is_a_query_route() {
     assert!(
         hurl.contains("QUERY {{base_url}}/api/v1/crew/employment/actions/history"),
         "{hurl}"
+    );
+    assert!(
+        hurl.contains("POST {{base_url}}/api/v1/crew/employment/actions/history"),
+        "the contract calls the documented method too: {hurl}"
     );
     assert!(hurl.contains("jsonpath \"$.data\" isCollection"), "{hurl}");
     assert!(

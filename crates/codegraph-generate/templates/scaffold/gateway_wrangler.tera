@@ -8,7 +8,10 @@ compatibility_date = "{{ compatibility_date }}"
 [build]
 # Requires `cargo install worker-build` (prerequisite — installing per
 # build re-compiles the toolchain for every worker on every dev start).
-command = "worker-build --release --no-default-features --features cloudflare-worker"
+{% if openapi_crate %}# The first step writes openapi.json, the document the gateway serves (issue
+# #1130). It compiles every domain worker for this machine, so like the
+# workers' own builds it needs CORNUCOPIA_DATABASE_URL.
+{% endif %}command = "{% if openapi_crate %}cargo run --quiet --manifest-path ../Cargo.toml -p {{ openapi_crate }} && {% endif %}worker-build --release --no-default-features --features cloudflare-worker"
 
 # Secrets are never vars: set them per environment with
 # `wrangler secret put <NAME> [--env <env>]`, or in a local .dev.vars file.

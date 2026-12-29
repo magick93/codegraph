@@ -411,7 +411,7 @@ async fn workers_gateway_serves_the_auth_routes() {
     }
     let worker = read(&output, "workers/gateway/src/worker.rs");
     assert!(worker.contains("crate::auth_routes::auth_routes()"));
-    assert!(worker.contains("crate::openapi::openapi_json"));
+    assert!(worker.contains("crate::openapi::serve(None"));
     let wrangler = read(&output, "workers/gateway/wrangler.toml");
     assert!(wrangler.contains("binding = \"PLATFORM_DB\""), "{wrangler}");
 

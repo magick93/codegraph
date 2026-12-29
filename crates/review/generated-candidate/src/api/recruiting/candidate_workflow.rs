@@ -84,6 +84,7 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
 
     tag = "Candidate",
+    operation_id = "recruiting_candidate_workflow_transition",
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateResponse),
@@ -175,6 +176,7 @@ pub async fn transition(
     params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
 
     tag = "Candidate",
+    operation_id = "recruiting_candidate_workflow_delegate",
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
@@ -217,6 +219,7 @@ pub async fn delegate(
     params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
 
     tag = "Candidate",
+    operation_id = "recruiting_candidate_workflow_state",
     responses(
         (status = 200, description = "OK", body = WorkflowStateResponse),
         (status = 404, description = "Not found"),
@@ -259,6 +262,7 @@ pub async fn get_workflow_state(
     params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
 
     tag = "Candidate",
+    operation_id = "recruiting_candidate_workflow_history",
     responses(
         (status = 200, description = "OK", body = Vec<ProcessHistoryEntry>),
         (status = 404, description = "Not found"),

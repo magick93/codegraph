@@ -5,6 +5,7 @@ pub mod cornucopia_queries_stub;
 pub mod cornucopia_sql;
 pub mod extras;
 pub mod hyperdrive_cache;
+pub mod mounted_routes;
 pub mod node_project;
 pub mod normalize;
 pub mod personas;

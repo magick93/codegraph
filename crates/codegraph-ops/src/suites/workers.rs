@@ -22,8 +22,8 @@ use crate::output;
 use crate::proc::{ManagedProcess, Supervisor};
 use crate::suites::api::{
     TestCounters, http_get_body, http_post_body, http_status, hurl_error_excerpt, hurl_log_path,
-    hurl_suite_passed, parse_requests, pluralize_entity_route, provision_api_key,
-    provision_read_only_api_key, write_hurl_log,
+    hurl_suite_passed, parse_requests, provision_api_key, provision_read_only_api_key, smoke_route,
+    write_hurl_log,
 };
 use crate::wait::wait_for_url;
 
@@ -212,7 +212,7 @@ fn gateway_env_name(domain: &str) -> String {
 }
 
 /// The gateway's service binding for `domain`.
-fn gateway_binding(domain: &str) -> String {
+pub(crate) fn gateway_binding(domain: &str) -> String {
     domain.replace('-', "_").to_ascii_uppercase()
 }
 
@@ -449,6 +449,7 @@ async fn run_workers_inner(config: &OpsConfig, args: &WorkersArgs) -> OpsResult<
     if !build_dir.is_dir() {
         return Err(OpsError::PathNotFound(build_dir));
     }
+    write_openapi_document(config, &mut counters, &build_dir, binary_prefix)?;
     let build_log = "/tmp/codegraph-ops-workers-build.log";
     let (ok, output_text) = cargo_build(&build_dir, args.release, &config.api_db.url());
     let _ = std::fs::write(build_log, &output_text);
@@ -555,6 +556,11 @@ async fn run_boot_and_tests(
         Ok(200) => counters.pass("gateway /version -> 200"),
         Ok(status) => counters.fail_test(format!("gateway /version -> {status} (want 200)")),
         Err(e) => counters.fail_test(format!("gateway /version: {e}")),
+    }
+
+    let workers_dir = config.root_dir.join(&plan.output_dir).join(WORKERS_SUBDIR);
+    if workers_dir.join("openapi-dump").is_dir() {
+        check_openapi(config, counters, plan).await?;
     }
 
     if let Some(smoke) = &config.manifest.smoke {
@@ -786,10 +792,7 @@ async fn smoke_entity_routes(
     smoke: &codegraph_config::ops_manifest::OpsSmoke,
     api_key: &str,
 ) {
-    let route = smoke
-        .route
-        .clone()
-        .unwrap_or_else(|| pluralize_entity_route(&smoke.entity));
+    let route = smoke_route(smoke);
     let base = format!(
         "http://127.0.0.1:{gateway_port}/api/{}",
         config.manifest.api_version
@@ -1109,6 +1112,75 @@ fn cargo_build(build_dir: &Path, release: bool, cornucopia_db_url: &str) -> (boo
         Ok(out) => (out.status.success(), out.captured),
         Err(e) => (false, e.to_string()),
     }
+}
+
+/// Writes the document the gateway embeds (issue #1130), as its
+/// `wrangler.toml` build command does, so the gateway is built with it.
+fn write_openapi_document(
+    config: &OpsConfig,
+    counters: &mut TestCounters,
+    build_dir: &Path,
+    binary_prefix: &str,
+) -> OpsResult<()> {
+    if !build_dir.join("openapi-dump").is_dir() {
+        output::info("no openapi-dump crate (the profile has no `openapi` generator)");
+        return Ok(());
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "-p", &format!("{binary_prefix}-openapi")])
+        .env("CORNUCOPIA_DATABASE_URL", config.api_db.url())
+        .current_dir(build_dir);
+    let out = crate::proc::run_streaming(&mut cmd, "openapi")?;
+    if !out.status.success() {
+        counters.fail_test("writing the OpenAPI document failed");
+        return Err(OpsError::TestFailure(format!(
+            "`cargo run -p {binary_prefix}-openapi` failed in {}",
+            build_dir.display()
+        )));
+    }
+    counters.pass("OpenAPI document written");
+    Ok(())
+}
+
+/// The gateway's OpenAPI documents list what the booted workers serve (issue
+/// #1130).
+async fn check_openapi(
+    config: &OpsConfig,
+    counters: &mut TestCounters,
+    plan: &WorkerPlan,
+) -> OpsResult<()> {
+    let base = format!("http://127.0.0.1:{}", plan.gateway_port);
+    let api_prefix = format!("/api/{}", config.manifest.api_version);
+    let expected = crate::suites::openapi::Expected {
+        api_prefix: api_prefix.clone(),
+        domains: plan.domains.clone(),
+        collection: config.manifest.smoke.as_ref().map(smoke_route),
+        reads_only: false,
+    };
+    match crate::suites::openapi::check(&base, &expected).await? {
+        Ok(operations) => counters.pass(format!(
+            "OpenAPI document: {operations} operations of {} domains, all served",
+            plan.domains.len()
+        )),
+        Err(problems) => {
+            for problem in problems {
+                counters.fail_test(format!("OpenAPI document: {problem}"));
+            }
+        }
+    }
+    let mut failed = false;
+    for domain in &plan.domains {
+        if let Some(problem) =
+            crate::suites::openapi::check_domain(&base, &api_prefix, domain).await?
+        {
+            failed = true;
+            counters.fail_test(problem);
+        }
+    }
+    if !failed {
+        counters.pass("each domain's OpenAPI document lists only that domain");
+    }
+    Ok(())
 }
 
 /// Apply generated migrations to the database target, one psql invocation

@@ -9,7 +9,8 @@ members = [
     "{{ domain.name }}",
 {% endfor %}
     "gateway",
-]
+{% if openapi_crate %}    "openapi-dump",
+{% endif %}]
 
 [workspace.dependencies]
 # axum default features pull hyper/hyper-util's `tokio/net` (via the "tokio"

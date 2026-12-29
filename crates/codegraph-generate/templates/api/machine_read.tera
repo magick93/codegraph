@@ -98,8 +98,9 @@ pub(crate) async fn machine_read_model(
     get,
 {% if role == "child" %}
 {% if ancestor_path_params >= 2 %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/machine",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/machine",
     params(
+        ("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"),
         ("{{ parent_param_name }}" = Uuid, Path, description = "Parent ID"),
         ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
     ),
@@ -115,6 +116,7 @@ pub(crate) async fn machine_read_model(
     params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
 {% endif %}
     tag = "{{ tag }}",
+    operation_id = "{{ domain }}_{{ module_name }}_machine",
     responses(
         (status = 200, description = "OK", body = MachineReadModelResponse),
         (status = 404, description = "Not found"),

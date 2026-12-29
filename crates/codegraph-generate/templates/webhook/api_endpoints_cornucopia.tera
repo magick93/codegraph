@@ -1,5 +1,15 @@
 {% include "webhook/api_endpoints_cornucopia/support.tera" %}
 /// List all webhook endpoints for the current tenant.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints",
+    tag = "webhooks",
+    operation_id = "webhooks_list_endpoints",
+    responses(
+        (status = 200, description = "The webhook endpoints of the organization", body = Vec<WebhookEndpointResponse>),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+    )
+)]
 pub async fn list_endpoints(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -21,6 +31,17 @@ pub async fn list_endpoints(
 }
 
 /// Create a new webhook endpoint.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints",
+    tag = "webhooks",
+    operation_id = "webhooks_create_endpoint",
+    request_body = CreateWebhookEndpoint,
+    responses(
+        (status = 201, description = "Created; the signing secret is shown only here", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+    )
+)]
 pub async fn create_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -74,6 +95,20 @@ pub async fn create_endpoint(
 }
 
 /// Get a single webhook endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_get_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The webhook endpoint", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn get_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -89,6 +124,21 @@ pub async fn get_endpoint(
 }
 
 /// Update a webhook endpoint.
+#[utoipa::path(
+    put,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_update_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    request_body = UpdateWebhookEndpoint,
+    responses(
+        (status = 200, description = "Updated", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn update_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -132,6 +182,20 @@ pub async fn update_endpoint(
 }
 
 /// Delete a webhook endpoint, its subscriptions and its delivery log.
+#[utoipa::path(
+    delete,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_delete_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 204, description = "Deleted, with its subscriptions and delivery log"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn delete_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -169,6 +233,20 @@ pub async fn delete_endpoint(
 }
 
 /// Rotate the HMAC secret for a webhook endpoint.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/rotate-secret",
+    tag = "webhooks",
+    operation_id = "webhooks_rotate_secret",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The new signing secret", body = serde_json::Value),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn rotate_secret(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -197,141 +275,22 @@ pub async fn rotate_secret(
     Ok(Json(serde_json::json!({"secret": new_secret})))
 }
 
-/// List subscriptions for a webhook endpoint.
-pub async fn list_subscriptions(
-    State(state): State<AppState>,
-    Extension(api_key_info): Extension<ApiKeyInfo>,
-    Path(endpoint_id): Path<Uuid>,
-) -> Result<Json<Vec<SubscriptionResponse>>, ApiError> {
-    authorize(&api_key_info, "read")?;
-    let tenant_id = api_key_info.organization_id;
-    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
-    let tx = org_tx(&mut client, tenant_id).await?;
-    if !endpoint_exists(&tx, endpoint_id, tenant_id).await? {
-        return Err(not_found("webhook endpoint"));
-    }
-
-    let rows = tx
-        .query_typed(
-            "SELECT id, subscriber_id, event_domain, event_entity, event_type, filter, is_active, created_at \
-             FROM platform.event_subscription \
-             WHERE subscriber_type = 'webhook' AND subscriber_id = $1 AND tenant_id = $2 \
-             ORDER BY created_at DESC",
-            &[(&endpoint_id, Type::UUID), (&tenant_id, Type::UUID)],
-        )
-        .await
-        .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-
-    let subs = rows
-        .iter()
-        .map(|r| {
-            Ok(SubscriptionResponse {
-                id: r.try_get::<_, Uuid>(0).map_err(internal)?,
-                endpoint_id: r.try_get::<_, Uuid>(1).map_err(internal)?,
-                event_domain: r.try_get::<_, String>(2).map_err(internal)?,
-                event_entity: r.try_get::<_, Option<String>>(3).map_err(internal)?,
-                event_type: r.try_get::<_, Option<String>>(4).map_err(internal)?,
-                filter: r.try_get::<_, serde_json::Value>(5).map_err(internal)?,
-                is_active: r.try_get::<_, bool>(6).map_err(internal)?,
-                created_at: r.try_get::<_, chrono::DateTime<chrono::Utc>>(7).map_err(internal)?,
-            })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-
-    Ok(Json(subs))
-}
-
-/// Create a new event subscription for a webhook endpoint.
-pub async fn create_subscription(
-    State(state): State<AppState>,
-    Extension(api_key_info): Extension<ApiKeyInfo>,
-    Path(endpoint_id): Path<Uuid>,
-    Json(body): Json<CreateSubscription>,
-) -> Result<(StatusCode, Json<SubscriptionResponse>), ApiError> {
-    authorize(&api_key_info, "write")?;
-    let id = Uuid::new_v4();
-    let tenant_id = api_key_info.organization_id;
-    let now = chrono::Utc::now();
-    let filter = body.filter.unwrap_or(serde_json::json!({}));
-
-    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
-    let tx = org_tx(&mut client, tenant_id).await?;
-    // The subscription may only point at the caller's own endpoint.
-    if !endpoint_exists(&tx, endpoint_id, tenant_id).await? {
-        return Err(not_found("webhook endpoint"));
-    }
-
-    tx
-        .execute_typed(
-            "INSERT INTO platform.event_subscription \
-             (id, tenant_id, subscriber_type, subscriber_id, event_domain, event_entity, event_type, filter, is_active, created_at) \
-             VALUES ($1, $2, 'webhook', $3, $4, $5, $6, $7, $8, $9)",
-            &[
-                (&id, Type::UUID),
-                (&tenant_id, Type::UUID),
-                (&endpoint_id, Type::UUID),
-                (&body.event_domain, Type::TEXT),
-                (&body.event_entity, Type::TEXT),
-                (&body.event_type, Type::TEXT),
-                (&filter, Type::JSONB),
-                (&true, Type::BOOL),
-                (&now, Type::TIMESTAMPTZ),
-            ],
-        )
-        .await
-        .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(SubscriptionResponse {
-            id,
-            endpoint_id,
-            event_domain: body.event_domain,
-            event_entity: body.event_entity,
-            event_type: body.event_type,
-            filter,
-            is_active: true,
-            created_at: now,
-        }),
-    ))
-}
-
-/// Delete an event subscription and its delivery log.
-pub async fn delete_subscription(
-    State(state): State<AppState>,
-    Extension(api_key_info): Extension<ApiKeyInfo>,
-    Path(sub_id): Path<Uuid>,
-) -> Result<StatusCode, ApiError> {
-    authorize(&api_key_info, "write")?;
-    let tenant_id = api_key_info.organization_id;
-    let mut client = state.fresh_client_source.client().await.map_err(internal)?;
-    let tx = org_tx(&mut client, tenant_id).await?;
-
-    tx.execute_typed(
-        "DELETE FROM platform.webhook_delivery WHERE subscription_id = $1 AND tenant_id = $2",
-        &[(&sub_id, Type::UUID), (&tenant_id, Type::UUID)],
-    )
-    .await
-    .map_err(internal)?;
-    let deleted = tx
-        .execute_typed(
-            "DELETE FROM platform.event_subscription \
-             WHERE id = $1 AND subscriber_type = 'webhook' AND tenant_id = $2",
-            &[(&sub_id, Type::UUID), (&tenant_id, Type::UUID)],
-        )
-        .await
-        .map_err(internal)?;
-    if deleted == 0 {
-        return Err(not_found("webhook subscription"));
-    }
-    tx.commit().await.map_err(internal)?;
-
-    Ok(StatusCode::NO_CONTENT)
-}
-
+{% include "webhook/api_endpoints_cornucopia/subscriptions.tera" %}
 /// List deliveries for a webhook endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/deliveries",
+    tag = "webhooks",
+    operation_id = "webhooks_list_deliveries",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The latest deliveries of the endpoint", body = Vec<DeliveryResponse>),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn list_deliveries(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -384,6 +343,21 @@ pub async fn list_deliveries(
 }
 
 /// Retry a failed delivery.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/deliveries/{delivery_id}/retry",
+    tag = "webhooks",
+    operation_id = "webhooks_retry_delivery",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+        ("delivery_id" = Uuid, Path, description = "Delivery ID"),
+    ),
+    responses(
+        (status = 200, description = "Queued for retry", body = serde_json::Value),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn retry_delivery(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
