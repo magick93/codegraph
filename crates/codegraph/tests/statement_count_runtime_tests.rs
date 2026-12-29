@@ -46,6 +46,10 @@ mod test_framework;
 #[path = "fixtures/manual_op_gate/drive.rs"]
 mod manual_ops;
 
+/// The workflow legs (issue #1137).
+#[path = "fixtures/workflow_gate/drive.rs"]
+mod workflow;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,6 +147,20 @@ class TaxType {
     refers RunType[1] run
     String label
     int amount
+}
+
+enum LeaveStatus {
+    Draft = 0
+    Submitted = 1
+    Approved = 2
+    Rejected = 3
+}
+
+class LeaveType {
+    String title
+    int days
+    LeaveStatus status
+    String[0..1] approvalState
 }
 "#;
 
@@ -294,6 +312,31 @@ role = "root"
 [domains.time.entity_config.TaxType]
 role = "root"
 
+[domains.time.entity_config.LeaveType]
+role = "root"
+
+[domains.time.entity_config.LeaveType.workflow]
+status_field = "status"
+approval_status_field = "approvalState"
+states = ["Draft", "Submitted", "Approved", "Rejected"]
+initial_state = "Draft"
+terminal_states = ["Approved", "Rejected"]
+generate_action_endpoints = true
+
+[domains.time.entity_config.LeaveType.workflow.transitions]
+Draft = ["Submitted"]
+Submitted = ["Approved", "Rejected"]
+
+[[domains.time.entity_config.LeaveType.workflow.data_guards]]
+transition_to = "Submitted"
+rule = "days > 0"
+message = "a leave needs at least one day"
+
+[domains.time.entity_config.LeaveType.workflow.approval_chains.manager]
+from = "Submitted"
+to = "Approved"
+steps = [{ role = "manager" }]
+
 [service_ops."RunService.prepare"]
 implemented = "manual"
 
@@ -391,7 +434,9 @@ impl Leg {
 /// recipes `service_ops_hurl_gate` (monolith) and
 /// `cornucopia_lifecycle_compile_tests` (workers) use.
 fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
+    // This checkout's crates, not the ones of the last pushed revision.
     let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
+    let workflow = workspace_root().join("crates/codegraph-workflow");
     let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
         .expect("workspace profiles.toml");
     text = text.replace(
@@ -399,8 +444,10 @@ fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
         &format!(
             "[profiles.default.meta]\n\
              domain_types_base = \"crates/domain-types\"\n\
-             type_contracts_base = \"{}\"\n",
-            type_contracts.display()
+             type_contracts_base = \"{}\"\n\
+             codegraph_workflow_base = \"{}\"\n",
+            type_contracts.display(),
+            workflow.display()
         ),
     );
     text = text.replace(
@@ -415,8 +462,10 @@ fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
         "domain_types_base = \"crates/hr-domain-types\"",
         &format!(
             "domain_types_base = \"crates/domain-types\"\n\
-             type_contracts_base = \"{}\"",
-            type_contracts.display()
+             type_contracts_base = \"{}\"\n\
+             codegraph_workflow_base = \"{}\"",
+            type_contracts.display(),
+            workflow.display()
         ),
     );
     text = text.replace(
@@ -1901,7 +1950,17 @@ fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
         ("time_timecard_update", 200),
         ("time_document_action_rename", 200),
         ("time_run_action_calculate", 202),
+        ("time_leave_workflow_transition", 200),
+        ("time_leave_workflow_transition", 202),
+        ("time_leave_workflow_transition", 409),
     ];
+    for decision in [
+        "time_leave_workflow_approve",
+        "time_leave_workflow_reject",
+        "time_leave_workflow_delegate",
+    ] {
+        wanted.extend([200, 404, 409].map(|status| (decision, status)));
+    }
     if leg.is_worker() {
         wanted.push(("time_task_action_facts", 200));
         wanted.push(("time_task_action_grade", 200));
@@ -2034,6 +2093,9 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
             .drive(&mut reports, &mut bodies)
             .await
             .map_err(|e| format!("hand-written operations: {e}"))?;
+            workflow::drive(&base, &api_key, &scratch)
+                .await
+                .map_err(|e| format!("workflow: {e}"))?;
             if leg.is_worker() {
                 drive_checked_sql(&base, &api_key).await?;
             }

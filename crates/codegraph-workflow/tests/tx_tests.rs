@@ -9,8 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use codegraph_workflow::{
-    GenericWorkflowService, TransitionContext, TriggerSource, WfParam, WfRow, WfValue,
-    WorkflowClient, WorkflowService, WorkflowTx,
+    ApprovalContext, ApprovalDecision, DelegationContext, GenericWorkflowService,
+    TransitionContext, TriggerSource, WfParam, WfRow, WfValue, WorkflowClient, WorkflowError,
+    WorkflowService, WorkflowTx,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,7 +20,13 @@ use uuid::Uuid;
 struct FakeState {
     definition: Option<(Uuid, String, Vec<String>, Value, String)>,
     instance: Option<(Uuid, String, bool)>,
+    /// Undecided approval steps: `(step, transition from, transition to)`.
+    steps: Vec<(Uuid, String, String)>,
+    /// Another request moved the instance first: its updates match no row.
+    lost_race: bool,
     executed: Vec<String>,
+    /// The parameters of the recorded approval decisions.
+    decisions: Vec<Vec<WfParam>>,
     committed: bool,
     rolled_back: bool,
 }
@@ -84,18 +91,43 @@ impl WorkflowTx for FakeTx {
     async fn execute(
         &self,
         sql: &str,
-        _params: &[WfParam],
+        params: &[WfParam],
     ) -> Result<u64, codegraph_workflow::WorkflowError> {
-        self.state.lock().unwrap().executed.push(sql.to_string());
+        let mut state = self.state.lock().unwrap();
+        state.executed.push(sql.to_string());
+        if sql.contains("INSERT INTO platform.approval_decision") {
+            state.decisions.push(params.to_vec());
+        }
+        if state.lost_race && sql.contains("UPDATE platform.workflow_instance") {
+            return Ok(0);
+        }
         Ok(1)
     }
 
     async fn query_one(
         &self,
         sql: &str,
-        _params: &[WfParam],
+        params: &[WfParam],
     ) -> Result<Option<WfRow>, codegraph_workflow::WorkflowError> {
         let state = self.state.lock().unwrap();
+        if sql.contains("FROM platform.approval_step") {
+            let [_, WfParam::Str(from), WfParam::Str(to), _] = params else {
+                panic!("the step lookup must name the awaited transition: {params:?}");
+            };
+            return Ok(state
+                .steps
+                .iter()
+                .find(|(_, f, t)| f == from && t == to)
+                .map(|(id, _, _)| {
+                    WfRow::Memory(vec![
+                        ("id".to_string(), WfValue::Uuid(*id)),
+                        ("step_order".to_string(), WfValue::I32(1)),
+                        ("role".to_string(), WfValue::String("manager".to_string())),
+                        ("is_required".to_string(), WfValue::Bool(true)),
+                        ("timeout_hours".to_string(), WfValue::Null),
+                    ])
+                }));
+        }
         if sql.contains("FROM platform.workflow_definition") {
             if let Some((id, initial, terminal, sm, status_field)) = &state.definition {
                 return Ok(Some(WfRow::Memory(vec![
@@ -303,4 +335,203 @@ fn already_terminal_is_conflict() {
         codegraph_workflow::WorkflowError::AlreadyTerminal
     ));
     assert!(state.lock().unwrap().rolled_back);
+}
+
+// ── Approval (issue #1137) ────────────────────────────────────────────────
+
+/// `draft -> active` needs approval, and so does `active -> closed`. The
+/// instance is in `current` (`None`: the record never entered its workflow).
+fn approval_state(current: Option<&str>) -> Arc<Mutex<FakeState>> {
+    let mut envelope = machine_envelope("draft");
+    envelope["approval_chains"] = json!([
+        {"transition_from": "draft", "transition_to": "active",
+         "steps": [{"order": 1, "role": "manager", "is_required": true}]},
+        {"transition_from": "active", "transition_to": "closed",
+         "steps": [{"order": 1, "role": "manager", "is_required": true}]},
+    ]);
+    Arc::new(Mutex::new(FakeState {
+        definition: Some((
+            Uuid::new_v4(),
+            "draft".to_string(),
+            vec!["closed".to_string()],
+            envelope,
+            "status".to_string(),
+        )),
+        instance: current.map(|state| (Uuid::new_v4(), state.to_string(), false)),
+        steps: vec![
+            (Uuid::new_v4(), "draft".to_string(), "active".to_string()),
+            (Uuid::new_v4(), "active".to_string(), "closed".to_string()),
+        ],
+        ..Default::default()
+    }))
+}
+
+fn service(state: &Arc<Mutex<FakeState>>) -> GenericWorkflowService<FakeClient> {
+    GenericWorkflowService::new(FakeClient {
+        state: state.clone(),
+    })
+}
+
+fn delegation() -> DelegationContext {
+    DelegationContext {
+        tenant_id: Uuid::new_v4(),
+        entity_id: Uuid::new_v4(),
+        domain: "recruiting".to_string(),
+        entity_table: "candidate".to_string(),
+        from_actor_id: Uuid::new_v4(),
+        to_actor_id: Uuid::new_v4(),
+        correlation_id: Uuid::new_v4(),
+        reason: None,
+        session_user_id: None,
+        session_api_key_id: None,
+    }
+}
+
+fn approval(decision: ApprovalDecision) -> ApprovalContext {
+    ApprovalContext {
+        tenant_id: Uuid::new_v4(),
+        entity_id: Uuid::new_v4(),
+        domain: "recruiting".to_string(),
+        entity_table: "candidate".to_string(),
+        actor_id: Uuid::new_v4(),
+        decision,
+        correlation_id: Uuid::new_v4(),
+        idempotency_key: None,
+        comment: None,
+        session_user_id: None,
+        session_api_key_id: None,
+    }
+}
+
+/// The committed move to `pending_approval` is a success, and the entity
+/// keeps its status until the step is decided.
+#[tokio::test]
+async fn a_transition_that_needs_approval_succeeds_and_waits() {
+    let state = approval_state(Some("draft"));
+    let result = service(&state)
+        .transition(ctx("active"))
+        .await
+        .expect("asking for approval is not a failure");
+
+    assert_eq!(result.current_state, "pending_approval:draft->active");
+    assert_eq!(result.approval_state.as_deref(), Some("awaiting_step_1"));
+    assert_eq!(result.pending_approvals.len(), 1);
+    assert_eq!(result.pending_approvals[0].role, "manager");
+
+    let state = state.lock().unwrap();
+    assert!(state.committed && !state.rolled_back);
+    assert!(
+        !state.executed.iter().any(|sql| sql.contains("\"status\"")
+            || sql.contains("INSERT INTO platform.workflow_transition")),
+        "nothing moved yet: {:?}",
+        state.executed
+    );
+}
+
+#[tokio::test]
+async fn a_lost_race_for_approval_is_a_conflict() {
+    let state = approval_state(Some("draft"));
+    state.lock().unwrap().lost_race = true;
+    let error = service(&state)
+        .transition(ctx("active"))
+        .await
+        .expect_err("another request moved the record first");
+    assert!(matches!(error, WorkflowError::ConcurrentModification));
+    let state = state.lock().unwrap();
+    assert!(!state.committed && state.rolled_back);
+}
+
+/// Approve, reject and delegate tell a record without a workflow from one
+/// that waits for nothing, and both from a server fault.
+#[tokio::test]
+async fn deciding_without_a_pending_approval_is_the_callers_error() {
+    for (current, status) in [(None, 404), (Some("draft"), 409)] {
+        let state = approval_state(current);
+        let service = service(&state);
+        let errors = [
+            service
+                .approval_action(approval(ApprovalDecision::Approved))
+                .await
+                .expect_err("approve"),
+            service
+                .approval_action(approval(ApprovalDecision::Rejected))
+                .await
+                .expect_err("reject"),
+            service.delegate(delegation()).await.expect_err("delegate"),
+        ];
+        for error in errors {
+            assert_eq!(error.http().0, status, "{current:?}: {error}");
+        }
+        assert!(state.lock().unwrap().decisions.is_empty());
+    }
+}
+
+/// The definition's first step belongs to `draft -> active`; the record waits
+/// on `active -> closed`.
+#[tokio::test]
+async fn a_delegation_names_the_step_the_record_waits_for() {
+    let state = approval_state(Some("pending_approval:active->closed"));
+    service(&state).delegate(delegation()).await.unwrap();
+    let state = state.lock().unwrap();
+    let awaited = state.steps[1].0;
+    assert!(state.committed);
+    assert!(
+        matches!(&state.decisions[0][2], WfParam::Uuid(step) if *step == awaited),
+        "{:?}",
+        state.decisions
+    );
+}
+
+#[test]
+fn each_error_has_its_http_answer() {
+    let text = || "x".to_string();
+    let answers = [
+        (WorkflowError::NotFound, 404),
+        (WorkflowError::NoPendingApproval, 409),
+        (WorkflowError::AlreadyTerminal, 409),
+        (WorkflowError::ConcurrentModification, 409),
+        (WorkflowError::IdempotencyConflict { key: Uuid::nil() }, 409),
+        (
+            WorkflowError::InvalidTransition {
+                current: text(),
+                target: text(),
+            },
+            409,
+        ),
+        (
+            WorkflowError::GuardFailed {
+                rule: text(),
+                message: text(),
+            },
+            409,
+        ),
+        (
+            WorkflowError::DualStatusGuardFailed {
+                status: text(),
+                required_approval: text(),
+            },
+            409,
+        ),
+        (WorkflowError::UnimplementedGuard(text()), 501),
+        (WorkflowError::WriteBothFailed(text()), 500),
+        (WorkflowError::Internal("x".into()), 500),
+        (
+            WorkflowError::DefinitionNotMachineShaped {
+                domain: text(),
+                entity_table: text(),
+            },
+            500,
+        ),
+        (
+            WorkflowError::MachineDrift {
+                machine_id: text(),
+                stored: text(),
+                computed: text(),
+            },
+            500,
+        ),
+    ];
+    for (error, status) in answers {
+        assert_eq!(error.http().0, status, "{error:?}");
+    }
 }

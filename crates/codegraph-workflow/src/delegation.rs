@@ -19,33 +19,14 @@ pub async fn execute_delegation(
     )
     .await?;
 
-    let step = tx
-        .query_one(
-            r#"SELECT s.id as step_id, wi.id as instance_id
-               FROM platform.approval_step s
-               JOIN platform.workflow_definition wd ON s.definition_id = wd.id
-               JOIN platform.workflow_instance wi ON wi.definition_id = wd.id AND wi.entity_id = $1
-               WHERE wd.domain = $2 AND wd.entity_table = $3 AND wi.tenant_id = $4
-                 AND wi.current_state LIKE 'pending_approval:%'
-                 AND NOT EXISTS (
-                     SELECT 1 FROM platform.approval_decision d
-                     WHERE d.step_id = s.id AND d.instance_id = wi.id
-                       AND d.decision IN ('approved', 'rejected')
-                 )
-               ORDER BY s.step_order ASC
-               LIMIT 1"#,
-            &[
-                WfParam::Uuid(ctx.entity_id),
-                WfParam::Str(ctx.domain.clone()),
-                WfParam::Str(ctx.entity_table.clone()),
-                WfParam::Uuid(ctx.tenant_id),
-            ],
-        )
-        .await?
-        .ok_or(WorkflowError::NoPendingApproval)?;
-
-    let step_id = step.get_uuid("step_id")?;
-    let instance_id = step.get_uuid("instance_id")?;
+    let awaited = crate::engine::awaited_approval(
+        tx,
+        ctx.tenant_id,
+        &ctx.domain,
+        &ctx.entity_table,
+        ctx.entity_id,
+    )
+    .await?;
 
     tx.execute(
         r#"INSERT INTO platform.approval_decision
@@ -53,8 +34,8 @@ pub async fn execute_delegation(
            VALUES ($1, $2, $3, $4, $5, 'delegated', $6, $7)"#,
         &[
             WfParam::Uuid(ctx.tenant_id),
-            WfParam::Uuid(instance_id),
-            WfParam::Uuid(step_id),
+            WfParam::Uuid(awaited.instance_id),
+            WfParam::Uuid(awaited.step.step_id),
             WfParam::Uuid(ctx.to_actor_id),
             WfParam::Uuid(ctx.from_actor_id),
             WfParam::Uuid(ctx.correlation_id),

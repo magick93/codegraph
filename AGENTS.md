@@ -11865,6 +11865,36 @@ decision-gated. 008 (composite service operations) shipped in pherolang#525;
 009 (DTO members in statement bodies, for non-create composite steps) is
 proposed.
 
+## Workflow route errors (issue #1137)
+
+The workflow actions (`transition`, `approve`, `reject`, `delegate`) answer
+through ONE table, `WorkflowError::http()` in `codegraph-workflow`. Its match
+has no `_` arm, so a new variant does not compile until someone picks a
+status. The generated `workflow_error` (`workflow_action/support.tera`) turns
+it into the shared error body with the correlation id.
+
+| Status | When |
+|---|---|
+| 202 | the transition needs approval: it is accepted, the record keeps its status |
+| 404 | no such record, or (approve, reject, delegate) no workflow instance yet |
+| 409 | no such transition, terminal state, refused guard, nothing pending, reused idempotency key, lost race |
+| 501 | the machine names a guard the app does not implement |
+| 500 | machine drift, a pre-kernel definition, a failed write-both, a database fault |
+
+- **Needing approval is not an error.** The engine answers `Ok` with the step
+  in `WorkflowState.pending_approvals` (empty when the transition took
+  effect). `state_changed` is not notified for a 202.
+- `engine::awaited_approval` is the one lookup of the awaited step, for all
+  three decisions. `delegate` used to take the first undecided step of the
+  whole definition, whichever transition was pending.
+- **Consumer migration**: `WorkflowError::ApprovalRequired` is gone; read
+  `pending_approvals`. Clients that tested these routes for 500 get the
+  statuses above.
+- Gates: `cargo test -p codegraph-workflow`, `template_harness ::
+  workflow_routes_share_one_error_mapping`, and the workflow legs of
+  `statement_count_runtime_tests -- --ignored` (both topologies over HTTP,
+  each answer checked against the served OpenAPI document).
+
 ## Branch & PR Workflow
 
 - **`master` is the single trunk.** All PRs target `master`; feature branches are

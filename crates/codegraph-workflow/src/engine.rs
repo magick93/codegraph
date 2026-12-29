@@ -285,8 +285,8 @@ impl MachineGuards for EngineGuards<'_> {
     }
 }
 
-/// Map a kernel denial back onto the engine's wire error variants — the
-/// 409/422 semantics the generated handlers already map are preserved.
+/// Map a kernel denial back onto the engine's error variants
+/// ([`WorkflowError::http`] owns their HTTP answers).
 fn guard_denial_to_workflow_error(
     definition: &WorkflowDefinition,
     denial: MachineError,
@@ -381,7 +381,11 @@ async fn write_entity_status(
 
 /// Execute a state transition. The caller (a `WorkflowService` impl) owns the
 /// transaction; this function commits only where the transition is durable
-/// (including the approval-required branch, which persists the pending state).
+/// (including the approval branch, which persists the pending state).
+///
+/// A transition with an approval chain is accepted, not performed: it answers
+/// `Ok` with the awaited step in [`WorkflowState::pending_approvals`]. That
+/// list is empty when the transition took effect.
 pub async fn transition(
     tx: &mut dyn WorkflowTx,
     ctx: &TransitionContext,
@@ -471,17 +475,21 @@ pub async fn transition_with_guards(
         .has_approval_chain(&current_state, &ctx.target_state)
     {
         let pending_state = format!("pending_approval:{}->{}", current_state, ctx.target_state);
-        tx.execute(
-            r#"UPDATE platform.workflow_instance
+        let updated = tx
+            .execute(
+                r#"UPDATE platform.workflow_instance
                SET current_state = $1, updated_at = now()
                WHERE id = $2 AND current_state = $3"#,
-            &[
-                WfParam::Str(pending_state),
-                WfParam::Uuid(instance_id),
-                WfParam::Str(current_state.clone()),
-            ],
-        )
-        .await?;
+                &[
+                    WfParam::Str(pending_state.clone()),
+                    WfParam::Uuid(instance_id),
+                    WfParam::Str(current_state.clone()),
+                ],
+            )
+            .await?;
+        if updated == 0 {
+            return Err(WorkflowError::ConcurrentModification);
+        }
 
         let pending = crate::approval::get_pending_step(
             tx,
@@ -494,9 +502,11 @@ pub async fn transition_with_guards(
         .ok_or_else(|| WorkflowError::Internal("no approval steps found".into()))?;
 
         tx.commit().await?;
-        return Err(WorkflowError::ApprovalRequired {
-            pending_step: pending,
-        });
+        return Ok(awaiting_approval(
+            ctx.entity_id,
+            pending_state,
+            Some(pending),
+        ));
     }
 
     tx.execute(
@@ -607,20 +617,29 @@ pub async fn transition_with_guards(
     })
 }
 
-/// Act on a pending approval step (approve / reject).
-pub async fn approval_action(
-    tx: &mut dyn WorkflowTx,
-    ctx: &ApprovalContext,
-) -> Result<WorkflowState, WorkflowError> {
-    set_rls_org(
-        tx,
-        ctx.tenant_id,
-        ctx.session_user_id,
-        ctx.session_api_key_id,
-    )
-    .await?;
+/// The approval an entity is waiting for.
+pub(crate) struct AwaitedApproval {
+    pub(crate) def: LoadedDefinition,
+    pub(crate) instance_id: Uuid,
+    pub(crate) current_state: String,
+    /// The transition that needs the approval.
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) step: PendingApproval,
+}
 
-    let def = load_definition(tx, ctx.tenant_id, &ctx.domain, &ctx.entity_table).await?;
+/// Find the approval step an entity is waiting for: [`WorkflowError::NotFound`]
+/// without a workflow instance, [`WorkflowError::NoPendingApproval`] when the
+/// instance waits for nothing. The one lookup behind approve, reject and
+/// delegate; the caller has set the RLS session.
+pub(crate) async fn awaited_approval(
+    tx: &dyn WorkflowTx,
+    tenant_id: Uuid,
+    domain: &str,
+    entity_table: &str,
+    entity_id: Uuid,
+) -> Result<AwaitedApproval, WorkflowError> {
+    let def = load_definition(tx, tenant_id, domain, entity_table).await?;
 
     let row = tx
         .query_one(
@@ -628,9 +647,9 @@ pub async fn approval_action(
                FROM platform.workflow_instance
                WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3"#,
             &[
-                WfParam::Uuid(ctx.tenant_id),
+                WfParam::Uuid(tenant_id),
                 WfParam::Uuid(def.def_id),
-                WfParam::Uuid(ctx.entity_id),
+                WfParam::Uuid(entity_id),
             ],
         )
         .await?
@@ -645,9 +664,67 @@ pub async fn approval_action(
         .map(|(f, t)| (f.to_string(), t.to_string()))
         .ok_or(WorkflowError::NoPendingApproval)?;
 
-    let pending = crate::approval::get_pending_step(tx, def.def_id, instance_id, &from, &to)
+    let step = crate::approval::get_pending_step(tx, def.def_id, instance_id, &from, &to)
         .await?
         .ok_or(WorkflowError::NoPendingApproval)?;
+
+    Ok(AwaitedApproval {
+        def,
+        instance_id,
+        current_state,
+        from,
+        to,
+        step,
+    })
+}
+
+/// The state of an entity whose transition waits for `step`.
+fn awaiting_approval(
+    entity_id: Uuid,
+    current_state: String,
+    step: Option<PendingApproval>,
+) -> WorkflowState {
+    WorkflowState {
+        entity_id,
+        current_state,
+        approval_state: Some(format!(
+            "awaiting_step_{}",
+            step.as_ref().map_or(0, |s| s.step_order)
+        )),
+        is_terminal: false,
+        available_transitions: vec![],
+        pending_approvals: step.into_iter().collect(),
+    }
+}
+
+/// Act on a pending approval step (approve / reject).
+pub async fn approval_action(
+    tx: &mut dyn WorkflowTx,
+    ctx: &ApprovalContext,
+) -> Result<WorkflowState, WorkflowError> {
+    set_rls_org(
+        tx,
+        ctx.tenant_id,
+        ctx.session_user_id,
+        ctx.session_api_key_id,
+    )
+    .await?;
+
+    let AwaitedApproval {
+        def,
+        instance_id,
+        current_state,
+        from,
+        to,
+        step: pending,
+    } = awaited_approval(
+        tx,
+        ctx.tenant_id,
+        &ctx.domain,
+        &ctx.entity_table,
+        ctx.entity_id,
+    )
+    .await?;
 
     let decision_str = match ctx.decision {
         ApprovalDecision::Approved => "approved",
@@ -777,17 +854,11 @@ pub async fn approval_action(
             crate::approval::get_pending_step(tx, def.def_id, instance_id, &from, &to).await?;
         tx.commit().await?;
 
-        Ok(WorkflowState {
-            entity_id: ctx.entity_id,
-            current_state: current_state.clone(),
-            approval_state: Some(format!(
-                "awaiting_step_{}",
-                next_pending.as_ref().map_or(0, |s| s.step_order)
-            )),
-            is_terminal: false,
-            available_transitions: vec![],
-            pending_approvals: next_pending.into_iter().collect(),
-        })
+        Ok(awaiting_approval(
+            ctx.entity_id,
+            current_state,
+            next_pending,
+        ))
     }
 }
 

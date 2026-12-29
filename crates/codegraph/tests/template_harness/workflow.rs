@@ -154,6 +154,61 @@ async fn workflow_action_child_entity_renders() {
     );
 }
 
+/// Issue #1137: every route answers a failed operation through the one
+/// mapping, and the document lists what it answers.
+#[tokio::test]
+async fn workflow_routes_share_one_error_mapping() {
+    let mock = setup_mock().await;
+    let mut config = test_domain_config();
+    config
+        .domains
+        .get_mut("recruiting")
+        .and_then(|domain| domain.entity_config.get_mut("CandidateType"))
+        .and_then(|entity| entity.workflow.as_mut())
+        .expect("the fixture workflow")
+        .approval_status_field = Some("approval_status".to_string());
+    let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-harness-wf-errors");
+    let files = generate::api::workflow_action::WorkflowActionGenerator::new(&output_dir)
+        .generate(
+            &mock,
+            "CandidateType",
+            "recruiting",
+            &config,
+            &test_tera(),
+            &test_project_config(),
+        )
+        .await
+        .unwrap();
+    let content = &files[0].content;
+
+    for (route, statuses) in [
+        ("transition", "200 202 404 409 501"),
+        ("approve", "200 404 409"),
+        ("reject", "200 404 409"),
+        ("delegate", "200 404 409"),
+    ] {
+        let at = content
+            .find(&format!("pub async fn {route}("))
+            .unwrap_or_else(|| panic!("no `{route}` handler:\n{content}"));
+        let body = content[at..].split("\n}\n").next().unwrap();
+        assert!(
+            body.contains(".map_err(|e| workflow_error(e, correlation_id))?"),
+            "{route}:\n{body}"
+        );
+        assert!(
+            !body.contains("AppError::internal(e.to_string())"),
+            "{body}"
+        );
+        let docs = &content[content[..at].rfind("#[utoipa::path(").unwrap()..at];
+        let documented: Vec<&str> = docs
+            .split("(status = ")
+            .skip(1)
+            .map(|response| &response[..3])
+            .collect();
+        assert_eq!(documented.join(" "), statuses, "{route}");
+    }
+}
+
 // === Workflow Seed Tests ===
 
 #[tokio::test]
