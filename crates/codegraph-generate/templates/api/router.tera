@@ -106,11 +106,13 @@ fn {{ entity.module_name }}_routes() -> Router<AppState> {
 {% endif %}
 {% if entity.has_workflow %}
         .route("/{ {{- entity.param_name -}} }/actions/transition", axum::routing::post({{ entity.module_name }}_workflow::transition).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        // A delegate may hold any role, so these need only "read": the workflow
+        // engine checks who may decide the step.
 {% if entity.has_approval_status %}
-        .route("/{ {{- entity.param_name -}} }/actions/approve", axum::routing::post({{ entity.module_name }}_workflow::approve).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
-        .route("/{ {{- entity.param_name -}} }/actions/reject", axum::routing::post({{ entity.module_name }}_workflow::reject).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.param_name -}} }/actions/approve", axum::routing::post({{ entity.module_name }}_workflow::approve).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
+        .route("/{ {{- entity.param_name -}} }/actions/reject", axum::routing::post({{ entity.module_name }}_workflow::reject).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {% endif %}
-        .route("/{ {{- entity.param_name -}} }/actions/delegate", axum::routing::post({{ entity.module_name }}_workflow::delegate).guard("{{ domain }}:{{ entity.path_segment }}", "update"))
+        .route("/{ {{- entity.param_name -}} }/actions/delegate", axum::routing::post({{ entity.module_name }}_workflow::delegate).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
         .route("/{ {{- entity.param_name -}} }/workflow", axum::routing::get({{ entity.module_name }}_workflow::get_workflow_state).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
         .route("/{ {{- entity.param_name -}} }/workflow/history", axum::routing::get({{ entity.module_name }}_workflow::get_process_history).guard("{{ domain }}:{{ entity.path_segment }}", "read"))
 {% endif %}{% if entity.has_machine %}

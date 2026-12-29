@@ -29,6 +29,7 @@
     request_body = ApprovalRequest,
     responses(
         (status = 200, description = "Approved", body = WorkflowStateEnvelope),
+        (status = 403, description = "The caller may not decide this step, or asked for the approval"),
         (status = 404, description = "The record has no workflow yet"),
         (status = 409, description = "The record is not waiting for approval"),
     )
@@ -49,13 +50,12 @@ pub async fn approve(
     Json(body): Json<ApprovalRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
-    let actor_id = api_key_info.api_key_id;
-     let ctx = codegraph_workflow::ApprovalContext {
+    let ctx = codegraph_workflow::ApprovalContext {
         tenant_id: api_key_info.organization_id,
         entity_id: id,
         domain: "{{ domain }}".to_string(),
         entity_table: "{{ module_name }}".to_string(),
-        actor_id,
+        approver: approver(&api_key_info),
         decision: codegraph_workflow::ApprovalDecision::Approved,
         correlation_id,
         idempotency_key: body.idempotency_key,
@@ -96,6 +96,7 @@ pub async fn approve(
     request_body = ApprovalRequest,
     responses(
         (status = 200, description = "Rejected", body = WorkflowStateEnvelope),
+        (status = 403, description = "The caller may not decide this step"),
         (status = 404, description = "The record has no workflow yet"),
         (status = 409, description = "The record is not waiting for approval"),
     )
@@ -116,13 +117,12 @@ pub async fn reject(
     Json(body): Json<ApprovalRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
-    let actor_id = api_key_info.api_key_id;
     let ctx = codegraph_workflow::ApprovalContext {
         tenant_id: api_key_info.organization_id,
         entity_id: id,
         domain: "{{ domain }}".to_string(),
         entity_table: "{{ module_name }}".to_string(),
-        actor_id,
+        approver: approver(&api_key_info),
         decision: codegraph_workflow::ApprovalDecision::Rejected,
         correlation_id,
         idempotency_key: body.idempotency_key,

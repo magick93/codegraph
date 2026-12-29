@@ -91,6 +91,38 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     Uuid::new_v4()
 }
 
+/// Who decides approval steps (issue #1137): the `[rbac]` role order, and the
+/// transitions whose requester may also approve them.
+const APPROVAL_POLICY: codegraph_workflow::ApprovalPolicy = codegraph_workflow::ApprovalPolicy {
+    roles_hierarchy: &["owner", "manager", "member", "employee"],
+    own_approval: &[],
+};
+
+/// The caller as the workflow records them: the user, or the API key when the
+/// session has no user.
+fn actor_id(info: &crate::middleware::ApiKeyInfo) -> Uuid {
+    if info.user_id.is_nil() {
+        info.api_key_id
+    } else {
+        info.user_id
+    }
+}
+
+/// The caller as the approval rules see them.
+fn approver(info: &crate::middleware::ApiKeyInfo) -> codegraph_workflow::Approver {
+    // `api_key_mode = "bypass"`: an API key may decide any step.
+    let authority = if info.role == "api_key" {
+        codegraph_workflow::ApprovalAuthority::Any
+    } else {
+        codegraph_workflow::ApprovalAuthority::Role(info.role.clone())
+    };
+    codegraph_workflow::Approver {
+        id: actor_id(info),
+        authority,
+        policy: APPROVAL_POLICY,
+    }
+}
+
 /// The one answer to a failed workflow operation; the engine decides which
 /// failures are the caller's (4xx) and which are the server's (5xx).
 fn workflow_error(e: codegraph_workflow::WorkflowError, correlation_id: Uuid) -> AppError {
@@ -151,7 +183,7 @@ pub async fn transition(
             domain: "recruiting".to_string(),
             entity_table: "candidate".to_string(),
             target_state: body.target_state,
-            actor_id: Some(api_key_info.api_key_id),
+            actor_id: Some(actor_id(&api_key_info)),
             correlation_id,
             idempotency_key: body.idempotency_key,
             comment: body.comment,
@@ -187,7 +219,7 @@ pub async fn transition(
     Ok(value)
 }
 
-/// Delegate pending approval for Candidate.
+/// Give the pending approval step to another member, who may then decide it.
 #[utoipa::path(
     post,
 
@@ -199,8 +231,10 @@ pub async fn transition(
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
+        (status = 403, description = "The caller may not decide this step, or asked for the approval"),
         (status = 404, description = "The record has no workflow yet"),
         (status = 409, description = "The record is not waiting for approval"),
+        (status = 422, description = "The delegate is not a member of the organization, or asked for the approval"),
     )
 )]
 pub async fn delegate(
@@ -213,13 +247,12 @@ pub async fn delegate(
     Json(body): Json<DelegateRequest>,
 ) -> Result<axum::http::StatusCode, AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
-    let from_actor_id = api_key_info.api_key_id;
     let ctx = codegraph_workflow::DelegationContext {
         tenant_id: api_key_info.organization_id,
         entity_id: id,
         domain: "recruiting".to_string(),
         entity_table: "candidate".to_string(),
-        from_actor_id,
+        approver: approver(&api_key_info),
         to_actor_id: body.to_actor_id,
         correlation_id,
         reason: body.reason,

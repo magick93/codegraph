@@ -28,6 +28,17 @@ pub enum WorkflowError {
     #[error("no pending approval step for this actor")]
     NoPendingApproval,
 
+    /// The caller's role does not reach the step's, and nobody delegated the
+    /// step to them.
+    #[error("only {role} or a higher role may decide this approval step")]
+    ApproverRoleRequired { role: String },
+
+    #[error("you asked for this approval, so someone else must decide it")]
+    OwnRequest,
+
+    #[error("the approval step cannot be delegated: {0}")]
+    InvalidDelegate(&'static str),
+
     #[error("concurrent modification detected")]
     ConcurrentModification,
 
@@ -91,6 +102,8 @@ impl WorkflowError {
             | Self::IdempotencyConflict { .. }
             | Self::NoPendingApproval
             | Self::ConcurrentModification => (409, "CONFLICT"),
+            Self::ApproverRoleRequired { .. } | Self::OwnRequest => (403, "FORBIDDEN"),
+            Self::InvalidDelegate(_) => (422, "VALIDATION_ERROR"),
             Self::UnimplementedGuard(_) => (501, "NOT_IMPLEMENTED"),
             Self::MachineDrift { .. }
             | Self::DefinitionNotMachineShaped { .. }

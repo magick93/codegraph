@@ -154,6 +154,7 @@ enum LeaveStatus {
     Submitted = 1
     Approved = 2
     Rejected = 3
+    Archived = 4
 }
 
 class LeaveType {
@@ -318,7 +319,7 @@ role = "root"
 [domains.time.entity_config.LeaveType.workflow]
 status_field = "status"
 approval_status_field = "approvalState"
-states = ["Draft", "Submitted", "Approved", "Rejected"]
+states = ["Draft", "Submitted", "Approved", "Rejected", "Archived"]
 initial_state = "Draft"
 terminal_states = ["Rejected"]
 generate_action_endpoints = true
@@ -326,7 +327,7 @@ generate_action_endpoints = true
 [domains.time.entity_config.LeaveType.workflow.transitions]
 Draft = ["Submitted"]
 Submitted = ["Approved", "Rejected"]
-Approved = ["Submitted"]
+Approved = ["Submitted", "Archived"]
 
 [[domains.time.entity_config.LeaveType.workflow.data_guards]]
 transition_to = "Submitted"
@@ -337,6 +338,15 @@ message = "a leave needs at least one day"
 from = "Submitted"
 to = "Approved"
 steps = [{ role = "team_lead" }, { role = "manager" }]
+
+[domains.time.entity_config.LeaveType.workflow.approval_chains.archive]
+from = "Approved"
+to = "Archived"
+allow_own_approval = true
+steps = [{ role = "manager" }]
+
+[rbac]
+roles_hierarchy = ["owner", "manager", "team_lead", "member", "employee"]
 
 [service_ops."RunService.prepare"]
 implemented = "manual"
@@ -354,6 +364,24 @@ const DOMAIN: &str = "time";
 
 /// The logged-in member whose session starts a background operation.
 const MEMBER: &str = "00000000-0000-4000-8000-0000000000a1";
+/// One logged-in user per organization role: `(role, user)`. [`MEMBER`] is not
+/// among them: the hand-written operations change that user's role.
+const PEOPLE: [(&str, &str); 5] = [
+    ("member", "00000000-0000-4000-8000-0000000000a6"),
+    ("owner", "00000000-0000-4000-8000-0000000000a2"),
+    ("manager", "00000000-0000-4000-8000-0000000000a3"),
+    ("team_lead", "00000000-0000-4000-8000-0000000000a4"),
+    ("employee", "00000000-0000-4000-8000-0000000000a5"),
+];
+
+/// The user of an organization role and their session token.
+fn person(role: &str) -> (&'static str, String) {
+    let (_, user) = PEOPLE
+        .into_iter()
+        .find(|(known, _)| *known == role)
+        .unwrap_or_else(|| panic!("no person is a {role}"));
+    (user, personas::mint_jwt(JWT_SECRET, user))
+}
 
 const JWT_SECRET: &str = "statement-count-gate-jwt-secret-0123456789abcdef";
 
@@ -2020,16 +2048,24 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
              GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA pgmq TO app_user;",
         )
         .await?;
+        let emails = PEOPLE.map(|(role, _)| format!("{role}@example.test"));
+        let mut personas = vec![personas::Persona {
+            user: MEMBER,
+            email: "background@example.test",
+            role: "member",
+        }];
+        personas.extend(
+            PEOPLE
+                .iter()
+                .zip(&emails)
+                .map(|((role, user), email)| personas::Persona { user, email, role }),
+        );
         personas::install_personas(
             &db,
             &scratch,
             &output.join("migrations"),
             "Statement Count",
-            &[personas::Persona {
-                user: MEMBER,
-                email: "member@example.test",
-                role: "member",
-            }],
+            &personas,
         )
         .await?;
         let api_key = db.provision_api_key().await?;

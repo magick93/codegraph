@@ -73,12 +73,18 @@ pub struct TimerDef {
 pub struct ApprovalChainDef {
     pub from: String,
     pub to: String,
+    /// Whoever asks for the approval may also give it, when their role
+    /// allows. Off by default: someone else must approve.
+    #[serde(default)]
+    pub allow_own_approval: bool,
     pub steps: Vec<ApprovalStepDef>,
 }
 
 /// A single step in an approval chain.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ApprovalStepDef {
+    /// The lowest role that may decide the step; it must be in the `[rbac]`
+    /// `roles_hierarchy`.
     pub role: String,
     #[serde(default = "default_true")]
     pub required: bool,

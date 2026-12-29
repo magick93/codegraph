@@ -11904,9 +11904,35 @@ it into the shared error body with the correlation id.
   with a configured chain went straight through; now it answers 202 and waits.
 - Only approvals of the current request count (`approval.rs`, `decided_at`
   against the instance's `updated_at`), so do not update a waiting instance.
-- **Recorded, not fixed**: nobody checks a step's `role` against the caller,
-  so anyone who may call the route can approve, the requester included. A
-  step's `timeout_hours` starts no timer.
+- **Who may decide a step** is one function, `approval::authorize`, run in the
+  decision's transaction before anything is written. A new way to decide or
+  delegate must call it.
+  - The step's `role` or a higher one in `[rbac] roles_hierarchy` may approve,
+    reject and delegate. A step role outside the hierarchy is a config error.
+  - Whoever was given the step (`delegate`) may do the same, whatever their
+    role, for that step of the current request only.
+  - The requester may always reject, which withdraws the request. They may
+    approve or delegate it only when the chain sets `allow_own_approval =
+    true` and their role allows it.
+  - API keys follow `api_key_mode`: `bypass` decides any step, an agent key
+    none, a delegated key what its creator may. Timers decide any step.
+  - Refusals are 403; a delegate who asked for the approval, or is no member of
+    the organization, is 422.
+- The role order and `allow_own_approval` are compiled into the handler
+  (`APPROVAL_POLICY` in `support.tera`), not seeded: an applied migration
+  cannot change. The requester is stored in `workflow_instance.context`
+  (`approval_requested_by`), so there is no migration either.
+- The approve, reject and delegate routes need only the entity's `read`
+  permission, because a delegate may hold any role.
+- Workflow rows record the user as the actor, and the API key only when the
+  session has no user.
+- **Consumer migration**: approvals below the step's role, or by the requester,
+  now answer 403. A request that was already waiting has no recorded
+  requester, so only the role counts for it. `ApprovalContext` and
+  `DelegationContext` carry an `Approver` instead of an actor id.
+- Gates: `tx_tests` (`the_approval_rules`) and the `drive_roles` /
+  `drive_delegation` legs of `statement_count_runtime_tests -- --ignored`.
+- **Recorded, not fixed**: a step's `timeout_hours` starts no timer.
 
 ## Branch & PR Workflow
 
