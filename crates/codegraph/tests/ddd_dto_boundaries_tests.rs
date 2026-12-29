@@ -607,7 +607,8 @@ postgres_schema = "library"
         "the item projection read constructs through from_row: {handler}"
     );
     assert!(
-        handler.contains("body = domain_types::dto::catalog::BookSummary"),
+        handler.contains("body = BookSummariseEnvelope")
+            && handler.contains("pub data: domain_types::dto::catalog::BookSummary,"),
         "the utoipa response documents the projection type: {handler}"
     );
     assert!(
@@ -617,7 +618,8 @@ postgres_schema = "library"
         "the collection read maps the collection through from_row: {handler}"
     );
     assert!(
-        handler.contains("body = [domain_types::dto::catalog::BookSummary]"),
+        handler.contains("body = BookAllSummariesEnvelope")
+            && handler.contains("pub data: Vec<domain_types::dto::catalog::BookSummary>,"),
         "the collection read documents the Vec projection: {handler}"
     );
     assert!(
