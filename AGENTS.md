@@ -11894,6 +11894,11 @@ it into the shared error body with the correlation id.
   workflow_routes_share_one_error_mapping`, and the workflow legs of
   `statement_count_runtime_tests -- --ignored` (both topologies over HTTP,
   each answer checked against the served OpenAPI document).
+- **Recorded, not fixed**: `db/workflow_seed.rs` writes a configured approval
+  chain's `platform.approval_step` rows but leaves `approval_chains` out of
+  the definition the engine reads, so a generated app performs the transition
+  without asking. The gate adds the chain with SQL. The fix needs a new
+  migration (0006 and 0015 are applied files).
 
 ## Branch & PR Workflow
 
