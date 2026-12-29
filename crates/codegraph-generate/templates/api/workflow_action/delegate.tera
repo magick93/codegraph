@@ -16,7 +16,8 @@
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
-        (status = 500, description = "No pending approval to delegate, or the delegation failed"),
+        (status = 404, description = "The record has no workflow yet"),
+        (status = 409, description = "The record is not waiting for approval"),
     )
 )]
 pub async fn delegate(
@@ -49,6 +50,6 @@ pub async fn delegate(
         session_api_key_id: Some(api_key_info.api_key_id),
     };
     state.workflow_service.delegate(ctx).await
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(|e| workflow_error(e, correlation_id))?;
     Ok(axum::http::StatusCode::OK)
 }

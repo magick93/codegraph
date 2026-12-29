@@ -590,7 +590,9 @@ Top-level tables:
 status), `data_guards` (`{transition_to, rule, message}`), `timers`
 (name → `{trigger_on_enter, type, duration_hours, target_state}`),
 `approval_chains` (name → `{from, to, steps[]}`, step =
-`{role, required=true, timeout_hours, auto_delegate}`).
+`{role, required=true, timeout_hours, auto_delegate}`). A transition with a
+chain answers 202 and waits until its steps are approved. The engine does not
+check `role`, and does not use `timeout_hours` or `auto_delegate` yet.
 
 `permissions` (`PermissionConfig`): `scope` (prefix, ops appended
 `:create|:read|:update|:delete|:list`), `record_scoped` (bool, record-level

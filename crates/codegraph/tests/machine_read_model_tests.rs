@@ -514,8 +514,8 @@ fn the_merged_workflow_payload_carries_the_machine_object() {
         "the transition POST body contract must not move"
     );
     assert!(
-        workflow.contains("WorkflowError::InvalidTransition"),
-        "the 409 mapping must stay"
+        workflow.contains(".map_err(|e| workflow_error(e, correlation_id))"),
+        "failures must keep the engine's own status (409 for an invalid transition)"
     );
 }
 

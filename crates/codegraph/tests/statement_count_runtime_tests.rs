@@ -46,6 +46,10 @@ mod test_framework;
 #[path = "fixtures/manual_op_gate/drive.rs"]
 mod manual_ops;
 
+/// The workflow legs (issue #1137).
+#[path = "fixtures/workflow_gate/drive.rs"]
+mod workflow;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,6 +147,20 @@ class TaxType {
     refers RunType[1] run
     String label
     int amount
+}
+
+enum LeaveStatus {
+    Draft = 0
+    Submitted = 1
+    Approved = 2
+    Rejected = 3
+}
+
+class LeaveType {
+    String title
+    int days
+    LeaveStatus status
+    String[0..1] approvalState
 }
 "#;
 
@@ -294,6 +312,32 @@ role = "root"
 [domains.time.entity_config.TaxType]
 role = "root"
 
+[domains.time.entity_config.LeaveType]
+role = "root"
+
+[domains.time.entity_config.LeaveType.workflow]
+status_field = "status"
+approval_status_field = "approvalState"
+states = ["Draft", "Submitted", "Approved", "Rejected"]
+initial_state = "Draft"
+terminal_states = ["Rejected"]
+generate_action_endpoints = true
+
+[domains.time.entity_config.LeaveType.workflow.transitions]
+Draft = ["Submitted"]
+Submitted = ["Approved", "Rejected"]
+Approved = ["Submitted"]
+
+[[domains.time.entity_config.LeaveType.workflow.data_guards]]
+transition_to = "Submitted"
+rule = "days > 0"
+message = "a leave needs at least one day"
+
+[domains.time.entity_config.LeaveType.workflow.approval_chains.manager]
+from = "Submitted"
+to = "Approved"
+steps = [{ role = "team_lead" }, { role = "manager" }]
+
 [service_ops."RunService.prepare"]
 implemented = "manual"
 
@@ -310,6 +354,8 @@ const DOMAIN: &str = "time";
 
 /// The logged-in member whose session starts a background operation.
 const MEMBER: &str = "00000000-0000-4000-8000-0000000000a1";
+
+const JWT_SECRET: &str = "statement-count-gate-jwt-secret-0123456789abcdef";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -391,7 +437,9 @@ impl Leg {
 /// recipes `service_ops_hurl_gate` (monolith) and
 /// `cornucopia_lifecycle_compile_tests` (workers) use.
 fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
+    // This checkout's crates, not the ones of the last pushed revision.
     let type_contracts = workspace_root().join("crates/codegraph-type-contracts");
+    let workflow = workspace_root().join("crates/codegraph-workflow");
     let mut text = fs::read_to_string(workspace_root().join("profiles.toml"))
         .expect("workspace profiles.toml");
     text = text.replace(
@@ -399,8 +447,10 @@ fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
         &format!(
             "[profiles.default.meta]\n\
              domain_types_base = \"crates/domain-types\"\n\
-             type_contracts_base = \"{}\"\n",
-            type_contracts.display()
+             type_contracts_base = \"{}\"\n\
+             codegraph_workflow_base = \"{}\"\n",
+            type_contracts.display(),
+            workflow.display()
         ),
     );
     text = text.replace(
@@ -415,8 +465,10 @@ fn write_profiles(dir: &Path, leg: Leg) -> PathBuf {
         "domain_types_base = \"crates/hr-domain-types\"",
         &format!(
             "domain_types_base = \"crates/domain-types\"\n\
-             type_contracts_base = \"{}\"",
-            type_contracts.display()
+             type_contracts_base = \"{}\"\n\
+             codegraph_workflow_base = \"{}\"",
+            type_contracts.display(),
+            workflow.display()
         ),
     );
     text = text.replace(
@@ -1901,7 +1953,17 @@ fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
         ("time_timecard_update", 200),
         ("time_document_action_rename", 200),
         ("time_run_action_calculate", 202),
+        ("time_leave_workflow_transition", 200),
+        ("time_leave_workflow_transition", 202),
+        ("time_leave_workflow_transition", 409),
     ];
+    for decision in [
+        "time_leave_workflow_approve",
+        "time_leave_workflow_reject",
+        "time_leave_workflow_delegate",
+    ] {
+        wanted.extend([200, 404, 409].map(|status| (decision, status)));
+    }
     if leg.is_worker() {
         wanted.push(("time_task_action_facts", 200));
         wanted.push(("time_task_action_grade", 200));
@@ -2004,12 +2066,11 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
             .await
             .map_err(|e| format!("start the counter: {e}"))?;
         let proxied = counter.proxied_url(&db_url);
-        let jwt_secret = "statement-count-gate-jwt-secret-0123456789abcdef";
         let server = axum_server::boot_server(
             &bin,
             &[
                 ("DATABASE_URL", proxied.as_str()),
-                ("SUPABASE_JWT_SECRET", jwt_secret),
+                ("SUPABASE_JWT_SECRET", JWT_SECRET),
                 ("APP_NAME", "statement-count-gate"),
                 ("OPERATION_JOB_POLL_SECS", "1"),
             ],
@@ -2028,12 +2089,18 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
                 db: &scratch,
                 api_key: &api_key,
                 other_org_key: &other_org_key,
-                member_jwt: &personas::mint_jwt(jwt_secret, MEMBER),
+                member_jwt: &personas::mint_jwt(JWT_SECRET, MEMBER),
                 member: MEMBER,
             }
             .drive(&mut reports, &mut bodies)
             .await
             .map_err(|e| format!("hand-written operations: {e}"))?;
+            workflow::drive(&base, &api_key)
+                .await
+                .map_err(|e| format!("workflow: {e}"))?;
+            drive_workflow_as_app_user(leg, &bin, &scratch, &api_key)
+                .await
+                .map_err(|e| format!("workflow as app_user: {e}"))?;
             if leg.is_worker() {
                 drive_checked_sql(&base, &api_key).await?;
             }
@@ -2066,6 +2133,44 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
     .await;
     db.cleanup().await;
     result
+}
+
+/// The workflow drive again, on a second process of the same build that
+/// serves as `app_user`. A worker then reads the approval steps under
+/// row-level security (the policy 0018 adds); the monolith's workflow
+/// service keeps the owner connection.
+async fn drive_workflow_as_app_user(
+    leg: Leg,
+    bin: &Path,
+    db: &codegraph_ops::pg::PgTarget,
+    api_key: &str,
+) -> Result<(), String> {
+    // The password the generated 0002 gives the role.
+    let app_url = format!(
+        "postgres://app_user:app_user_pass@{}:{}/{}",
+        db.host, db.port, db.db
+    );
+    let owner_url = db.url();
+    // The monolith migrates as the owner and serves as `app_user`; a worker
+    // has one connection.
+    let mut envs = vec![
+        ("SUPABASE_JWT_SECRET", JWT_SECRET),
+        ("APP_NAME", "statement-count-gate"),
+    ];
+    if leg.is_worker() {
+        envs.push(("DATABASE_URL", app_url.as_str()));
+    } else {
+        envs.push(("DATABASE_URL", owner_url.as_str()));
+        envs.push(("APP_DATABASE_URL", app_url.as_str()));
+    }
+    let server = axum_server::boot_server(
+        bin,
+        &envs,
+        &format!("statement-count-{}-app-user", leg.name()),
+        &leg.logs_dir(),
+    )
+    .await?;
+    workflow::drive(&api_base(leg, server.port), api_key).await
 }
 
 /// A wildcard key of a second organization (the cross-tenant read).
