@@ -11704,9 +11704,8 @@ plain-Postgres portability paths added).
   fixture carries a grandchild entity + service ops, the gate asserts the
   depth-2 route/handler/authorize emission and the app `cargo check`s
   clean; the pin's first runs caught the depth-2 service-op utoipa path
-  missing the grandparent hop — fixed in `handler.tera`; the CRUD child
-  utoipa paths still render only the immediate-parent hop at depth 2, a
-  recorded pre-existing gap). Two bug fixes: `bind_entity`'s
+  missing the grandparent hop — fixed in `handler.tera`; the CRUD,
+  workflow and restore/purge paths followed with issue #1130). Two bug fixes: `bind_entity`'s
   class-typed-signature arm now reads the adjacently-tagged pherolang `TypeRef`
   JSON (`{"type":"class","value":{package,name}}` — it could never match
   before), and `hurl_contract::payload_fields` is workflow-aware

@@ -43,6 +43,7 @@ pub struct {{ op.execution.plan.request_struct }} {
 /// `save`/`remove` act on the parent-scoped element.{% endif %}
 #[utoipa::path(
     post,
+    operation_id = "{{ domain }}_{{ module_name }}_action_{{ op.snake }}",
 {% if role == "child" %}
 {% if op.execution.kind == "child_op" and op.execution.action == "add" %}
 {% if ancestor_path_params >= 2 %}

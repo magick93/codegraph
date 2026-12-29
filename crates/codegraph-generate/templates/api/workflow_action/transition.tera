@@ -2,9 +2,9 @@
 #[utoipa::path(
     post,
 {% if role == "child" %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/actions/transition",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/actions/transition",
     params(
-        ("{{ parent_param_name }}" = Uuid, Path, description = "Parent ID"),
+        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "Parent ID"),
         ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
     ),
 {% else %}
@@ -12,6 +12,7 @@
     params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
 {% endif %}
     tag = "{{ tag }}",
+    operation_id = "{{ domain }}_{{ module_name }}_workflow_transition",
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateResponse),

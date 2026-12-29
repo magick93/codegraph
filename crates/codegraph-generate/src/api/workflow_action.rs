@@ -54,6 +54,10 @@ pub struct WorkflowActionContext {
     pub parent_path_segment: Option<String>,
     /// Domain of the parent entity (child entities only).
     pub parent_domain: Option<String>,
+    /// Named path parameter for the grandparent's ID (depth-2 children only).
+    pub grandparent_param_name: Option<String>,
+    /// Path segment of the grandparent entity (depth-2 children only).
+    pub grandparent_path_segment: Option<String>,
     /// When true, the entity has a soft-delete audit policy and the query layer
     /// expects an `include_deleted: bool` argument on read methods.
     pub is_auditable: bool,
@@ -254,6 +258,8 @@ impl EntityGenerator for WorkflowActionGenerator {
         let parent_param_name = parent.map(|p| p.param_name.clone());
         let parent_path_segment = parent.map(|p| p.path_segment.clone());
         let parent_domain = parent.map(|_| domain.clone());
+        let grandparent_param_name = route.grandparent().map(|g| g.param_name.clone());
+        let grandparent_path_segment = route.grandparent().map(|g| g.path_segment.clone());
 
         // Issue #786: the ONE lifecycle decision the query plane's
         // `include_deleted` parameter follows (design flag + append-only
@@ -298,6 +304,8 @@ impl EntityGenerator for WorkflowActionGenerator {
                 parent_param_name: parent_param_name.clone(),
                 parent_path_segment: parent_path_segment.clone(),
                 parent_domain: parent_domain.clone(),
+                grandparent_param_name: grandparent_param_name.clone(),
+                grandparent_path_segment: grandparent_path_segment.clone(),
                 is_auditable,
                 has_extension_points: self
                     .extension_covered
@@ -342,6 +350,8 @@ impl EntityGenerator for WorkflowActionGenerator {
                 parent_param_name,
                 parent_path_segment,
                 parent_domain,
+                grandparent_param_name,
+                grandparent_path_segment,
                 is_auditable,
             };
             let content = crate::api::unit_of_work::thread_unit(&render_template_with_project(
@@ -387,6 +397,8 @@ pub struct MachineReadContext {
     pub parent_param_name: Option<String>,
     pub parent_path_segment: Option<String>,
     pub parent_domain: Option<String>,
+    pub grandparent_param_name: Option<String>,
+    pub grandparent_path_segment: Option<String>,
     pub is_auditable: bool,
 }
 
