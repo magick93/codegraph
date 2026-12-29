@@ -90,6 +90,21 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     }
     Uuid::new_v4()
 }
+
+/// The one answer to a failed workflow operation; the engine decides which
+/// failures are the caller's (4xx) and which are the server's (5xx).
+fn workflow_error(e: codegraph_workflow::WorkflowError, correlation_id: Uuid) -> AppError {
+    let (status, code) = e.http();
+    AppError {
+        status: axum::http::StatusCode::from_u16(status)
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+        code,
+        message: e.to_string(),
+        details: None,
+        correlation_id: Some(correlation_id),
+    }
+}
+
 /// Transition Candidate to a new workflow state.
 #[utoipa::path(
     post,
@@ -102,8 +117,9 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
+        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope),
         (status = 404, description = "Not found"),
-        (status = 409, description = "The current state has no such transition"),
+        (status = 409, description = "The current state has no such transition, a guard refused it, or the request conflicts with another one"),
         (status = 501, description = "The transition names a guard the application does not implement"),
     )
 )]
@@ -115,7 +131,7 @@ pub async fn transition(
     Path(id): Path<Uuid>,
 
     Json(body): Json<TransitionRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
     // One transaction for the whole request (issue #1086): every query and
     // command below runs on `unit`; an error or early return rolls it back.
@@ -123,7 +139,7 @@ pub async fn transition(
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
     let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
-    let unit_result: Result<Json<serde_json::Value>, AppError> = async {
+    let unit_result: Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> = async {
         let entity = state.recruiting_candidate_queries.find_by_id_in(&unit, id, false).await
             .map_err(|e| AppError::internal(format!("Failed to find Candidate: {e}")))?
             .ok_or_else(|| AppError::not_found(format!("Candidate {id} not found")))?;
@@ -144,25 +160,15 @@ pub async fn transition(
             session_user_id: Some(api_key_info.user_id),
             session_api_key_id: Some(api_key_info.api_key_id),
         };
-        let ws = state.workflow_service.transition(ctx).await.map_err(|e| {
-            use codegraph_workflow::WorkflowError;
-            match &e {
-                WorkflowError::InvalidTransition { .. } | WorkflowError::AlreadyTerminal => {
-                    AppError::conflict(e.to_string()).with_correlation_id(correlation_id)
-                }
-                WorkflowError::NotFound => AppError::not_found(e.to_string()).with_correlation_id(correlation_id),
-                // The machine names a guard the app has not implemented yet —
-                // the fail-closed 501 names the guard (issue #816).
-                WorkflowError::UnimplementedGuard(_) => AppError {
-                    status: axum::http::StatusCode::NOT_IMPLEMENTED,
-                    code: "NOT_IMPLEMENTED",
-                    message: e.to_string(),
-                    details: None,
-                    correlation_id: Some(correlation_id),
-                },
-                _ => AppError::internal(e.to_string()).with_correlation_id(correlation_id),
-            }
-        })?;
+        let ws = state.workflow_service.transition(ctx).await
+            .map_err(|e| workflow_error(e, correlation_id))?;
+        // A transition that needs approval is accepted, not performed: the
+        // record keeps its status until the step is decided.
+        let status = if ws.pending_approvals.is_empty() {
+            axum::http::StatusCode::OK
+        } else {
+            axum::http::StatusCode::ACCEPTED
+        };
         let response = WorkflowStateResponse {
             entity_id: ws.entity_id,
             current_state: ws.current_state,
@@ -170,10 +176,10 @@ pub async fn transition(
             is_terminal: ws.is_terminal,
             available_transitions: ws.available_transitions,
         };
-        Ok(Json(serde_json::json!({
+        Ok((status, Json(serde_json::json!({
             "data": response,
             "meta": { "correlation_id": correlation_id.to_string() }
-        })))
+        }))))
     }
     .await;
     let value = unit_result?;
@@ -193,7 +199,8 @@ pub async fn transition(
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
-        (status = 500, description = "No pending approval to delegate, or the delegation failed"),
+        (status = 404, description = "The record has no workflow yet"),
+        (status = 409, description = "The record is not waiting for approval"),
     )
 )]
 pub async fn delegate(
@@ -220,7 +227,7 @@ pub async fn delegate(
         session_api_key_id: Some(api_key_info.api_key_id),
     };
     state.workflow_service.delegate(ctx).await
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(|e| workflow_error(e, correlation_id))?;
     Ok(axum::http::StatusCode::OK)
 }
 /// Get workflow state for Candidate.

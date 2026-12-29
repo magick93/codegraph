@@ -1332,6 +1332,10 @@ fn the_cross_check_accepts_agreement() {
 // ── band 7: the machine seed migration (0007) ──────────────────────────
 
 async fn seed_into(dir: &Path) -> Vec<PathBuf> {
+    seed_workflow_into(dir, leave_workflow_config()).await
+}
+
+async fn seed_workflow_into(dir: &Path, mut wf: codegraph_config::WorkflowConfig) -> Vec<PathBuf> {
     let mock = MockEngine::builder().build();
     mock.ingest_ddd_model(&model_graph(Vec::new()))
         .await
@@ -1343,7 +1347,6 @@ async fn seed_into(dir: &Path) -> Vec<PathBuf> {
     // is Deserialize-all-optional, so an empty table + the workflow parses.
     let mut entity_cfg: codegraph_config::EntityConfig =
         toml::from_str("").expect("an empty entity config parses");
-    let mut wf = leave_workflow_config();
     wf.generate_action_endpoints = false;
     entity_cfg.workflow = Some(wf);
     if let Some(entry) = config.domains.get_mut("common") {
@@ -1404,6 +1407,104 @@ async fn the_seed_emits_the_machine_envelope_migration_and_reconciliation() {
         !seed.contains("pending_approval:") || seed.to_lowercase().contains("not like"),
         "parked states never reconcile into the column"
     );
+}
+
+const APPROVALS_FILE: &str = "0018_workflow_approvals.sql";
+
+/// The leave workflow with an approval chain on each of two transitions, and
+/// an empty one.
+fn leave_workflow_with_approvals() -> codegraph_config::WorkflowConfig {
+    let mut wf = leave_workflow_config();
+    wf.approval_chains = toml::from_str(
+        r#"
+[withdraw]
+from = "Submitted"
+to = "Rejected"
+steps = [{ role = "manager", required = false, timeout_hours = 24 }]
+
+[release]
+from = "Submitted"
+to = "Approved"
+steps = [{ role = "team_lead" }, { role = "manager" }]
+
+[nobody]
+from = "Draft"
+to = "Submitted"
+steps = []
+"#,
+    )
+    .expect("the approval chains parse");
+    wf
+}
+
+/// The engine asks for approval only when the definition names the chain, so
+/// the seed must write what the engine reads (issue #1137).
+#[tokio::test]
+async fn configured_approvals_reach_the_definition_the_engine_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_workflow_into(dir.path(), leave_workflow_with_approvals()).await;
+    let read = |name: &str| fs::read_to_string(dir.path().join("migrations").join(name)).unwrap();
+
+    let sql = read(APPROVALS_FILE);
+    let chains: serde_json::Value =
+        serde_json::from_str(sql.split("$$").nth(1).expect("a quoted JSON value")).unwrap();
+    let definition: codegraph_workflow::definition::WorkflowDefinition =
+        serde_json::from_value(serde_json::json!({ "approval_chains": chains })).unwrap();
+
+    let release = definition
+        .approval_chain_for("Submitted", "Approved")
+        .expect("the engine finds the chain");
+    let steps: Vec<_> = release
+        .steps
+        .iter()
+        .map(|s| (s.order, s.role.as_str(), s.is_required))
+        .collect();
+    assert_eq!(steps, [(1, "team_lead", true), (2, "manager", true)]);
+    let withdraw = definition
+        .approval_chain_for("Submitted", "Rejected")
+        .unwrap();
+    assert!(!withdraw.steps[0].is_required);
+    assert_eq!(withdraw.steps[0].timeout_hours, Some(24));
+    assert!(
+        !definition.has_approval_chain("Draft", "Submitted"),
+        "no one could approve a chain without steps"
+    );
+
+    // app_user may read the shared steps, and only read them.
+    assert!(sql.contains("ON platform.approval_step\n    FOR SELECT"));
+
+    // An existing database records the checksums of these two.
+    let plain = tempfile::tempdir().unwrap();
+    seed_into(plain.path()).await;
+    let machine_seed = "0015_workflow_machine_seed.sql";
+    assert_eq!(
+        read(machine_seed),
+        fs::read_to_string(plain.path().join("migrations").join(machine_seed)).unwrap()
+    );
+    assert!(
+        !plain
+            .path()
+            .join("migrations")
+            .join(APPROVALS_FILE)
+            .exists()
+    );
+}
+
+/// The config keeps chains in a `HashMap`; a migration whose bytes change
+/// between runs stops the app at boot.
+#[tokio::test]
+async fn the_approval_seed_is_the_same_on_every_run() {
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        // Parsing anew gives the map a new iteration order.
+        seed_workflow_into(dir.path(), leave_workflow_with_approvals()).await;
+        seen.insert(
+            ["0006_workflow_seed.sql", APPROVALS_FILE]
+                .map(|name| fs::read_to_string(dir.path().join("migrations").join(name)).unwrap()),
+        );
+    }
+    assert_eq!(seen.len(), 1);
 }
 
 // ── band 8: the guard seam (the ManualImpls precedent) ─────────────────

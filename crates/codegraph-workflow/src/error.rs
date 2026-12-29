@@ -2,8 +2,6 @@
 
 use uuid::Uuid;
 
-use crate::types::PendingApproval;
-
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowError {
     #[error("workflow instance not found")]
@@ -26,9 +24,6 @@ pub enum WorkflowError {
 
     #[error("idempotency conflict for key {key}")]
     IdempotencyConflict { key: Uuid },
-
-    #[error("transition requires approval")]
-    ApprovalRequired { pending_step: PendingApproval },
 
     #[error("no pending approval step for this actor")]
     NoPendingApproval,
@@ -77,4 +72,30 @@ pub enum WorkflowError {
 
     #[error("internal error: {0}")]
     Internal(#[from] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl WorkflowError {
+    /// The HTTP status and envelope code this error answers with: 4xx when
+    /// the request cannot be served as asked, 5xx when the server is at
+    /// fault. Every generated workflow route uses it.
+    ///
+    /// Keep the match exhaustive (no `_` arm): a new variant must not compile
+    /// until someone picks its answer (issue #1137).
+    pub fn http(&self) -> (u16, &'static str) {
+        match self {
+            Self::NotFound => (404, "NOT_FOUND"),
+            Self::AlreadyTerminal
+            | Self::InvalidTransition { .. }
+            | Self::GuardFailed { .. }
+            | Self::DualStatusGuardFailed { .. }
+            | Self::IdempotencyConflict { .. }
+            | Self::NoPendingApproval
+            | Self::ConcurrentModification => (409, "CONFLICT"),
+            Self::UnimplementedGuard(_) => (501, "NOT_IMPLEMENTED"),
+            Self::MachineDrift { .. }
+            | Self::DefinitionNotMachineShaped { .. }
+            | Self::WriteBothFailed(_)
+            | Self::Internal(_) => (500, "INTERNAL_ERROR"),
+        }
+    }
 }

@@ -16,8 +16,9 @@
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
+        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope),
         (status = 404, description = "Not found"),
-        (status = 409, description = "The current state has no such transition"),
+        (status = 409, description = "The current state has no such transition, a guard refused it, or the request conflicts with another one"),
         (status = 501, description = "The transition names a guard the application does not implement"),
     )
 )]
@@ -35,7 +36,7 @@ pub async fn transition(
     Path(id): Path<Uuid>,
 {% endif %}
     Json(body): Json<TransitionRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
     let entity = state.{{ domain }}_{{ module_name }}_queries.find_by_id_in(&unit, id{% if is_auditable %}, false{% endif %}).await
         .map_err(|e| AppError::internal(format!("Failed to find {{ entity_name }}: {e}")))?
@@ -57,26 +58,16 @@ pub async fn transition(
         session_user_id: Some(api_key_info.user_id),
         session_api_key_id: Some(api_key_info.api_key_id),
     };
-    let ws = state.workflow_service.transition(ctx).await.map_err(|e| {
-        use codegraph_workflow::WorkflowError;
-        match &e {
-            WorkflowError::InvalidTransition { .. } | WorkflowError::AlreadyTerminal => {
-                AppError::conflict(e.to_string()).with_correlation_id(correlation_id)
-            }
-            WorkflowError::NotFound => AppError::not_found(e.to_string()).with_correlation_id(correlation_id),
-            // The machine names a guard the app has not implemented yet —
-            // the fail-closed 501 names the guard (issue #816).
-            WorkflowError::UnimplementedGuard(_) => AppError {
-                status: axum::http::StatusCode::NOT_IMPLEMENTED,
-                code: "NOT_IMPLEMENTED",
-                message: e.to_string(),
-                details: None,
-                correlation_id: Some(correlation_id),
-            },
-            _ => AppError::internal(e.to_string()).with_correlation_id(correlation_id),
-        }
-    })?;{% if has_extension_points %}
-    if let Some(dispatcher) = &state.integration_dispatcher {
+    let ws = state.workflow_service.transition(ctx).await
+        .map_err(|e| workflow_error(e, correlation_id))?;
+    // A transition that needs approval is accepted, not performed: the
+    // record keeps its status until the step is decided.
+    let status = if ws.pending_approvals.is_empty() {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::ACCEPTED
+    };{% if has_extension_points %}
+    if let (axum::http::StatusCode::OK, Some(dispatcher)) = (status, &state.integration_dispatcher) {
         dispatcher.notify(api_key_info.organization_id, "{{ entity_ref }}", "state_changed", id, correlation_id).await;
     }
 {% endif %}

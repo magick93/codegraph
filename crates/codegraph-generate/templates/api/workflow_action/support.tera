@@ -123,3 +123,17 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     }
     Uuid::new_v4()
 }
+
+/// The one answer to a failed workflow operation; the engine decides which
+/// failures are the caller's (4xx) and which are the server's (5xx).
+fn workflow_error(e: codegraph_workflow::WorkflowError, correlation_id: Uuid) -> AppError {
+    let (status, code) = e.http();
+    AppError {
+        status: axum::http::StatusCode::from_u16(status)
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+        code,
+        message: e.to_string(),
+        details: None,
+        correlation_id: Some(correlation_id),
+    }
+}

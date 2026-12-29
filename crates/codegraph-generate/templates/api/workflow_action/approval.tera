@@ -4,10 +4,10 @@
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,
     };
-    Ok(Json(serde_json::json!({
+    Ok((status, Json(serde_json::json!({
         "data": response,
         "meta": { "correlation_id": correlation_id.to_string() }
-    })))
+    }))))
 }
 {% if has_approval_status %}
 
@@ -29,7 +29,8 @@
     request_body = ApprovalRequest,
     responses(
         (status = 200, description = "Approved", body = WorkflowStateEnvelope),
-        (status = 500, description = "No pending approval, or the step failed"),
+        (status = 404, description = "The record has no workflow yet"),
+        (status = 409, description = "The record is not waiting for approval"),
     )
 )]
 pub async fn approve(
@@ -63,7 +64,7 @@ pub async fn approve(
         session_api_key_id: Some(api_key_info.api_key_id),
     };
     let ws = state.workflow_service.approval_action(ctx).await
-        .map_err(|e| AppError::internal(e.to_string()).with_correlation_id(correlation_id))?;
+        .map_err(|e| workflow_error(e, correlation_id))?;
     let response = WorkflowStateResponse {
         entity_id: ws.entity_id,
         current_state: ws.current_state,
@@ -95,7 +96,8 @@ pub async fn approve(
     request_body = ApprovalRequest,
     responses(
         (status = 200, description = "Rejected", body = WorkflowStateEnvelope),
-        (status = 500, description = "No pending approval, or the step failed"),
+        (status = 404, description = "The record has no workflow yet"),
+        (status = 409, description = "The record is not waiting for approval"),
     )
 )]
 pub async fn reject(
@@ -129,7 +131,7 @@ pub async fn reject(
         session_api_key_id: Some(api_key_info.api_key_id),
     };
     let ws = state.workflow_service.approval_action(ctx).await
-        .map_err(|e| AppError::internal(e.to_string()).with_correlation_id(correlation_id))?;
+        .map_err(|e| workflow_error(e, correlation_id))?;
     let response = WorkflowStateResponse {
         entity_id: ws.entity_id,
         current_state: ws.current_state,

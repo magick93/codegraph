@@ -31,6 +31,9 @@ pub struct WorkflowSeedEntry {
     /// drift hash + the engine-level guard/timer layers) — the 0007 seed's
     /// upsert payload (issue #816).
     pub machine_envelope_json: String,
+    /// The same approval chains as the engine reads them from the
+    /// definition; `None` when no transition needs approval (issue #1137).
+    pub approval_chains_json: Option<String>,
 }
 
 /// An approval chain to seed into `platform.approval_step`.
@@ -131,7 +134,7 @@ impl GlobalGenerator for WorkflowSeedGenerator {
                 };
 
                 // Build approval chain seeds
-                let approval_chains: Vec<ApprovalChainSeed> = workflow
+                let mut approval_chains: Vec<ApprovalChainSeed> = workflow
                     .approval_chains
                     .values()
                     .map(|chain| ApprovalChainSeed {
@@ -148,6 +151,10 @@ impl GlobalGenerator for WorkflowSeedGenerator {
                             .collect(),
                     })
                     .collect();
+                // The config keeps chains in a `HashMap`: without an order
+                // two runs could write different migration bytes, which the
+                // boot runner refuses.
+                approval_chains.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
 
                 // ── Plane B seeding (issue #816, Decision 2) ────────────
                 // One machine definition per entity: an artifact machine
@@ -194,6 +201,7 @@ impl GlobalGenerator for WorkflowSeedGenerator {
                     initial_state: workflow.initial_state.clone(),
                     terminal_states: workflow.terminal_states.clone(),
                     state_machine_json: state_machine,
+                    approval_chains_json: build_approval_chains_json(&approval_chains),
                     approval_chains,
                     machine_envelope_json,
                 });
@@ -231,6 +239,16 @@ impl GlobalGenerator for WorkflowSeedGenerator {
                 .join("0015_workflow_machine_seed.sql"),
             content,
         });
+
+        if ctx.entries.iter().any(|e| e.approval_chains_json.is_some()) {
+            let content =
+                render_template_with_project(tera, "db/workflow_approvals.tera", &ctx, project)?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir)
+                    .join("0018_workflow_approvals.sql"),
+                content,
+            });
+        }
 
         Ok(files)
     }
@@ -357,6 +375,38 @@ fn build_machine_envelope(
         "dual_status_guards": dual_status_guards,
     });
     machines::canonical_ir_json(&envelope)
+}
+
+/// The approval chains in the shape `codegraph_workflow`'s
+/// `WorkflowDefinition` reads. `order` numbers the steps as the
+/// `platform.approval_step` seed does. A chain without steps is left out: no
+/// one could approve it.
+fn build_approval_chains_json(chains: &[ApprovalChainSeed]) -> Option<String> {
+    let chains: Vec<serde_json::Value> = chains
+        .iter()
+        .filter(|chain| !chain.steps.is_empty())
+        .map(|chain| {
+            let steps: Vec<serde_json::Value> = chain
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    serde_json::json!({
+                        "order": i + 1,
+                        "role": step.role,
+                        "is_required": step.required,
+                        "timeout_hours": step.timeout_hours,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "transition_from": chain.from,
+                "transition_to": chain.to,
+                "steps": steps,
+            })
+        })
+        .collect();
+    (!chains.is_empty()).then(|| machines::canonical_ir_json(&serde_json::Value::Array(chains)))
 }
 
 /// Build a JSON state machine object from WorkflowConfig transitions + guards + timers.
