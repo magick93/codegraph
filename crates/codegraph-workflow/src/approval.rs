@@ -7,6 +7,11 @@ use crate::tx::{WfParam, WorkflowTx};
 use crate::types::PendingApproval;
 
 /// Get the next pending approval step for a workflow instance.
+///
+/// Only approvals of the current request count. Asking for approval stamps
+/// the instance's `updated_at`, and nothing else updates the instance while
+/// it waits, so an earlier decision belongs to an earlier request (one that
+/// was rejected, or a transition the record has since come back to).
 pub async fn get_pending_step(
     conn: &dyn WorkflowTx,
     definition_id: Uuid,
@@ -23,9 +28,11 @@ pub async fn get_pending_step(
                  AND s.transition_to = $3
                  AND NOT EXISTS (
                      SELECT 1 FROM platform.approval_decision d
+                     JOIN platform.workflow_instance i ON i.id = d.instance_id
                      WHERE d.step_id = s.id
                        AND d.instance_id = $4
                        AND d.decision = 'approved'
+                       AND d.decided_at >= i.updated_at
                  )
                ORDER BY s.step_order ASC
                LIMIT 1"#,

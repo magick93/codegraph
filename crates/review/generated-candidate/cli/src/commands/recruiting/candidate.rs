@@ -217,7 +217,7 @@ pub async fn execute(
         }
         CandidateCommand::Delegate { id, to } => {
             let url = format!("{base}/{id}/actions/delegate");
-            let body = serde_json::json!({ "assignee_id": to });
+            let body = serde_json::json!({ "to_actor_id": to });
             let resp = client.post(&url, &body).await?;
             format.print(&resp)?;
         }

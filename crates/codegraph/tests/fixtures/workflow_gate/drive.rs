@@ -4,10 +4,10 @@
 //! gate then checks every answer against the document the app serves.
 //!
 //! `LeaveType` goes Draft -> Submitted (guard: `days > 0`) -> Approved or
-//! Rejected; Submitted -> Approved needs a manager's approval.
+//! Rejected, and an approved leave can be reopened (Approved -> Submitted).
+//! Submitted -> Approved needs a team lead's approval, then a manager's.
 
 use super::{data_id, http};
-use codegraph_ops::pg::PgTarget;
 
 const CORRELATION: &str = "00000000-0000-4000-8000-00000000c0de";
 const PENDING: &str = "pending_approval:Submitted->Approved";
@@ -68,6 +68,26 @@ impl<'a> Leave<'a> {
         Ok(())
     }
 
+    /// Ask for Submitted -> Approved: accepted, and the first step waits.
+    async fn ask_for_approval(&self) -> Result<(), String> {
+        let accepted = self.act("transition", Some("Approved"), 202).await?;
+        if accepted["data"]["current_state"] != PENDING
+            || accepted["data"]["approval_state"] != "awaiting_step_1"
+        {
+            return Err(format!("the 202 must name the first step: {accepted}"));
+        }
+        Ok(())
+    }
+
+    /// Both steps approve: the record moves only after the second.
+    async fn approve_twice(&self) -> Result<(), String> {
+        self.act("approve", None, 200).await?;
+        self.is_in(PENDING).await?;
+        self.act("approve", None, 200).await?;
+        self.is_in("Approved").await?;
+        self.decisions_answer(409).await
+    }
+
     async fn is_in(&self, state: &str) -> Result<(), String> {
         let (status, body) =
             http("GET", &format!("{}/workflow", self.url), self.api_key, None).await;
@@ -79,28 +99,7 @@ impl<'a> Leave<'a> {
     }
 }
 
-/// Tell the engine which transition needs approval. The generated seed writes
-/// the chain's `approval_step` rows but leaves `approval_chains` out of the
-/// definition the engine reads, so a generated app never asks for approval.
-/// Drop this once the seed carries the chains.
-async fn declare_approval_chain(db: &PgTarget) -> Result<(), String> {
-    codegraph_ops::db::psql_query(
-        db,
-        r#"UPDATE platform.workflow_definition
-           SET state_machine = state_machine || '{"approval_chains": [{
-               "transition_from": "Submitted", "transition_to": "Approved",
-               "steps": [{"order": 1, "role": "manager", "is_required": true}]
-           }]}'::jsonb
-           WHERE domain = 'time' AND entity_table = 'leave';"#,
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("declare the approval chain: {e}"))
-}
-
-pub async fn drive(base: &str, api_key: &str, db: &PgTarget) -> Result<(), String> {
-    declare_approval_chain(db).await?;
-
+pub async fn drive(base: &str, api_key: &str) -> Result<(), String> {
     // A refused guard, on a record that never entered its workflow.
     let empty = Leave::create(base, api_key, 0).await?;
     empty.act("transition", Some("Submitted"), 409).await?;
@@ -111,25 +110,29 @@ pub async fn drive(base: &str, api_key: &str, db: &PgTarget) -> Result<(), Strin
     leave.act("transition", Some("Submitted"), 200).await?;
     leave.decisions_answer(409).await?;
 
-    let accepted = leave.act("transition", Some("Approved"), 202).await?;
-    if accepted["data"]["current_state"] != PENDING
-        || accepted["data"]["approval_state"] != "awaiting_step_1"
-    {
-        return Err(format!("the 202 must name the awaited step: {accepted}"));
-    }
+    leave.ask_for_approval().await?;
     leave.is_in(PENDING).await?;
     leave.act("transition", Some("Approved"), 409).await?;
     leave.act("delegate", None, 200).await?;
 
-    // Rejecting returns the record; it may ask again.
+    // The manager rejects what the team lead approved. The record may ask
+    // again, and the team lead must approve again.
+    leave.act("approve", None, 200).await?;
+    leave.is_in(PENDING).await?;
     leave.act("reject", None, 200).await?;
     leave.is_in("Submitted").await?;
     leave.decisions_answer(409).await?;
-    leave.act("transition", Some("Approved"), 202).await?;
-    leave.act("delegate", None, 200).await?;
-    leave.act("approve", None, 200).await?;
-    leave.is_in("Approved").await?;
+    leave.ask_for_approval().await?;
+    leave.approve_twice().await?;
+
+    // A reopened record needs both approvals once more.
+    leave.act("transition", Some("Submitted"), 200).await?;
+    leave.ask_for_approval().await?;
+    leave.approve_twice().await?;
+
+    leave.act("transition", Some("Submitted"), 200).await?;
+    leave.act("transition", Some("Rejected"), 200).await?;
+    leave.act("transition", Some("Submitted"), 409).await?;
     leave.decisions_answer(409).await?;
-    leave.act("transition", Some("Rejected"), 409).await?;
     Ok(())
 }

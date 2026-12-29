@@ -309,3 +309,13 @@ async fn workflow_action_uses_real_identity() {
         );
     }
 }
+
+/// The CLI's `delegate` names the assignee as the route's request body does.
+#[test]
+fn cli_delegate_sends_the_field_the_route_requires() {
+    let request =
+        include_str!("../../../codegraph-generate/templates/api/workflow_action/support.tera");
+    let cli = include_str!("../../../codegraph-generate/templates/cli/entity_command.tera");
+    assert!(request.contains("pub to_actor_id: Uuid,"));
+    assert!(cli.contains(r#"json!({ "to_actor_id": to })"#));
+}

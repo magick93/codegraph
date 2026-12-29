@@ -11894,11 +11894,19 @@ it into the shared error body with the correlation id.
   workflow_routes_share_one_error_mapping`, and the workflow legs of
   `statement_count_runtime_tests -- --ignored` (both topologies over HTTP,
   each answer checked against the served OpenAPI document).
-- **Recorded, not fixed**: `db/workflow_seed.rs` writes a configured approval
-  chain's `platform.approval_step` rows but leaves `approval_chains` out of
-  the definition the engine reads, so a generated app performs the transition
-  without asking. The gate adds the chain with SQL. The fix needs a new
-  migration (0006 and 0015 are applied files).
+  The gate drives them twice: as the owner, and with `app_user` serving.
+- **Approval chains reach the engine through `0018_workflow_approvals.sql`**
+  (`db/workflow_seed.rs`, emitted only when a workflow configures a step). It
+  writes `approval_chains` into the definition and lets every organization
+  read the shared `platform.approval_step` rows (a worker serving as
+  `app_user` needs that; the monolith's workflow service runs as the owner). 0006 and 0015 are applied
+  files and stay unchanged. **Consumer migration**: before it, a transition
+  with a configured chain went straight through; now it answers 202 and waits.
+- Only approvals of the current request count (`approval.rs`, `decided_at`
+  against the instance's `updated_at`), so do not update a waiting instance.
+- **Recorded, not fixed**: nobody checks a step's `role` against the caller,
+  so anyone who may call the route can approve, the requester included. A
+  step's `timeout_hours` starts no timer.
 
 ## Branch & PR Workflow
 
