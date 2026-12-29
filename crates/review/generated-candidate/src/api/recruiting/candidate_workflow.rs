@@ -24,7 +24,8 @@ pub struct TransitionRequest {
     pub correlation_id: Option<Uuid>,
     #[serde(default)]
     pub comment: Option<String>,
-    /// Idempotency key to prevent duplicate transitions from retried requests.
+    /// Identifies the request: repeating it with the same key changes nothing
+    /// and answers the current state.
     #[serde(default)]
     pub idempotency_key: Option<Uuid>,
 }

@@ -405,9 +405,7 @@ impl EntityGenerator for UiPageGenerator {
         let terminal_states = workflow
             .map(|wf| wf.terminal_states.clone())
             .unwrap_or_default();
-        let has_approval_status = workflow
-            .and_then(|wf| wf.approval_status_field.as_ref())
-            .is_some();
+        let has_approval_status = workflow.is_some_and(|wf| wf.has_approvals());
 
         let has_fts = entity.has_fts();
 

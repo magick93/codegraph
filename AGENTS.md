@@ -11932,7 +11932,48 @@ it into the shared error body with the correlation id.
   `DelegationContext` carry an `Approver` instead of an actor id.
 - Gates: `tx_tests` (`the_approval_rules`) and the `drive_roles` /
   `drive_delegation` legs of `statement_count_runtime_tests -- --ignored`.
-- **Recorded, not fixed**: a step's `timeout_hours` starts no timer.
+
+### Timers, repeated requests and approval states
+
+- **Each timer fires in one transaction of its own** (`timer::fire`), which
+  locks the instance first, the order every transition takes. The sweep only
+  lists timers. It used to hold a timer row while a second transaction made the
+  transition, which cancels that row: the first due deadline hung the sweep, and
+  every request for that record behind it.
+- `timer::enter_state` runs on every way into a state (a transition, a
+  completed approval): it cancels the old state's timers and starts the new
+  one's. Do not write `workflow_timer` anywhere else.
+- **`timeout_hours`** starts a timer when its step starts to wait
+  (`timer::STEP_TIMEOUT`). A required step that times out is rejected, an
+  optional one approved.
+- A record waiting for approval is still in its old state, so that state's
+  deadline runs on and ends the request when it fires.
+- A timer the workflow refuses is dropped; one that met a server fault is tried
+  again after 5 minutes.
+- **`idempotency_key`** repeats an answer instead of failing: the current state,
+  with `WorkflowState.replayed`. The same key for something else is 409. A
+  repeated approve no longer decides the next step.
+- **`dual_status_guards`**: a completed chain sets the instance's approval state
+  to `Approved`, a rejection to `Rejected` unless it is already approved. It is
+  cleared when the record returns to a state that asks for approval. A guard
+  nothing can satisfy is the run-path warning `required_approval`.
+- `GET …/workflow` shows the awaited step in `pending_approval` (`step`, `role`,
+  `required`, `deadline`).
+- A chain now brings the approve and reject routes even without an
+  `approval_status_field` (`WorkflowConfig::has_approvals`).
+- **`0019_workflow_timers.sql`** comes with timers or approval steps. A worker
+  serving as `app_user` lists its due timers through
+  `platform.due_workflow_timers`; before, row-level security hid them all.
+- **Consumer migration**: regenerate and migrate together, because the engine
+  writes the column 0019 adds. Deadlines that never fired are due at once on the
+  first sweep. `WorkflowService` gains `fire_timer`, `WorkflowState` gains
+  `replayed`.
+- Gates: `cargo test -p codegraph-workflow --test timer_tests -- --ignored`
+  (`just ops-workflow`; as the owner and as `app_user`) and the workflow legs
+  above.
+- **Recorded, not fixed**: timers of the initial state do not start, because a
+  record gets its workflow instance with its first transition. The entity's own
+  `approval_status_field` column is not written. A `reminder` only logs.
 
 ## Branch & PR Workflow
 

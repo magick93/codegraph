@@ -45,6 +45,9 @@ pub struct WorkflowState {
     pub is_terminal: bool,
     pub available_transitions: Vec<String>,
     pub pending_approvals: Vec<PendingApproval>,
+    /// The request repeats one that was already carried out (the same
+    /// idempotency key): nothing changed, and this is the state now.
+    pub replayed: bool,
 }
 
 /// A pending approval step waiting for action.
@@ -55,6 +58,7 @@ pub struct PendingApproval {
     pub role: String,
     pub is_required: bool,
     pub timeout_hours: Option<i32>,
+    /// When the step times out; `None` without `timeout_hours`.
     pub deadline: Option<DateTime<Utc>>,
 }
 
@@ -63,6 +67,16 @@ pub struct PendingApproval {
 pub enum ApprovalDecision {
     Approved,
     Rejected,
+}
+
+impl ApprovalDecision {
+    /// As `platform.approval_decision` stores it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
 }
 
 /// Who decides an approval step: a user, an API key, or the system.

@@ -157,6 +157,7 @@ impl WorkflowTx for FakeTx {
                         ("role".to_string(), WfValue::String("manager".to_string())),
                         ("is_required".to_string(), WfValue::Bool(true)),
                         ("timeout_hours".to_string(), WfValue::Null),
+                        ("deadline".to_string(), WfValue::Null),
                     ])
                 }));
         }
@@ -190,6 +191,7 @@ impl WorkflowTx for FakeTx {
                         WfValue::String(current.clone()),
                     ),
                     ("is_terminal".to_string(), WfValue::Bool(*terminal)),
+                    ("approval_state".to_string(), WfValue::Null),
                     (
                         "requested_by".to_string(),
                         state.requested_by.map_or(WfValue::Null, WfValue::Uuid),

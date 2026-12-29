@@ -67,7 +67,7 @@ pub async fn transition(
     } else {
         axum::http::StatusCode::ACCEPTED
     };{% if has_extension_points %}
-    if let (axum::http::StatusCode::OK, Some(dispatcher)) = (status, &state.integration_dispatcher) {
+    if let (axum::http::StatusCode::OK, false, Some(dispatcher)) = (status, ws.replayed, &state.integration_dispatcher) {
         dispatcher.notify(api_key_info.organization_id, "{{ entity_ref }}", "state_changed", id, correlation_id).await;
     }
 {% endif %}

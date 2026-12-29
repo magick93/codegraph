@@ -14,6 +14,7 @@ use crate::definition::WorkflowDefinition;
 use crate::error::WorkflowError;
 use crate::guard::GuardEvaluator;
 use crate::machine_runtime::{GuardDecision, MachineError, MachineGuards, MachineRuntime};
+use crate::timer;
 use crate::tx::{WfParam, WorkflowTx};
 use crate::types::*;
 
@@ -74,6 +75,12 @@ pub struct LoadedDefinition {
 /// (`codegraph_generate::lifecycle::LOCK_VERSION_COLUMN`). A modeled feature
 /// with this name is refused, so its presence is exact.
 pub const LOCK_VERSION_COLUMN: &str = "lock_version";
+
+/// The approval states the engine records: what a `dual_status_guards` entry
+/// can require. A completed approval sets the first. It counts until the record
+/// is back in a state that asks for approval.
+pub const APPROVED: &str = "Approved";
+pub const REJECTED: &str = "Rejected";
 
 /// Load workflow definition by (tenant, domain, entity_table), building the
 /// kernel runtime and verifying the drift hash (issue #816): a row whose
@@ -153,7 +160,8 @@ async fn load_definition(
     })
 }
 
-/// Load or lazily create the workflow instance.
+/// Load or lazily create the workflow instance, and lock it: a repeated or
+/// competing request waits here and then sees what the first one did.
 async fn load_or_create_instance(
     tx: &dyn WorkflowTx,
     tenant_id: Uuid,
@@ -165,7 +173,8 @@ async fn load_or_create_instance(
         .query_one(
             r#"SELECT id, current_state, is_terminal
                FROM platform.workflow_instance
-               WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3"#,
+               WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3
+               FOR UPDATE"#,
             &[
                 WfParam::Uuid(tenant_id),
                 WfParam::Uuid(def_id),
@@ -241,7 +250,10 @@ impl EngineGuards<'_> {
     fn evaluate_dual_status(&self, status: &str) -> GuardDecision {
         match self.definition.required_approval_for(status) {
             Some(required) => {
-                if self.approval_state == Some(required) {
+                if self
+                    .approval_state
+                    .is_some_and(|state| state.eq_ignore_ascii_case(required))
+                {
                     GuardDecision::Allow
                 } else {
                     GuardDecision::Deny(format!(
@@ -421,26 +433,39 @@ pub async fn transition_with_guards(
     )
     .await?;
 
+    // Before any other check: a request that already took effect cannot be
+    // repeated from the state it led to.
+    if already_carried_out(tx, ctx, instance_id).await? {
+        let stored = read_state(tx, def.def_id, ctx.tenant_id, ctx.entity_id).await?;
+        tx.commit().await?;
+        return Ok(WorkflowState {
+            replayed: true,
+            ..describe(&def, ctx.entity_id, stored)
+        });
+    }
+
     if is_terminal {
         return Err(WorkflowError::AlreadyTerminal);
     }
 
-    // Pre-load the approval state when the TARGET carries a dual-status
-    // entry — the same query the engine has always run, hoisted before the
-    // kernel decision so the dual-status guard body is synchronous.
-    let approval_state = if def
+    let needs_approval = def
         .definition
-        .required_approval_for(&ctx.target_state)
-        .is_some()
-    {
-        tx.query_one(
-            "SELECT approval_state FROM platform.workflow_instance WHERE id = $1",
-            &[WfParam::Uuid(instance_id)],
-        )
-        .await?
-        .and_then(|r| r.get_opt_string("approval_state").ok().flatten())
-    } else {
-        None
+        .has_approval_chain(&current_state, &ctx.target_state);
+
+    // Pre-load the approval state when the TARGET carries a dual-status
+    // entry, so the dual-status guard body is synchronous. A transition that
+    // asks for approval itself satisfies the entry: it takes effect only once
+    // approved.
+    let approval_state = match def.definition.required_approval_for(&ctx.target_state) {
+        Some(required) if needs_approval => Some(required.to_string()),
+        Some(_) => tx
+            .query_one(
+                "SELECT approval_state FROM platform.workflow_instance WHERE id = $1",
+                &[WfParam::Uuid(instance_id)],
+            )
+            .await?
+            .and_then(|r| r.get_opt_string("approval_state").ok().flatten()),
+        None => None,
     };
 
     // THE kernel decision (issue #816): the restingstate interpreter
@@ -459,28 +484,16 @@ pub async fn transition_with_guards(
         .decide(&current_state, &ctx.target_state, &ctx.entity_data, &guards)
         .map_err(|e| guard_denial_to_workflow_error(&def.definition, e))?;
 
-    if let Some(key) = ctx.idempotency_key {
-        let exists = tx
-            .query_one(
-                "SELECT id FROM platform.workflow_transition WHERE idempotency_key = $1",
-                &[WfParam::Uuid(key)],
-            )
-            .await?;
-        if exists.is_some() {
-            return Err(WorkflowError::IdempotencyConflict { key });
-        }
-    }
-
-    if def
-        .definition
-        .has_approval_chain(&current_state, &ctx.target_state)
-    {
+    if needs_approval {
         let pending_state = format!("pending_approval:{}->{}", current_state, ctx.target_state);
         let updated = tx
             .execute(
                 r#"UPDATE platform.workflow_instance
                SET current_state = $1, updated_at = now(),
-                   context = context || jsonb_build_object('approval_requested_by', $4::text)
+                   context = context || jsonb_build_object(
+                       'approval_requested_by', $4::text,
+                       'approval_request_key', $5::text,
+                       'approval_request_to', $6::text)
                WHERE id = $2 AND current_state = $3"#,
                 &[
                     WfParam::Str(pending_state.clone()),
@@ -489,6 +502,10 @@ pub async fn transition_with_guards(
                     ctx.actor_id
                         .map(|id| WfParam::Str(id.to_string()))
                         .unwrap_or(WfParam::Null("text")),
+                    ctx.idempotency_key
+                        .map(|key| WfParam::Str(key.to_string()))
+                        .unwrap_or(WfParam::Null("text")),
+                    WfParam::Str(ctx.target_state.clone()),
                 ],
             )
             .await?;
@@ -496,7 +513,7 @@ pub async fn transition_with_guards(
             return Err(WorkflowError::ConcurrentModification);
         }
 
-        let pending = crate::approval::get_pending_step(
+        let mut pending = crate::approval::get_pending_step(
             tx,
             def.def_id,
             instance_id,
@@ -505,6 +522,7 @@ pub async fn transition_with_guards(
         )
         .await?
         .ok_or_else(|| WorkflowError::Internal("no approval steps found".into()))?;
+        timer::await_step(tx, ctx.tenant_id, instance_id, Some(&mut pending)).await?;
 
         tx.commit().await?;
         return Ok(awaiting_approval(
@@ -524,13 +542,17 @@ pub async fn transition_with_guards(
     let updated = tx
         .execute(
             r#"UPDATE platform.workflow_instance
-               SET current_state = $1, is_terminal = $2, updated_at = now()
+               SET current_state = $1, is_terminal = $2, updated_at = now(),
+                   approval_state = CASE WHEN $5 THEN NULL ELSE approval_state END
                WHERE id = $3 AND current_state = $4"#,
             &[
                 WfParam::Str(ctx.target_state.clone()),
                 WfParam::Bool(new_is_terminal),
                 WfParam::Uuid(instance_id),
                 WfParam::Str(current_state.clone()),
+                // Back where approval is asked for: an earlier one no longer
+                // counts.
+                WfParam::Bool(def.definition.asks_for_approval_from(&ctx.target_state)),
             ],
         )
         .await?;
@@ -576,33 +598,14 @@ pub async fn transition_with_guards(
     )
     .await?;
 
-    tx.execute(
-        "UPDATE platform.workflow_timer SET is_fired = true \
-         WHERE instance_id = $1 AND NOT is_fired",
-        &[WfParam::Uuid(instance_id)],
+    timer::enter_state(
+        tx,
+        ctx.tenant_id,
+        instance_id,
+        &def.definition,
+        &ctx.target_state,
     )
     .await?;
-
-    for timer in def.definition.timers_for_state(&ctx.target_state) {
-        let fires_at = chrono::Utc::now() + chrono::Duration::hours(timer.duration_hours);
-        tx.execute(
-            r#"INSERT INTO platform.workflow_timer
-               (tenant_id, instance_id, timer_type, fires_at, target_state)
-               VALUES ($1, $2, $3, $4, $5)"#,
-            &[
-                WfParam::Uuid(ctx.tenant_id),
-                WfParam::Uuid(instance_id),
-                WfParam::Str(timer.timer_type.clone()),
-                WfParam::DateTime(fires_at),
-                timer
-                    .target_state
-                    .clone()
-                    .map(WfParam::Str)
-                    .unwrap_or(WfParam::Null("text")),
-            ],
-        )
-        .await?;
-    }
 
     tx.commit().await?;
 
@@ -619,7 +622,43 @@ pub async fn transition_with_guards(
         is_terminal: new_is_terminal,
         available_transitions: available,
         pending_approvals: vec![],
+        replayed: false,
     })
+}
+
+/// Whether the request repeats one that already took effect or already waits
+/// for approval. A key that belongs to a different request is a conflict.
+async fn already_carried_out(
+    tx: &dyn WorkflowTx,
+    ctx: &TransitionContext,
+    instance_id: Uuid,
+) -> Result<bool, WorkflowError> {
+    let Some(key) = ctx.idempotency_key else {
+        return Ok(false);
+    };
+    let row = tx
+        .query_one(
+            r#"SELECT t.instance_id = $2 AND t.to_state = $3 AS same_request
+               FROM platform.workflow_transition t
+               WHERE t.idempotency_key = $1 AND t.tenant_id = $4
+               UNION ALL
+               SELECT i.context ->> 'approval_request_to' = $3
+               FROM platform.workflow_instance i
+               WHERE i.id = $2 AND i.context ->> 'approval_request_key' = $1::text
+               LIMIT 1"#,
+            &[
+                WfParam::Uuid(key),
+                WfParam::Uuid(instance_id),
+                WfParam::Str(ctx.target_state.clone()),
+                WfParam::Uuid(ctx.tenant_id),
+            ],
+        )
+        .await?;
+    match row {
+        None => Ok(false),
+        Some(row) if row.get_bool("same_request")? => Ok(true),
+        Some(_) => Err(WorkflowError::IdempotencyConflict { key }),
+    }
 }
 
 /// The approval an entity is waiting for.
@@ -678,9 +717,7 @@ pub(crate) async fn awaited_approval(
     let current_state = row.get_string("current_state")?;
     let requested_by = row.get_opt_uuid("requested_by")?;
 
-    let (from, to) = current_state
-        .strip_prefix("pending_approval:")
-        .and_then(|s| s.split_once("->"))
+    let (from, to) = awaited_transition(&current_state)
         .map(|(f, t)| (f.to_string(), t.to_string()))
         .ok_or(WorkflowError::NoPendingApproval)?;
 
@@ -701,6 +738,58 @@ pub(crate) async fn awaited_approval(
     })
 }
 
+/// The `(from, to)` of the transition an instance in `current_state` waits to
+/// make; `None` when it waits for no approval.
+pub(crate) fn awaited_transition(current_state: &str) -> Option<(&str, &str)> {
+    current_state
+        .strip_prefix("pending_approval:")
+        .and_then(|s| s.split_once("->"))
+}
+
+/// The state now, when `ctx` repeats a decision that was already made with the
+/// same idempotency key. It locks the record's instances before it looks, so a
+/// repeat that arrives while the first one runs waits for it.
+async fn decision_already_made(
+    tx: &dyn WorkflowTx,
+    ctx: &ApprovalContext,
+) -> Result<Option<WorkflowState>, WorkflowError> {
+    let Some(key) = ctx.idempotency_key else {
+        return Ok(None);
+    };
+    tx.query_all(
+        r#"SELECT id FROM platform.workflow_instance
+           WHERE tenant_id = $1 AND entity_id = $2 ORDER BY id FOR UPDATE"#,
+        &[WfParam::Uuid(ctx.tenant_id), WfParam::Uuid(ctx.entity_id)],
+    )
+    .await?;
+    let row = tx
+        .query_one(
+            r#"SELECT i.entity_id = $2 AND d.decision = $3 AND d.actor_id = $4 AS same_request
+               FROM platform.approval_decision d
+               JOIN platform.workflow_instance i ON i.id = d.instance_id
+               WHERE d.idempotency_key = $1 AND d.tenant_id = $5"#,
+            &[
+                WfParam::Uuid(key),
+                WfParam::Uuid(ctx.entity_id),
+                WfParam::Str(ctx.decision.as_str().to_string()),
+                WfParam::Uuid(ctx.approver.id),
+                WfParam::Uuid(ctx.tenant_id),
+            ],
+        )
+        .await?;
+    match row {
+        None => return Ok(None),
+        Some(row) if row.get_bool("same_request")? => {}
+        Some(_) => return Err(WorkflowError::IdempotencyConflict { key }),
+    }
+    let def = load_definition(tx, ctx.tenant_id, &ctx.domain, &ctx.entity_table).await?;
+    let stored = read_state(tx, def.def_id, ctx.tenant_id, ctx.entity_id).await?;
+    Ok(Some(WorkflowState {
+        replayed: true,
+        ..describe(&def, ctx.entity_id, stored)
+    }))
+}
+
 /// The state of an entity whose transition waits for `step`.
 fn awaiting_approval(
     entity_id: Uuid,
@@ -717,6 +806,7 @@ fn awaiting_approval(
         is_terminal: false,
         available_transitions: vec![],
         pending_approvals: step.into_iter().collect(),
+        replayed: false,
     }
 }
 
@@ -733,6 +823,12 @@ pub async fn approval_action(
     )
     .await?;
 
+    // A repeated decision must not decide the next step.
+    if let Some(state) = decision_already_made(tx, ctx).await? {
+        tx.commit().await?;
+        return Ok(state);
+    }
+
     let AwaitedApproval {
         def,
         current_state,
@@ -746,9 +842,9 @@ pub async fn approval_action(
     )
     .await?;
 
-    let (decision_str, action) = match ctx.decision {
-        ApprovalDecision::Approved => ("approved", StepAction::Approve),
-        ApprovalDecision::Rejected => ("rejected", StepAction::Reject),
+    let action = match ctx.decision {
+        ApprovalDecision::Approved => StepAction::Approve,
+        ApprovalDecision::Rejected => StepAction::Reject,
     };
     authorize(tx, &ctx.approver, &request, action).await?;
 
@@ -762,19 +858,23 @@ pub async fn approval_action(
 
     tx.execute(
         r#"INSERT INTO platform.approval_decision
-           (tenant_id, step_id, instance_id, actor_id, decision, correlation_id, comment)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+           (tenant_id, step_id, instance_id, actor_id, decision, correlation_id, comment,
+            idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
         &[
             WfParam::Uuid(ctx.tenant_id),
             WfParam::Uuid(pending.step_id),
             WfParam::Uuid(instance_id),
             WfParam::Uuid(ctx.approver.id),
-            WfParam::Str(decision_str.to_string()),
+            WfParam::Str(ctx.decision.as_str().to_string()),
             WfParam::Uuid(ctx.correlation_id),
             ctx.comment
                 .clone()
                 .map(WfParam::Str)
                 .unwrap_or(WfParam::Null("text")),
+            ctx.idempotency_key
+                .map(WfParam::Uuid)
+                .unwrap_or(WfParam::Null("uuid")),
         ],
     )
     .await?;
@@ -782,11 +882,21 @@ pub async fn approval_action(
     if ctx.decision == ApprovalDecision::Rejected {
         tx.execute(
             r#"UPDATE platform.workflow_instance
-               SET current_state = $1, updated_at = now()
+               SET current_state = $1, updated_at = now(),
+                   approval_state = CASE WHEN approval_state = $3 THEN approval_state ELSE $4 END
                WHERE id = $2"#,
-            &[WfParam::Str(from.clone()), WfParam::Uuid(instance_id)],
+            &[
+                WfParam::Str(from.clone()),
+                WfParam::Uuid(instance_id),
+                // Rejecting a later request does not undo an approval the
+                // record already has.
+                WfParam::Str(APPROVED.to_string()),
+                WfParam::Str(REJECTED.to_string()),
+            ],
         )
         .await?;
+        // The record never left `from`, so that state's own timers run on.
+        timer::await_step(tx, ctx.tenant_id, instance_id, None).await?;
 
         // WRITE-BOTH: the rejection moves the instance back to `from` —
         // the entity column follows in the same transaction (issue #816).
@@ -801,29 +911,20 @@ pub async fn approval_action(
         )
         .await?;
 
-        tx.commit().await?;
-
-        let available = def.runtime.available_transitions(&from);
-        return Ok(WorkflowState {
-            entity_id: ctx.entity_id,
-            current_state: from,
-            approval_state: None,
-            is_terminal: false,
-            available_transitions: available,
-            pending_approvals: vec![],
-        });
+        return decided(tx, def, ctx).await;
     }
 
     if crate::approval::is_chain_complete(tx, def.def_id, instance_id, &from, &to).await? {
         let new_is_terminal = def.terminal_states.contains(&to);
         tx.execute(
             r#"UPDATE platform.workflow_instance
-               SET current_state = $1, is_terminal = $2, updated_at = now()
+               SET current_state = $1, is_terminal = $2, updated_at = now(), approval_state = $4
                WHERE id = $3"#,
             &[
                 WfParam::Str(to.clone()),
                 WfParam::Bool(new_is_terminal),
                 WfParam::Uuid(instance_id),
+                WfParam::Str(APPROVED.to_string()),
             ],
         )
         .await?;
@@ -862,25 +963,13 @@ pub async fn approval_action(
             &to,
         )
         .await?;
+        timer::enter_state(tx, ctx.tenant_id, instance_id, &def.definition, &to).await?;
 
-        tx.commit().await?;
-
-        let available = if new_is_terminal {
-            vec![]
-        } else {
-            def.runtime.available_transitions(&to)
-        };
-        Ok(WorkflowState {
-            entity_id: ctx.entity_id,
-            current_state: to,
-            approval_state: None,
-            is_terminal: new_is_terminal,
-            available_transitions: available,
-            pending_approvals: vec![],
-        })
+        decided(tx, def, ctx).await
     } else {
-        let next_pending =
+        let mut next_pending =
             crate::approval::get_pending_step(tx, def.def_id, instance_id, &from, &to).await?;
+        timer::await_step(tx, ctx.tenant_id, instance_id, next_pending.as_mut()).await?;
         tx.commit().await?;
 
         Ok(awaiting_approval(
@@ -889,6 +978,17 @@ pub async fn approval_action(
             next_pending,
         ))
     }
+}
+
+/// Commit the decision that ended the request, and answer the state it left.
+async fn decided(
+    tx: &mut dyn WorkflowTx,
+    def: LoadedDefinition,
+    ctx: &ApprovalContext,
+) -> Result<WorkflowState, WorkflowError> {
+    let stored = read_state(tx, def.def_id, ctx.tenant_id, ctx.entity_id).await?;
+    tx.commit().await?;
+    Ok(describe(&def, ctx.entity_id, stored))
 }
 
 /// Read the current workflow state for an entity.
@@ -902,46 +1002,84 @@ pub async fn get_state(
     set_rls_org(tx, tenant_id, None, None).await?;
 
     let def = load_definition(tx, tenant_id, domain, entity_table).await?;
+    let stored = read_state(tx, def.def_id, tenant_id, entity_id).await?;
+    tx.commit().await?;
+    Ok(describe(&def, entity_id, stored))
+}
 
+/// A workflow instance as stored, with the approval step it waits for.
+struct StoredState {
+    current_state: String,
+    approval_state: Option<String>,
+    is_terminal: bool,
+    awaited: Option<PendingApproval>,
+}
+
+async fn read_state(
+    tx: &dyn WorkflowTx,
+    def_id: Uuid,
+    tenant_id: Uuid,
+    entity_id: Uuid,
+) -> Result<Option<StoredState>, WorkflowError> {
     let row = tx
         .query_one(
-            r#"SELECT current_state, approval_state, is_terminal
+            r#"SELECT id, current_state, approval_state, is_terminal
                FROM platform.workflow_instance
                WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3"#,
             &[
                 WfParam::Uuid(tenant_id),
-                WfParam::Uuid(def.def_id),
+                WfParam::Uuid(def_id),
                 WfParam::Uuid(entity_id),
             ],
         )
         .await?;
-
-    let (current_state, approval_state, is_terminal) = match row {
-        Some(r) => {
-            let cs = r.get_string("current_state")?;
-            let aps = r.get_opt_string("approval_state")?;
-            let it = r.get_bool("is_terminal")?;
-            (cs, aps, it)
-        }
-        None => (def.initial_state.clone(), None, false),
+    let Some((instance_id, mut stored)) = row
+        .map(|row| {
+            let stored = StoredState {
+                current_state: row.get_string("current_state")?,
+                approval_state: row.get_opt_string("approval_state")?,
+                is_terminal: row.get_bool("is_terminal")?,
+                awaited: None,
+            };
+            Ok::<_, WorkflowError>((row.get_uuid("id")?, stored))
+        })
+        .transpose()?
+    else {
+        return Ok(None);
     };
+    if let Some((from, to)) = awaited_transition(&stored.current_state) {
+        stored.awaited =
+            crate::approval::get_pending_step(tx, def_id, instance_id, from, to).await?;
+    }
+    Ok(Some(stored))
+}
 
-    let available = if is_terminal {
+/// The state a caller sees. A record without an instance is in the workflow's
+/// initial state.
+fn describe(def: &LoadedDefinition, entity_id: Uuid, stored: Option<StoredState>) -> WorkflowState {
+    let stored = stored.unwrap_or_else(|| StoredState {
+        current_state: def.initial_state.clone(),
+        approval_state: None,
+        is_terminal: false,
+        awaited: None,
+    });
+    if awaited_transition(&stored.current_state).is_some() {
+        return awaiting_approval(entity_id, stored.current_state, stored.awaited);
+    }
+    let available_transitions = if stored.is_terminal {
         vec![]
     } else {
-        def.runtime.available_transitions(&current_state)
+        def.runtime.available_transitions(&stored.current_state)
     };
-
-    tx.commit().await?;
-
-    Ok(WorkflowState {
+    WorkflowState {
         entity_id,
-        current_state,
-        approval_state,
-        is_terminal,
-        available_transitions: available,
+        current_state: stored.current_state,
+        approval_state: stored.approval_state,
+        is_terminal: stored.is_terminal,
+        available_transitions,
         pending_approvals: vec![],
-    })
+        replayed: false,
+    }
 }
 
 /// Read the process history for an entity.
@@ -1180,6 +1318,10 @@ impl crate::service::WorkflowService for SeaOrmWorkflowService {
 
     async fn delegate(&self, ctx: DelegationContext) -> Result<(), WorkflowError> {
         self.0.delegate(ctx).await
+    }
+
+    async fn fire_timer(&self, tenant_id: Uuid, timer_id: Uuid) -> Result<(), WorkflowError> {
+        self.0.fire_timer(tenant_id, timer_id).await
     }
 
     async fn get_history(

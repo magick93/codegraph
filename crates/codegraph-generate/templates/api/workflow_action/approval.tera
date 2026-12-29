@@ -1,5 +1,6 @@
 {% if has_approval_status %}
         approval_state: ws.approval_state,
+        pending_approval: ws.pending_approvals.into_iter().next().map(Into::into),
 {% endif %}
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,
@@ -69,6 +70,7 @@ pub async fn approve(
         entity_id: ws.entity_id,
         current_state: ws.current_state,
         approval_state: ws.approval_state,
+        pending_approval: ws.pending_approvals.into_iter().next().map(Into::into),
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,
     };
@@ -136,6 +138,7 @@ pub async fn reject(
         entity_id: ws.entity_id,
         current_state: ws.current_state,
         approval_state: ws.approval_state,
+        pending_approval: ws.pending_approvals.into_iter().next().map(Into::into),
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,
     };

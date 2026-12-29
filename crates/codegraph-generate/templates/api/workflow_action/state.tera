@@ -58,6 +58,7 @@ pub async fn get_workflow_state(
             current_state: ws.current_state,
 {% if has_approval_status %}
             approval_state: ws.approval_state,
+            pending_approval: ws.pending_approvals.into_iter().next().map(Into::into),
 {% endif %}
             is_terminal: ws.is_terminal,
             available_transitions: ws.available_transitions,
@@ -67,6 +68,7 @@ pub async fn get_workflow_state(
             current_state: machine.current_state.clone(),
 {% if has_approval_status %}
             approval_state: None,
+            pending_approval: None,
 {% endif %}
             is_terminal: machine.is_terminal,
             available_transitions: machine
@@ -95,6 +97,7 @@ pub async fn get_workflow_state(
         current_state: ws.current_state,
 {% if has_approval_status %}
         approval_state: ws.approval_state,
+        pending_approval: ws.pending_approvals.into_iter().next().map(Into::into),
 {% endif %}
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,

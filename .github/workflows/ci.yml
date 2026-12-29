@@ -150,6 +150,8 @@ jobs:
               cargo test -p codegraph --test cornucopia_batch_hydration_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_list_filter_tests -- --ignored --nocapture
               cargo test -p codegraph --test statement_count_runtime_tests -- --ignored --nocapture
+              cargo test -p codegraph-workflow --test timer_tests -- --ignored --nocapture
+              cargo test -p codegraph-workflow --test write_both_tests -- --ignored --nocapture
               cargo test -p codegraph --test cornucopia_lifecycle_compile_tests -- --ignored --nocapture
               cargo test -p codegraph --test ddd_lifecycle_runtime_tests -- --ignored --nocapture
               cargo test -p codegraph --test manual_read_model_runtime_tests -- --ignored --nocapture

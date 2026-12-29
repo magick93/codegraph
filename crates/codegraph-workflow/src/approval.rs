@@ -98,7 +98,11 @@ pub async fn get_pending_step(
 ) -> Result<Option<PendingApproval>, WorkflowError> {
     let row = conn
         .query_one(
-            r#"SELECT s.id, s.step_order, s.role, s.is_required, s.timeout_hours
+            r#"SELECT s.id, s.step_order, s.role, s.is_required, s.timeout_hours,
+                      (SELECT t.fires_at FROM platform.workflow_timer t
+                       WHERE t.instance_id = $4 AND NOT t.is_fired
+                         AND t.timer_type = 'approval_step_timeout'
+                       LIMIT 1) AS deadline
                FROM platform.approval_step s
                WHERE s.definition_id = $1
                  AND s.transition_from = $2
@@ -129,13 +133,14 @@ pub async fn get_pending_step(
             let role = r.get_string("role")?;
             let is_required = r.get_bool("is_required")?;
             let timeout_hours = r.get_opt_i32("timeout_hours")?;
+            let deadline = r.get_opt_datetime("deadline")?;
             Ok(Some(PendingApproval {
                 step_id,
                 step_order,
                 role,
                 is_required,
                 timeout_hours,
-                deadline: None,
+                deadline,
             }))
         }
         None => Ok(None),

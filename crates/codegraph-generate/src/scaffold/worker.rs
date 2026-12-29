@@ -171,7 +171,7 @@ fn domain_has_workflow_timers(entry: &codegraph_config::DomainEntry) -> bool {
     entry
         .entity_config
         .values()
-        .any(|ec| ec.workflow.as_ref().is_some_and(|wf| !wf.timers.is_empty()))
+        .any(|ec| ec.workflow.as_ref().is_some_and(|wf| wf.has_timers()))
 }
 
 /// The folded queue-level delivery facts a worker's drain lowers (pherolang
