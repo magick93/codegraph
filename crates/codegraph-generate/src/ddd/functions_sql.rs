@@ -586,10 +586,61 @@ pub fn emit_sql_impl_rs(domain: &str, plans: &[&SqlFnPlan], generator_name: &str
     wln!(code, "use async_trait::async_trait;");
     wln!(
         code,
-        "use sea_orm::{{DatabaseBackend, DatabaseConnection, DbErr, Statement}};"
+        "use sea_orm::{{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement}};"
     );
     wln!(code);
     wln!(code, "use super::SqlFnImpls;");
+    for path in codelist_imports(plans.iter().copied()) {
+        wln!(code, "use {path};");
+    }
+    if plans
+        .iter()
+        .any(|plan| plan.params.iter().any(|p| !is_builtin(&p.rust_type)))
+    {
+        emit_enum_text(&mut code);
+    }
+    if plans
+        .iter()
+        .filter_map(|plan| plan.returns.as_ref())
+        .any(|(_, rust, _)| !is_builtin(rust))
+    {
+        emit_enum_from_text(&mut code);
+    }
+    wln!(code);
+    wln!(code, "/// Generated default SQL-bound implementations.");
+    wln!(code, "pub struct DefaultSqlImpls;");
+    wln!(code);
+    wln!(code, "#[async_trait]");
+    wln!(code, "impl SqlFnImpls for DefaultSqlImpls {{");
+    for plan in plans {
+        emit_sql_impl_method(&mut code, plan);
+    }
+    wln!(code, "}}");
+    code.into_string()
+}
+
+/// Whether a signature type is a Rust builtin; every other type a sql-bound
+/// function accepts is a codelist.
+fn is_builtin(rust_type: &str) -> bool {
+    matches!(rust_type, "f64" | "i64" | "String" | "bool")
+}
+
+/// The `use` paths of the codelist enums the signatures name.
+pub(crate) fn codelist_imports<'a>(
+    plans: impl IntoIterator<Item = &'a SqlFnPlan>,
+) -> std::collections::BTreeSet<String> {
+    plans
+        .into_iter()
+        .flat_map(|plan| {
+            let params = plan.params.iter().map(|param| param.rust_type.as_str());
+            params.chain(plan.returns.iter().map(|(_, rust, _)| rust.as_str()))
+        })
+        .filter(|rust| !is_builtin(rust))
+        .map(|rust| format!("crate::codelist::{rust}"))
+        .collect()
+}
+
+fn emit_enum_text(code: &mut CodeWriter) {
     wln!(code);
     wln!(code, "/// Bind a codelist enum as its serde text form.");
     wln!(
@@ -604,6 +655,9 @@ pub fn emit_sql_impl_rs(domain: &str, plans: &[&SqlFnPlan], generator_name: &str
     wln!(code, "        _ => String::new().into(),");
     wln!(code, "    }}");
     wln!(code, "}}");
+}
+
+fn emit_enum_from_text(code: &mut CodeWriter) {
     wln!(code);
     wln!(
         code,
@@ -622,17 +676,6 @@ pub fn emit_sql_impl_rs(domain: &str, plans: &[&SqlFnPlan], generator_name: &str
         "        .map_err(|e| DbErr::Custom(format!(\"codelist decode failed: {{e}}\")))"
     );
     wln!(code, "}}");
-    wln!(code);
-    wln!(code, "/// Generated default SQL-bound implementations.");
-    wln!(code, "pub struct DefaultSqlImpls;");
-    wln!(code);
-    wln!(code, "#[async_trait]");
-    wln!(code, "impl SqlFnImpls for DefaultSqlImpls {{");
-    for plan in plans {
-        emit_sql_impl_method(&mut code, plan);
-    }
-    wln!(code, "}}");
-    code.into_string()
 }
 
 fn emit_sql_impl_method(code: &mut CodeWriter, plan: &SqlFnPlan) {
@@ -674,9 +717,12 @@ fn emit_sql_impl_method(code: &mut CodeWriter, plan: &SqlFnPlan) {
     let binds = plan
         .params
         .iter()
-        .map(|param| match param.rust_type.as_str() {
-            "f64" | "i64" | "String" | "bool" => format!("{}.into()", param.name),
-            _ => format!("enum_text(&{})", param.name),
+        .map(|param| {
+            if is_builtin(&param.rust_type) {
+                format!("{}.into()", param.name)
+            } else {
+                format!("enum_text(&{})", param.name)
+            }
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -687,7 +733,7 @@ fn emit_sql_impl_method(code: &mut CodeWriter, plan: &SqlFnPlan) {
     wln!(code, "        let row = db");
     wln!(
         code,
-        "            .query_one(Statement::from_sql_and_values("
+        "            .query_one_raw(Statement::from_sql_and_values("
     );
     wln!(code, "                DatabaseBackend::Postgres,");
     wln!(
@@ -707,17 +753,13 @@ fn emit_sql_impl_method(code: &mut CodeWriter, plan: &SqlFnPlan) {
             fn = plan.fn_name,
         );
         match &plan.returns {
-            Some((_, rust, _)) if matches!(rust.as_str(), "f64" | "i64" | "String" | "bool") => {
-                wln!(
-                    code,
-                    "        Ok(row.try_get::<{rust}, _>(\"\", 0)?)",
-                    rust = rust,
-                );
+            Some((_, rust, _)) if is_builtin(rust) => {
+                wln!(code, "        row.try_get_by_index::<{rust}>(0)");
             }
             Some((_, rust, _)) => {
                 wln!(
                     code,
-                    "        let text = row.try_get::<String, _>(\"\", 0)?;"
+                    "        let text = row.try_get_by_index::<String>(0)?;"
                 );
                 wln!(code, "        enum_from_text::<{rust}>(text)", rust = rust);
             }

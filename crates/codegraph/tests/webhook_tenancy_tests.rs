@@ -588,7 +588,8 @@ fn check_monolith_api(label: &str, api_rs: String) {
              serde_json = \"1\"\n\
              uuid = {{ version = \"1\", features = [\"v4\", \"serde\"] }}\n\
              chrono = {{ version = \"0.4\", features = [\"serde\"] }}\n\
-             tracing = \"0.1\"\n\n[workspace]\n"
+             tracing = \"0.1\"\n\
+             utoipa = {{ version = \"6\", features = [\"uuid\", \"chrono\"] }}\n\n[workspace]\n"
         )),
         ("src/lib.rs", "pub mod app_state;\npub mod middleware;\npub mod webhook_api;\npub mod webhook_router;\n".to_string()),
         ("src/app_state.rs", PIN_APP_STATE_RS.to_string()),

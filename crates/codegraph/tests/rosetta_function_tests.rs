@@ -1088,8 +1088,21 @@ async fn run_binding_api_pipeline_with(
     domains_content: &str,
     profiles: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let model = dir.join("gen.rosetta");
-    std::fs::write(&model, model_text)?;
+    run_binding_api_pipeline_models(dir, &[model_text], domains_content, profiles).await
+}
+
+async fn run_binding_api_pipeline_models(
+    dir: &Path,
+    model_texts: &[&str],
+    domains_content: &str,
+    profiles: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut models = Vec::new();
+    for (index, text) in model_texts.iter().enumerate() {
+        let model = dir.join(format!("gen{index}.rosetta"));
+        std::fs::write(&model, text)?;
+        models.push(model);
+    }
     let domains = dir.join("domains.toml");
     std::fs::write(&domains, domains_content)?;
     let profiles_path = dir.join("profiles.toml");
@@ -1100,7 +1113,7 @@ async fn run_binding_api_pipeline_with(
         config_path: &domains,
         output: &output,
         sources: codegraph::driver::SourceArgs {
-            rosetta_files: &[model],
+            rosetta_files: &models,
             ..Default::default()
         },
         generation: codegraph::driver::GenerationArgs::default(),
@@ -1584,6 +1597,17 @@ async fn sql_bound_function_emits_create_function_migration_and_async_impl() {
 
     let module = read_split_file(dir.path(), "mod.rs").expect("mod.rs emitted");
     assert!(module.contains("pub trait SqlFnImpls"), "{module}");
+    for (name, source) in [("sql_impl.rs", &sql_impl), ("mod.rs", &module)] {
+        assert!(
+            source.contains("use crate::codelist::OrderStatus;"),
+            "{name} imports the codelist it names: {source}"
+        );
+    }
+    assert!(sql_impl.contains(".query_one_raw("), "{sql_impl}");
+    assert!(
+        !sql_impl.contains("fn enum_from_text"),
+        "no function here returns a codelist: {sql_impl}"
+    );
     assert!(
         module.contains("async fn surcharge_for(&self, db: &sea_orm::DatabaseConnection, status: OrderStatus, amount: f64)"),
         "{module}"
@@ -1698,6 +1722,10 @@ exposure = "event"
 
     let module = read_split_file(dir.path(), "mod.rs").expect("mod.rs emitted");
     assert!(module.contains("pub trait ExternalFnImpls"), "{module}");
+    assert!(
+        module.contains("pub mod manual;"),
+        "the external client in manual.rs is compiled without a manual function: {module}"
+    );
     // The typed request struct mirrors the modeled inputs; the response
     // struct carries the declared output — serde round-trips the wire
     // shape (compile-checked by the ignored E2 gate).
@@ -1717,6 +1745,10 @@ exposure = "event"
         "{manual}"
     );
     assert!(manual.contains("reqwest::Client"), "{manual}");
+    assert!(
+        manual.contains("use super::{HandSetRequest, HandSetResponse};"),
+        "{manual}"
+    );
     assert!(
         manual.contains(".json(&request)"),
         "the hook serializes the typed request: {manual}"
@@ -1938,18 +1970,83 @@ generators = ["functions", "scaffold", "webhook_dispatch"]
     assert!(lib.contains("pub mod events;"), "{lib}");
 }
 
-/// The E2 compile gate (issue #337 + the #551 compile-pin policy): the
-/// emitted crate `cargo check`s cleanly with an exposed-function surface
-/// present — carrying ALL THREE #450 slices (sql + external + event) so
-/// the async trait classes, the typed client structs, the prewired hook,
-/// the event consumers, and the widened drain spawn compile together.
-/// Ignored — it needs the full dependency stack; run it in the
-/// ops-integration lane or by hand:
+/// A second domain for the compile gate, with the shapes `store` does not
+/// carry: external functions and no manual one, an input-less call on each
+/// plane, and sql functions that take and return codelists or none at all.
+const DEPOT_MODEL: &str = r#"
+namespace gen.depot
+
+enum BayState:
+	Free
+	Taken
+
+type BayType:
+	label string (1..1)
+
+func ReserveBay: <"reserve a bay with the yard service">
+	inputs:
+		state BayState (1..1)
+		hours int (1..1)
+	output:
+		result BayState (1..1)
+
+	set result:
+		state
+
+func YardOpen:
+	output:
+		result boolean (1..1)
+
+	set result:
+		True
+
+func BayFee:
+	inputs:
+		hours number (1..1)
+	output:
+		result number (1..1)
+
+	set result:
+		hours * 2.0
+
+func NextState:
+	inputs:
+		state BayState (1..1)
+	output:
+		result BayState (1..1)
+
+	set result:
+		state
+
+func MaxStay:
+	output:
+		result int (1..1)
+
+	set result:
+		24
+"#;
+
+/// The generated tree sits under this repo's `target/`, so it names itself the
+/// workspace root.
+fn own_workspace(app: &Path) {
+    let manifest = app.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    if !text.contains("[workspace]") {
+        std::fs::write(&manifest, format!("{text}\n[workspace]\n")).unwrap();
+    }
+}
+
+/// The E2 compile gate (issue #337 + the #551 compile-pin policy, issue
+/// #1134): the emitted crate builds, without warnings, with every function
+/// binding present. `store` carries sql, external and manual functions together,
+/// the last one HTTP-exposed and then event-exposed; `depot` carries the shapes `store` does not
+/// ([`DEPOT_MODEL`]). Ignored because it needs the full dependency stack; the
+/// `ops-core` lane runs it:
 /// `cargo test -p codegraph --test rosetta_function_tests -- --ignored`.
 #[tokio::test]
-#[ignore = "compiles the emitted crate (minutes); ops-integration lane"]
+#[ignore = "compiles the emitted crate (minutes); ops-core lane"]
 async fn emitted_crate_compiles_with_exposed_functions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -1963,41 +2060,27 @@ async fn emitted_crate_compiles_with_exposed_functions() {
 name = "rosetta-func-compile"
 version = "1.0.0"
 description = "functions compile gate"
+domain_types_base = "crates/domain-types"
 type_contracts_base = "{}"
-codegraph_workflow_base = "{}"
 
 [profiles.default.features]
+dependency_strategy = "path"
 rosetta_backend = true
 
 [profiles.default.api]
-generators = ["ddl", "sea_orm_entity", "codelist", "dto", "repository", "command", "query", "handler", "router", "errors", "links", "domain_types_dto", "domain_types_query_service", "domain_types_scaffold", "openapi", "scaffold", "functions"]
+generators = ["ddl", "sea_orm_entity", "codelist", "dto", "repository", "command", "query", "handler", "router", "errors", "links", "domain_types_dto", "domain_types_query_service", "domain_types_scaffold", "openapi", "scaffold", "functions", "webhook_dispatch", "webhook_endpoint_api"]
 "#,
         workspace_root
             .join("crates/codegraph-type-contracts")
             .display(),
-        workspace_root.join("crates/codegraph-workflow").display(),
-    );
-    let profiles = profiles.replace(
-        "description = \"functions compile gate\"",
-        &format!(
-            "description = \"functions compile gate\"\ndomain_types_base = \"{}\"",
-            "crates/domain-types"
-        ),
     );
     // The compile gate excludes the unbound VO-typed function: unexposed
     // functions keep verbatim signatures (the documented caveat — model
     // types like `OrderType` have no generated Rust yet), which is not
     // what this gate exercises.
-    let marker = "func VoTaker:";
-    let model = match BINDING_API_MODEL.split_once(marker) {
-        Some((head, _)) => head.to_string(),
-        None => BINDING_API_MODEL.to_string(),
-    };
-    // All three #450 slices ride the gate: SurchargeFor lowers to a
-    // Postgres function (async `SqlFnImpls` dispatch), BrokenAnswer gets
-    // the external client structs + prewired hook, HandSet stays manual —
-    // and its `event` exposure folds the events plane + drain in without
-    // any .evt input (webhook_dispatch is implied by the binding).
+    let (store, _) = BINDING_API_MODEL
+        .split_once("func VoTaker:")
+        .expect("the store model declares VoTaker last");
     let domains = r#"
 [defaults]
 operations = ["create", "read", "update", "delete", "list"]
@@ -2007,6 +2090,12 @@ label = "Store"
 schema_dir = "store"
 postgres_schema = "store"
 entities = ["WidgetType"]
+
+[domains.depot]
+label = "Depot"
+schema_dir = "depot"
+postgres_schema = "depot"
+entities = ["BayType"]
 
 [functions."SurchargeFor"]
 implementation = "sql"
@@ -2018,22 +2107,59 @@ exposure = "http"
 
 [functions."HandSet"]
 implementation = "manual"
-exposure = "event"
+exposure = "http"
+
+[functions."ReserveBay"]
+implementation = "external"
+exposure = "http"
+
+[functions."YardOpen"]
+implementation = "external"
+exposure = "http"
+
+[functions."BayFee"]
+implementation = "sql"
+
+[functions."NextState"]
+implementation = "sql"
+exposure = "http"
+
+[functions."MaxStay"]
+implementation = "sql"
+exposure = "http"
 "#;
-    run_binding_api_pipeline_with(dir.path(), &model, domains, &profiles)
+    run_binding_api_pipeline_models(dir.path(), &[store, DEPOT_MODEL], domains, &profiles)
         .await
         .expect("compile-gate pipeline succeeds");
 
-    let output = tokio::process::Command::new("cargo")
-        .args(["check"])
-        .current_dir(dir.path().join("generated"))
-        .output()
-        .await
-        .expect("cargo check spawned");
+    // An external function's modeled body never runs here, so one that does
+    // not transpile still reaches the provider.
+    let api = std::fs::read_to_string(dir.path().join("generated/src/api/store/functions_api.rs"))
+        .expect("functions_api.rs emitted");
     assert!(
-        output.status.success(),
-        "emitted crate must compile with the functions HTTP surface:\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        api.contains("provider.broken_answer(base_url, request).await"),
+        "{api}"
     );
+
+    let app = dir.path().join("generated");
+    own_workspace(&app);
+    codegraph::driver::check_generated_output_warning_free(&app)
+        .expect("the emitted crate compiles without warnings");
+
+    // The same app with an event-exposed function, which adds the events
+    // plane and its drain without any `.evt` input. That plane still carries
+    // unused imports, so this leg only has to compile.
+    let domains = domains.replace(
+        "implementation = \"manual\"\nexposure = \"http\"",
+        "implementation = \"manual\"\nexposure = \"event\"",
+    );
+    run_binding_api_pipeline_models(dir.path(), &[store, DEPOT_MODEL], &domains, &profiles)
+        .await
+        .expect("compile-gate pipeline succeeds with an event binding");
+    own_workspace(&app);
+    let consumers = std::fs::read_to_string(app.join("src/events/consumers.rs"))
+        .expect("the event binding emits its consumers");
+    assert!(consumers.contains("on_hand_set"), "{consumers}");
+    codegraph::driver::check_generated_output(&app)
+        .expect("the emitted crate compiles with an event-exposed function");
 }

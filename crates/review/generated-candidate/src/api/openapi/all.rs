@@ -335,6 +335,10 @@ use utoipa::OpenApi;
         crate::api::recruiting::application_handler::list,
 
 
+        crate::api::recruiting::candidate_workflow::transition,
+        crate::api::recruiting::candidate_workflow::delegate,
+        crate::api::recruiting::candidate_workflow::get_workflow_state,
+        crate::api::recruiting::candidate_workflow::get_process_history,
 
 
 
@@ -360,6 +364,18 @@ use utoipa::OpenApi;
         crate::api::auth_routes::list_api_keys,
         crate::api::auth_routes::create_api_key,
         crate::api::auth_routes::revoke_api_key,
+        // Webhook management (issue #1135).
+        crate::webhook_api::list_endpoints,
+        crate::webhook_api::create_endpoint,
+        crate::webhook_api::get_endpoint,
+        crate::webhook_api::update_endpoint,
+        crate::webhook_api::delete_endpoint,
+        crate::webhook_api::rotate_secret,
+        crate::webhook_api::list_subscriptions,
+        crate::webhook_api::create_subscription,
+        crate::webhook_api::delete_subscription,
+        crate::webhook_api::list_deliveries,
+        crate::webhook_api::retry_delivery,
     ),
     components(schemas(
         crate::api::auth_routes::Whoami,
@@ -674,6 +690,7 @@ use utoipa::OpenApi;
 
 
         (name = "auth", description = "The caller's identity and API-key administration"),
+        (name = "webhooks", description = "Webhook endpoints, subscriptions and deliveries"),
     )
 )]
 pub struct AllApiDoc;

@@ -3,7 +3,7 @@
 /// Mox operation `{{ op.name }}` (issue #508 R2): `POST …/{id}/op/{{ op.snake }}`
 /// on the loaded row — the tested invocation contract. Params arrive as
 /// JSON body members; the result rides the standard `{"data": …}` envelope.
-{% if project.deployment_topology == "workers" %}#[utoipa::path(
+#[utoipa::path(
     post,
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/op/{{ op.snake }}",
     tag = "{{ tag }}",
@@ -16,7 +16,7 @@
         (status = 404, description = "Not found"),
     )
 )]
-{% endif %}pub async fn mox_op_{{ op.snake }}(
+pub async fn mox_op_{{ op.snake }}(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
     headers: HeaderMap,

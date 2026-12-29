@@ -40,6 +40,10 @@ use utoipa::OpenApi;
         crate::api::recruiting::application_handler::list,
 
 
+        crate::api::recruiting::candidate_workflow::transition,
+        crate::api::recruiting::candidate_workflow::delegate,
+        crate::api::recruiting::candidate_workflow::get_workflow_state,
+        crate::api::recruiting::candidate_workflow::get_process_history,
     ),
     components(schemas(
 

@@ -390,6 +390,20 @@ implementations versioned add the documented unignore block to their root
 `provide.rs` and `handwritten_routes.rs`, issue #1030);
 a `#[path]` module outside `generated/` was rejected as fragile.
 
+**Migration: `external` functions generated before issue #1134.** The first
+`manual.rs` imported names that do not exist, and regeneration never
+overwrites the file. Correct the import by hand, once per external function:
+
+```rust
+use super::{PlaceBidRequestRequest, PlaceBidResponseResponse}; // before
+use super::{PlaceBidRequest, PlaceBidResponse};                // after
+```
+
+Two more edits apply to some files. Remove a `use crate::codelist::…` line
+that the compiler reports as unused. For a function without an output, end the
+method with `Ok({Fn}Response {})` instead of `Ok(())`. If the file holds no
+code of your own yet, delete it and regenerate.
+
 Absent `[functions]` table (or only all-default entries) ⇒ byte-identical
 output: the single-file layout, no routes, no OpenAPI entries, no
 AppState slots.
@@ -400,9 +414,7 @@ so a plan that omitted it used to emit references to files it never
 wrote. Endpoint recipes: [custom-endpoints.md](custom-endpoints.md).
 
 Deferred: VO-typed signatures for exposed functions (VO projection), and
-`sql`, `external` and event-triggered functions on Workers. Known problem:
-the code generated for `sql` and `external` functions does not compile on the
-monolith at the moment either; use `manual`.
+`sql`, `external` and event-triggered functions on Workers.
 Handler-site eligibility-rule guards (B2 #338) have LANDED: the handler
 plane gates create/read/update/delete behind the modeled rule booleans
 (monolith topology, `rules` generator in the plan; list/search

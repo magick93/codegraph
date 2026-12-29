@@ -569,7 +569,8 @@ errors non-fatally — a broken binding must never half-generate.
   `{domain}_service_base_url` config slot (env
   `{DOMAIN}_SERVICE_BASE_URL`), gated on
   `ScaffoldDomain.has_external_functions` (`domains_with_external`).
-  external+http endpoints dispatch through the slot + URL; unregistered
+  external+http endpoints dispatch through the slot + URL, whatever the
+  modeled body looks like (it never runs here, issue #1134); unregistered
   answers 501 naming the trait, the slot, and the env var. External
   signatures resolve through the API plane (primitives, codelists,
   entity Response DTOs — VO-typed refused).
@@ -591,23 +592,21 @@ errors non-fatally — a broken binding must never half-generate.
   webhook CRUD surface stays capability-gated. Workers topology warns
   once and skips function-consumer placement (the recorded deferral; the
   rest of the functions plane is worker-routed).
-- Gates: `cargo test -p codegraph --test rosetta_function_tests` (24:
+- Gates: `cargo test -p codegraph --test rosetta_function_tests` (25:
   binding resolution, sqlite refusal, byte-identity, split+write-once,
   HTTP surface, 501s, VO refusal, sql migration+impl, external
   structs/hook/slots, event consumers + drain) + `-- --ignored
-  emitted_crate_compiles_with_exposed_functions` (the E2 compile gate —
-  now carrying ALL THREE slices so the async traits, client structs,
-  hooks, consumers, and drain compile together; needs the full dep
-  stack) + `--test init_tests ::doctor_validates_function_bindings` +
+  emitted_crate_compiles_with_exposed_functions` (the E2 compile gate,
+  warning-free, ops `ops-core` shard + `just ops-functions-compile`: all
+  three slices together, plus a `depot` domain with external functions and
+  no manual one, input-less calls and codelist results; a `manual.rs`
+  written before #1134 needs the hand edit in `docs/rosetta.md`) + `--test init_tests ::doctor_validates_function_bindings` +
   the in-crate `ddd::functions_sql` lowering unit tests.
 - Deferred: VO-typed exposed signatures (VO projection),
   `sql` and `external` functions on Workers (refused by name since #1131:
   `FunctionBindings::validate_for_target`, on the run path and in doctor,
   with or without `--mox-files`), function-event consumer placement on
-  Workers (still skipped with a warning). Known problem: generated `sql` and
-  `external` code does not compile on the monolith either;
-  `emitted_crate_compiles_with_exposed_functions` shows it and runs in no CI
-  lane. Also deferred: the
+  Workers (still skipped with a warning). Also deferred: the
   `.evt`-only monolith drain-spawn gap (pre-existing — the spawn widened
   for function events only), sql auto-invocation from event consumers.
   B2 eligibility-rule endpoint guards (#338) have LANDED: see
@@ -6934,9 +6933,17 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     the `/api/{v}/{domain}/webhook-*` aliases of `/api/{v}/webhooks/*`.
   - **A route is documented or a test fails.** `openapi_mounted_routes_tests`
     compares each document with the routes read out of the emitted routers, on
-    both topologies. The monolith's document has never listed the workflow,
-    tree, dedicated search and semantic search routes; that gap is pinned there.
-    A new mounted handler goes into `api::openapi::unlisted_handlers`.
+    both topologies. A new mounted handler goes into
+    `api::openapi::unlisted_handlers`, which both topologies read (issue #1135).
+    The monolith's webhook, identity and API-key routes belong to no domain, so
+    only its combined document lists them. The `-- --ignored` leg (ops
+    `ops-core` shard, `just ops-openapi-document`) builds the monolith and checks
+    the JSON it serves.
+  - **One schema name, one shape.** utoipa silently keeps one of two schemas
+    with the same name. A type whose shape differs between entities takes its
+    own name (`#[schema(as = WorkflowApprovalStateResponse)]`), and the
+    monolith's webhook types are `Webhook…` so an entity named `Subscription`
+    keeps `SubscriptionResponse`.
   - **Every operation has a unique `operation_id`**:
     `{domain}_{module}_action_{op}` for service ops,
     `{domain}_{module}_workflow_{transition|approve|…}`, `…_machine`.

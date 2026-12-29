@@ -374,16 +374,10 @@ pub(super) fn emit_manual_stub(
     }
     if !external.is_empty() {
         wln!(code, "use super::ExternalFnImpls;");
-        wln!(
-            code,
-            "use super::{{{}Request, {}Response}};",
-            request_struct(&external[0].node.name),
-            response_struct(&external[0].node.name)
-        );
-        for function in external.iter().skip(1) {
+        for function in external {
             wln!(
                 code,
-                "use super::{{{}Request, {}Response}};",
+                "use super::{{{}, {}}};",
                 request_struct(&function.node.name),
                 response_struct(&function.node.name)
             );

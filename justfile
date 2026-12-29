@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-separation-of-duties ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-separation-of-duties ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle ops-functions-compile ops-openapi-document
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -93,6 +93,14 @@ ops-cli-lifecycle:
     # (#995), each built and driven against a stub API.
     cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
     cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
+
+# Every function binding compiles in a generated app (issue #1134).
+ops-functions-compile:
+    cargo test -p codegraph --test rosetta_function_tests -- --ignored --nocapture
+
+# The generated monolith serves a complete OpenAPI document (issue #1135).
+ops-openapi-document:
+    cargo test -p codegraph --test openapi_mounted_routes_tests -- --ignored --nocapture
 
 ops-generator-tests:
     #!/usr/bin/env bash

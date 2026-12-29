@@ -25,14 +25,14 @@ use crate::app_state::AppState;
 use crate::middleware::ApiKeyInfo;
 use crate::middleware::AuthMode;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateWebhookEndpoint {
     pub url: String,
     pub description: Option<String>,
     pub headers: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateWebhookEndpoint {
     pub url: Option<String>,
     pub description: Option<String>,
@@ -40,7 +40,8 @@ pub struct UpdateWebhookEndpoint {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = CreateWebhookSubscription)]
 pub struct CreateSubscription {
     pub event_domain: String,
     pub event_entity: Option<String>,
@@ -48,7 +49,8 @@ pub struct CreateSubscription {
     pub filter: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookDeliverySummary)]
 pub struct DeliverySummary {
     pub id: Uuid,
     pub response_status: Option<i32>,
@@ -58,7 +60,7 @@ pub struct DeliverySummary {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct WebhookEndpointResponse {
     pub id: Uuid,
     pub url: String,
@@ -74,7 +76,8 @@ pub struct WebhookEndpointResponse {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookSubscriptionResponse)]
 pub struct SubscriptionResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -86,7 +89,8 @@ pub struct SubscriptionResponse {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = WebhookDeliveryResponse)]
 pub struct DeliveryResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -246,6 +250,16 @@ async fn load_endpoint(
 }
 
 /// List all webhook endpoints for the current tenant.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints",
+    tag = "webhooks",
+    operation_id = "webhooks_list_endpoints",
+    responses(
+        (status = 200, description = "The webhook endpoints of the organization", body = Vec<WebhookEndpointResponse>),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+    )
+)]
 pub async fn list_endpoints(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -267,6 +281,17 @@ pub async fn list_endpoints(
 }
 
 /// Create a new webhook endpoint.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints",
+    tag = "webhooks",
+    operation_id = "webhooks_create_endpoint",
+    request_body = CreateWebhookEndpoint,
+    responses(
+        (status = 201, description = "Created; the signing secret is shown only here", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+    )
+)]
 pub async fn create_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -319,6 +344,20 @@ pub async fn create_endpoint(
 }
 
 /// Get a single webhook endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_get_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The webhook endpoint", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn get_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -332,6 +371,21 @@ pub async fn get_endpoint(
 }
 
 /// Update a webhook endpoint.
+#[utoipa::path(
+    put,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_update_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    request_body = UpdateWebhookEndpoint,
+    responses(
+        (status = 200, description = "Updated", body = WebhookEndpointResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn update_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -376,6 +430,20 @@ pub async fn update_endpoint(
 }
 
 /// Delete a webhook endpoint, its subscriptions and its delivery log.
+#[utoipa::path(
+    delete,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}",
+    tag = "webhooks",
+    operation_id = "webhooks_delete_endpoint",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 204, description = "Deleted, with its subscriptions and delivery log"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn delete_endpoint(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -415,6 +483,20 @@ pub async fn delete_endpoint(
 }
 
 /// Rotate the HMAC secret for a webhook endpoint.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/rotate-secret",
+    tag = "webhooks",
+    operation_id = "webhooks_rotate_secret",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The new signing secret", body = serde_json::Value),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn rotate_secret(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -444,6 +526,20 @@ pub async fn rotate_secret(
 }
 
 /// List subscriptions for a webhook endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/subscriptions",
+    tag = "webhooks",
+    operation_id = "webhooks_list_subscriptions",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The subscriptions of the endpoint", body = Vec<SubscriptionResponse>),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn list_subscriptions(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -489,6 +585,21 @@ pub async fn list_subscriptions(
 }
 
 /// Create a new event subscription for a webhook endpoint.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/subscriptions",
+    tag = "webhooks",
+    operation_id = "webhooks_create_subscription",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    request_body = CreateSubscription,
+    responses(
+        (status = 201, description = "Created", body = SubscriptionResponse),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn create_subscription(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -545,6 +656,20 @@ pub async fn create_subscription(
 }
 
 /// Delete an event subscription and its delivery log.
+#[utoipa::path(
+    delete,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-subscriptions/{sub_id}",
+    tag = "webhooks",
+    operation_id = "webhooks_delete_subscription",
+    params(
+        ("sub_id" = Uuid, Path, description = "Subscription ID"),
+    ),
+    responses(
+        (status = 204, description = "Deleted, with its delivery log"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn delete_subscription(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -577,6 +702,20 @@ pub async fn delete_subscription(
 }
 
 /// List deliveries for a webhook endpoint.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/deliveries",
+    tag = "webhooks",
+    operation_id = "webhooks_list_deliveries",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+    ),
+    responses(
+        (status = 200, description = "The latest deliveries of the endpoint", body = Vec<DeliveryResponse>),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn list_deliveries(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
@@ -625,6 +764,21 @@ pub async fn list_deliveries(
 }
 
 /// Retry a failed delivery.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/webhooks/webhook-endpoints/{id}/deliveries/{delivery_id}/retry",
+    tag = "webhooks",
+    operation_id = "webhooks_retry_delivery",
+    params(
+        ("id" = Uuid, Path, description = "Webhook endpoint ID"),
+        ("delivery_id" = Uuid, Path, description = "Delivery ID"),
+    ),
+    responses(
+        (status = 200, description = "Queued for retry", body = serde_json::Value),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn retry_delivery(
     State(state): State<AppState>,
     Extension(api_key_info): Extension<ApiKeyInfo>,
