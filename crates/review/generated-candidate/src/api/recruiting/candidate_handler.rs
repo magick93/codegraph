@@ -287,16 +287,34 @@ pub async fn create(
 
 
 
+/// What a single read takes from the query string. Anything else in it, a
+/// list's `page` for example, is ignored.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ReadParams {
+
+    /// Related records to return with it, comma-separated:
+    /// `application`.
+    #[serde(default)]
+    pub include: Option<String>,
+
+    /// Return the record even if it is soft-deleted. Requires a
+    /// `manager`-or-better role; under-privileged requests answer 403.
+    #[serde(default)]
+    pub include_deleted: Option<bool>,
+
+}
+
 /// Get Candidate by ID.
 #[utoipa::path(
     get,
     operation_id = "recruiting_candidate_get_by_id",
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}",
+    path = "/api/v1/recruiting/candidate/{id}",
 
     params(
-        ("candidate_id" = Uuid, Path, description = "Candidate ID"),
-        ListParams,
+        ("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field"),
+        ReadParams,
     ),
 
 
@@ -315,7 +333,7 @@ pub async fn get_by_id(
     Path(id): Path<Uuid>,
 
 
-    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
+    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ReadParams>,
 
 ) -> Result<Json<CandidateWithIncludeResponse>, AppError> {
     let correlation_id = extract_correlation_id(&headers);
@@ -406,8 +424,8 @@ pub async fn get_by_id(
 #[utoipa::path(
     put,
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}",
-    params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
+    path = "/api/v1/recruiting/candidate/{id}",
+    params(("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field")),
 
     tag = "Candidate",
     operation_id = "recruiting_candidate_update",

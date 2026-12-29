@@ -94,8 +94,8 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
 #[utoipa::path(
     post,
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}/actions/transition",
-    params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
+    path = "/api/v1/recruiting/candidate/{id}/actions/transition",
+    params(("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field")),
 
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_transition",
@@ -185,8 +185,8 @@ pub async fn transition(
 #[utoipa::path(
     post,
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}/actions/delegate",
-    params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
+    path = "/api/v1/recruiting/candidate/{id}/actions/delegate",
+    params(("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field")),
 
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_delegate",
@@ -227,8 +227,8 @@ pub async fn delegate(
 #[utoipa::path(
     get,
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}/workflow",
-    params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
+    path = "/api/v1/recruiting/candidate/{id}/workflow",
+    params(("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field")),
 
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_state",
@@ -270,8 +270,8 @@ pub async fn get_workflow_state(
 #[utoipa::path(
     get,
 
-    path = "/api/v1/recruiting/candidate/{candidate_id}/workflow/history",
-    params(("candidate_id" = Uuid, Path, description = "Candidate ID")),
+    path = "/api/v1/recruiting/candidate/{id}/workflow/history",
+    params(("id" = Uuid, Path, description = "Candidate ID: the record's `id`, not its `candidate_id` field")),
 
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_history",
