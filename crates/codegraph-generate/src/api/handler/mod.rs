@@ -1178,7 +1178,9 @@ async fn detect_cross_refs(
 
         // Only include refs that are entities in any domain
         if let Ok(Some(ref_schema)) = db.get_schema_in_domain(ref_title, domain).await {
-            if ref_schema.pg_table_name().is_empty() {
+            if ref_schema.pg_table_name().is_empty()
+                || crate::plain_enum::is_plain_enum(db, domain, &ref_schema).await?
+            {
                 continue;
             }
             // Find domain of referenced entity

@@ -102,6 +102,7 @@ fn clean_generated_output_preserves_dto_included_in_live_dirs() {
     clean_generated_output(
         dir.path(),
         &order,
+        &order,
         "Type",
         false,
         &crate::output::StaleSurfaceGates::default(),

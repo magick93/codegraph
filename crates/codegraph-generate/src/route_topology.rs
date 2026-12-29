@@ -465,14 +465,20 @@ async fn mounted_schema(
     if left_out {
         return Ok(None);
     }
-    Ok(db
+    let schema = db
         .get_schema_in_domain(title, domain)
         .await?
         .filter(|schema| {
             !schema.pg_table_name().is_empty()
                 && schema.parent_schema.is_none()
                 && !schema.is_register_class()
-        }))
+        });
+    if let Some(schema) = &schema
+        && crate::plain_enum::is_plain_enum(db, domain, schema).await?
+    {
+        return Ok(None);
+    }
+    Ok(schema)
 }
 
 #[cfg(test)]

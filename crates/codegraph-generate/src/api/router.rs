@@ -385,6 +385,7 @@ async fn router_context(
 
         if let Some(entity) = ResolvedEntity::find(db, config, domain, title).await?
             && !entity.schema.pg_table_name().is_empty()
+            && !crate::plain_enum::is_plain_enum(db, domain, &entity.schema).await?
         {
             let schema = &entity.schema;
             // Dedup by module name to prevent duplicate route functions

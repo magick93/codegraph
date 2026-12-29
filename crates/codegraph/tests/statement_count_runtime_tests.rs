@@ -1913,6 +1913,13 @@ async fn drive_previews(leg: Leg, base: &str, api_key: &str) -> Result<(), Strin
             ],
         ));
     }
+    // An enum serves no routes (issue #1138), so the document has none to
+    // compare this answer with.
+    let (status, body) = http("POST", &format!("{base}/run-status"), api_key, Some("{}")).await;
+    EXCHANGES.lock().unwrap().pop();
+    if status != 404 {
+        return Err(format!("POST /run-status answered {status}: {body}"));
+    }
     for (segment, record, op, requests) in previews {
         let (status, body) =
             http("POST", &format!("{base}/{segment}"), api_key, Some(record)).await;

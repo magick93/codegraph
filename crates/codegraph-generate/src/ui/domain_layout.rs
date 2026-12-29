@@ -54,6 +54,7 @@ impl DomainGenerator for UiDomainLayoutGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let entity_titles = &crate::plain_enum::titles_with_api(db, domain, entity_titles).await?;
         let domain_label = config
             .domains
             .get(domain)

@@ -204,6 +204,7 @@ impl GlobalGenerator for OpsManifestGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         let smoke = if let Some(entry) = generation_order.first() {
             let domain = entry.domain.clone();
             let entity = format!("{}/{}", domain, entity_segment(&entry.schema_title));

@@ -182,6 +182,7 @@ impl GlobalGenerator for UiScaffoldGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         let domains = build_ui_domains(db, config, generation_order).await;
         let nav_charts = crate::charts::chart_nav_items(db).await?;
 
