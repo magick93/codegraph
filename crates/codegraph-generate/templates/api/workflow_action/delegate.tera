@@ -1,4 +1,4 @@
-/// Delegate pending approval for {{ entity_name }}.
+/// Give the pending approval step to another member, who may then decide it.
 #[utoipa::path(
     post,
 {% if role == "child" %}
@@ -16,8 +16,10 @@
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
+        (status = 403, description = "The caller may not decide this step, or asked for the approval"),
         (status = 404, description = "The record has no workflow yet"),
         (status = 409, description = "The record is not waiting for approval"),
+        (status = 422, description = "The delegate is not a member of the organization, or asked for the approval"),
     )
 )]
 pub async fn delegate(
@@ -36,13 +38,12 @@ pub async fn delegate(
     Json(body): Json<DelegateRequest>,
 ) -> Result<axum::http::StatusCode, AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
-    let from_actor_id = api_key_info.api_key_id;
     let ctx = codegraph_workflow::DelegationContext {
         tenant_id: api_key_info.organization_id,
         entity_id: id,
         domain: "{{ domain }}".to_string(),
         entity_table: "{{ module_name }}".to_string(),
-        from_actor_id,
+        approver: approver(&api_key_info),
         to_actor_id: body.to_actor_id,
         correlation_id,
         reason: body.reason,

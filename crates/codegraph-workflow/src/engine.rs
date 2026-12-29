@@ -9,6 +9,7 @@
 
 use uuid::Uuid;
 
+use crate::approval::{StepAction, authorize};
 use crate::definition::WorkflowDefinition;
 use crate::error::WorkflowError;
 use crate::guard::GuardEvaluator;
@@ -478,12 +479,16 @@ pub async fn transition_with_guards(
         let updated = tx
             .execute(
                 r#"UPDATE platform.workflow_instance
-               SET current_state = $1, updated_at = now()
+               SET current_state = $1, updated_at = now(),
+                   context = context || jsonb_build_object('approval_requested_by', $4::text)
                WHERE id = $2 AND current_state = $3"#,
                 &[
                     WfParam::Str(pending_state.clone()),
                     WfParam::Uuid(instance_id),
                     WfParam::Str(current_state.clone()),
+                    ctx.actor_id
+                        .map(|id| WfParam::Str(id.to_string()))
+                        .unwrap_or(WfParam::Null("text")),
                 ],
             )
             .await?;
@@ -620,18 +625,30 @@ pub async fn transition_with_guards(
 /// The approval an entity is waiting for.
 pub(crate) struct AwaitedApproval {
     pub(crate) def: LoadedDefinition,
-    pub(crate) instance_id: Uuid,
     pub(crate) current_state: String,
+    pub(crate) request: ApprovalRequest,
+}
+
+/// The awaited step and the request it belongs to: all that the approval
+/// rules look at.
+pub(crate) struct ApprovalRequest {
+    pub(crate) instance_id: Uuid,
     /// The transition that needs the approval.
     pub(crate) from: String,
     pub(crate) to: String,
     pub(crate) step: PendingApproval,
+    /// Who asked for it. `None` when a timer did, or when the request is
+    /// older than this record of it.
+    pub(crate) requested_by: Option<Uuid>,
 }
 
 /// Find the approval step an entity is waiting for: [`WorkflowError::NotFound`]
 /// without a workflow instance, [`WorkflowError::NoPendingApproval`] when the
 /// instance waits for nothing. The one lookup behind approve, reject and
 /// delegate; the caller has set the RLS session.
+///
+/// It locks the instance, so the request cannot be decided or replaced by
+/// another one between the check and the write.
 pub(crate) async fn awaited_approval(
     tx: &dyn WorkflowTx,
     tenant_id: Uuid,
@@ -643,9 +660,11 @@ pub(crate) async fn awaited_approval(
 
     let row = tx
         .query_one(
-            r#"SELECT id, current_state
+            r#"SELECT id, current_state,
+                      (context ->> 'approval_requested_by')::uuid AS requested_by
                FROM platform.workflow_instance
-               WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3"#,
+               WHERE tenant_id = $1 AND definition_id = $2 AND entity_id = $3
+               FOR UPDATE"#,
             &[
                 WfParam::Uuid(tenant_id),
                 WfParam::Uuid(def.def_id),
@@ -657,6 +676,7 @@ pub(crate) async fn awaited_approval(
 
     let instance_id = row.get_uuid("id")?;
     let current_state = row.get_string("current_state")?;
+    let requested_by = row.get_opt_uuid("requested_by")?;
 
     let (from, to) = current_state
         .strip_prefix("pending_approval:")
@@ -670,11 +690,14 @@ pub(crate) async fn awaited_approval(
 
     Ok(AwaitedApproval {
         def,
-        instance_id,
         current_state,
-        from,
-        to,
-        step,
+        request: ApprovalRequest {
+            instance_id,
+            from,
+            to,
+            step,
+            requested_by,
+        },
     })
 }
 
@@ -712,11 +735,8 @@ pub async fn approval_action(
 
     let AwaitedApproval {
         def,
-        instance_id,
         current_state,
-        from,
-        to,
-        step: pending,
+        request,
     } = awaited_approval(
         tx,
         ctx.tenant_id,
@@ -726,10 +746,19 @@ pub async fn approval_action(
     )
     .await?;
 
-    let decision_str = match ctx.decision {
-        ApprovalDecision::Approved => "approved",
-        ApprovalDecision::Rejected => "rejected",
+    let (decision_str, action) = match ctx.decision {
+        ApprovalDecision::Approved => ("approved", StepAction::Approve),
+        ApprovalDecision::Rejected => ("rejected", StepAction::Reject),
     };
+    authorize(tx, &ctx.approver, &request, action).await?;
+
+    let ApprovalRequest {
+        instance_id,
+        from,
+        to,
+        step: pending,
+        requested_by: _,
+    } = request;
 
     tx.execute(
         r#"INSERT INTO platform.approval_decision
@@ -739,7 +768,7 @@ pub async fn approval_action(
             WfParam::Uuid(ctx.tenant_id),
             WfParam::Uuid(pending.step_id),
             WfParam::Uuid(instance_id),
-            WfParam::Uuid(ctx.actor_id),
+            WfParam::Uuid(ctx.approver.id),
             WfParam::Str(decision_str.to_string()),
             WfParam::Uuid(ctx.correlation_id),
             ctx.comment
@@ -809,7 +838,7 @@ pub async fn approval_action(
                 WfParam::Str(from.clone()),
                 WfParam::Str(to.clone()),
                 WfParam::Uuid(ctx.correlation_id),
-                WfParam::Uuid(ctx.actor_id),
+                WfParam::Uuid(ctx.approver.id),
                 ctx.comment
                     .clone()
                     .map(WfParam::Str)

@@ -42,6 +42,10 @@ pub struct WorkflowActionContext {
     pub dual_status_guards: Vec<DualStatusGuard>,
     /// Whether dual-status guards are defined.
     pub has_dual_status_guards: bool,
+    /// The `[rbac]` role order an approver's role is ranked by.
+    pub roles_hierarchy: Vec<String>,
+    /// The `(from, to)` transitions with `allow_own_approval`.
+    pub own_approval: Vec<(String, String)>,
     /// Entity role: "child" when nested under a parent.
     pub role: String,
     /// Number of ancestor path params (1 for depth-1 child, 2 for depth-2).
@@ -288,6 +292,13 @@ impl EntityGenerator for WorkflowActionGenerator {
         // entity is machine-bearing, the read merges the machine read
         // model (`machine` object — issue #817, one shape, two planes).
         if let Some(wf) = workflow_ctx {
+            let mut own_approval: Vec<(String, String)> = wf
+                .approval_chains
+                .values()
+                .filter(|chain| chain.allow_own_approval)
+                .map(|chain| (chain.from.clone(), chain.to.clone()))
+                .collect();
+            own_approval.sort();
             let ctx = WorkflowActionContext {
                 entity_name: entity_name.clone(),
                 module_name: module_name.clone(),
@@ -306,6 +317,8 @@ impl EntityGenerator for WorkflowActionGenerator {
                 has_transition_guards,
                 dual_status_guards: dual_status_guards.clone(),
                 has_dual_status_guards,
+                roles_hierarchy: crate::authz::hierarchy(config.rbac.as_ref()),
+                own_approval,
                 role: resolved_role.clone(),
                 ancestor_path_params,
                 path_params: path_params.clone(),
