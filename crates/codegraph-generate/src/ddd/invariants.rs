@@ -380,6 +380,7 @@ mod tests {
                 rust_name: to_snake_case(name),
                 kind: *kind,
                 optional: *optional,
+                scalar_type: None,
             };
             map.insert(name.to_string(), info);
         }

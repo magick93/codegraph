@@ -51,6 +51,15 @@ pub fn violations(document: &Value, free_form: Exceptions<'_>) -> Vec<String> {
                 }
             }
         }
+        // An operation served on QUERY reads its body as named values: each
+        // has a type, or a client gets `unknown` for it.
+        if operation["x-http-method"] == "QUERY" {
+            for (name, schema) in body_members(document, operation) {
+                if says_nothing(document, schema) {
+                    out.push(format!("{at}: the body's `{name}` has no type"));
+                }
+            }
+        }
         let responses = object(&operation["responses"]);
         if !responses.iter().any(|(status, _)| *status == "401") {
             out.push(format!("{at}: no 401"));
@@ -73,7 +82,7 @@ pub fn violations(document: &Value, free_form: Exceptions<'_>) -> Vec<String> {
                     out.push(format!("{at}: the {status} has no schema"));
                 }
             }
-            if status.starts_with(['4', '5']) {
+            if status.starts_with(['4', '5']) && !plain_text(response) {
                 let name = schemas
                     .first()
                     .and_then(|schema| schema["$ref"].as_str())
@@ -102,6 +111,13 @@ pub fn violations(document: &Value, free_form: Exceptions<'_>) -> Vec<String> {
     out
 }
 
+/// A refusal axum itself answers, in plain text: the request never reached the
+/// handler, so it does not have the shared error's shape.
+fn plain_text(response: &Value) -> bool {
+    let content = object(&response["content"]);
+    matches!(content.as_slice(), [("text/plain", text)] if text["schema"]["type"] == "string")
+}
+
 fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
     object(&document["paths"])
         .into_iter()
@@ -121,6 +137,24 @@ fn object(value: &Value) -> Vec<(&str, &Value)> {
         .flatten()
         .map(|(key, value)| (key.as_str(), value))
         .collect()
+}
+
+/// The members of an operation's JSON body, through a `null` alternative and a
+/// reference.
+pub fn body_members<'a>(document: &'a Value, operation: &'a Value) -> Vec<(&'a str, &'a Value)> {
+    let mut schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+    if let Some(part) = schema["oneOf"]
+        .as_array()
+        .and_then(|parts| parts.iter().find(|part| part["type"] != "null"))
+    {
+        schema = part;
+    }
+    if let Some(name) = schema["$ref"].as_str() {
+        schema = document
+            .pointer(name.trim_start_matches('#'))
+            .unwrap_or(&Value::Null);
+    }
+    object(&schema["properties"])
 }
 
 /// A schema that accepts anything, or any object.
@@ -245,7 +279,14 @@ impl Conformance {
             return Err(format!("{at}: the document lists no {}", exchange.status));
         }
         let schema = response["content"]["application/json"]["schema"].clone();
-        if schema.is_null() {
+        if plain_text(response) {
+            if serde_json::from_str::<Value>(&exchange.response).is_ok_and(|v| v.is_object()) {
+                return Err(format!(
+                    "{at}: documented as plain text, but the app sent {}",
+                    exchange.response
+                ));
+            }
+        } else if schema.is_null() {
             if !exchange.response.is_empty() {
                 return Err(format!(
                     "{at}: no schema, but the app sent {}",
@@ -445,5 +486,33 @@ mod tests {
         operation["requestBody"]["content"]["application/json"]["schema"] = json!({});
         operation["responses"] = json!({ "200": {}, "404": {} });
         assert_eq!(violations(&document, &[]).len(), 6, "{document}");
+    }
+
+    #[test]
+    fn a_previews_override_needs_a_type_and_text_refusals_are_allowed() {
+        let text =
+            |kind: &str| json!({ "content": { "text/plain": { "schema": { "type": kind } } } });
+        let mut document = json!({
+            "paths": { "/a/{id}/actions/b": { "post": {
+                "operationId": "b",
+                "summary": "Do b",
+                "x-http-method": "QUERY",
+                "requestBody": { "content": { "application/json": { "schema": {
+                    "oneOf": [{ "type": "null" }, { "$ref": "#/components/schemas/Body" }]
+                }}}},
+                "responses": { "204": {}, "400": text("string"), "401": { "content": {
+                    "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+                }}},
+            }}},
+            "components": { "schemas": { "Body": { "type": "object", "properties": {
+                "points": { "type": ["integer", "null"] }
+            }}}}
+        });
+        assert_eq!(violations(&document, &[]), Vec::<String>::new());
+        document["components"]["schemas"]["Body"]["properties"]["points"] = json!({});
+        document["paths"]["/a/{id}/actions/b"]["post"]["responses"]["400"] = text("object");
+        let found = violations(&document, &[]);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("`points` has no type"), "{found:?}");
     }
 }

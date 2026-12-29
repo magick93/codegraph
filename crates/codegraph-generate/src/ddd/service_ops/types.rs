@@ -953,6 +953,37 @@ pub struct FieldInfo {
     pub(crate) rust_name: String,
     pub(crate) kind: FieldKind,
     pub(crate) optional: bool,
+    /// The Rust type of the value the record's JSON holds, for a scalar the
+    /// OpenAPI document can state.
+    pub(crate) scalar_type: Option<String>,
+}
+
+/// See [`FieldInfo::scalar_type`].
+fn scalar_type(prop: &PropertyNode) -> Option<String> {
+    if prop.is_array {
+        return None;
+    }
+    if prop.effective_kind()
+        == Some(codegraph_type_contracts::RefClassificationKind::EntityReference)
+    {
+        return Some("uuid::Uuid".to_string());
+    }
+    let ty = prop.rust_field_type();
+    matches!(
+        ty.as_str(),
+        "String"
+            | "bool"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "f32"
+            | "f64"
+            | "uuid::Uuid"
+            | "chrono::NaiveDate"
+            | "chrono::DateTime<chrono::Utc>"
+            | "rust_decimal::Decimal"
+    )
+    .then(|| ty.clone())
 }
 
 fn field_kind_for(prop: &PropertyNode) -> FieldKind {
@@ -1011,6 +1042,7 @@ pub(crate) fn fields_for(props: &[PropertyNode]) -> HashMap<String, FieldInfo> {
             rust_name: p.rust_field_name().clone(),
             kind: field_kind_for(p),
             optional: p.is_nullable,
+            scalar_type: scalar_type(p),
         };
         fields.insert(p.name.clone(), info);
         // The authored name may be camelCase; the DTO field is snake_case.
@@ -1019,6 +1051,7 @@ pub(crate) fn fields_for(props: &[PropertyNode]) -> HashMap<String, FieldInfo> {
             rust_name: p.rust_field_name().clone(),
             kind: field_kind_for(p),
             optional: p.is_nullable,
+            scalar_type: scalar_type(p),
         });
     }
     fields

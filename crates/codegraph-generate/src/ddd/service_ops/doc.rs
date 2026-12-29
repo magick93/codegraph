@@ -4,12 +4,13 @@
 //!
 //! The types rendered here are documentation only; no handler builds one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use codegraph_naming::{to_pascal_case, to_snake_case};
 
 use super::types::{ChildAction, ExecutionKind, ServiceOpRoute};
 use crate::ddd::body_lower::BodyPlan;
+use crate::ddd::decisions::InputType;
 use crate::rust_literal;
 
 /// The documentation facts the handler template renders for one operation.
@@ -32,6 +33,8 @@ pub struct OperationDoc {
 struct Responses {
     success: Option<(u16, String, String)>,
     errors: BTreeMap<u16, Vec<String>>,
+    /// Refusals of the body extractor, sent as plain text.
+    text_errors: Vec<(u16, &'static str)>,
     /// The operation's body is hand-written: it may refuse with any 4xx.
     hand_written: bool,
 }
@@ -60,6 +63,16 @@ impl Responses {
             out.push_str(&format!(
                 "        (status = {status}, description = {}),\n",
                 rust_literal::string(&descriptions.join(". "))
+            ));
+        }
+        for (status, description) in &self.text_errors {
+            // utoipa takes one entry per status.
+            if self.errors.contains_key(status) {
+                continue;
+            }
+            out.push_str(&format!(
+                "        (status = {status}, description = {}, body = String),\n",
+                rust_literal::string(description)
             ));
         }
         if self.hand_written {
@@ -210,7 +223,7 @@ pub fn operation_doc(op: &ServiceOpRoute) -> OperationDoc {
             let inputs = decision_inputs(op);
             if !inputs.is_empty() {
                 let name = format!("{prefix}Body");
-                doc.types.push_str(&object(
+                doc.types.push_str(&members_object(
                     &name,
                     "Values to evaluate with in place of the stored ones.",
                     &inputs,
@@ -222,6 +235,17 @@ pub fn operation_doc(op: &ServiceOpRoute) -> OperationDoc {
             }
             responses.success(200, "The decision's result", format!("{prefix}Envelope"));
             responses.error(405, "Neither the QUERY nor the POST method");
+            responses.error(
+                422,
+                "A value has the wrong type, an input could not be read, or the decision has no \
+                 result for these values",
+            );
+            responses.error(500, "The record could not be read");
+            responses.text_errors = vec![
+                (400, "The body is not valid JSON"),
+                (413, "The body is too large"),
+                (415, "The body is not sent as application/json"),
+            ];
         }
         ExecutionKind::Composite { plan } => {
             doc.request_body = request(&plan.request_struct, "One input per step");
@@ -407,14 +431,41 @@ fn envelope(prefix: &str, ty: &str, many: bool) -> String {
     )
 }
 
+/// One member of a documented object.
+struct Member {
+    key: String,
+    /// The Rust type; an `Option` member is not required.
+    ty: String,
+    /// The member may be left out, but `null` is refused.
+    refuses_null: bool,
+}
+
 /// An object schema with `(JSON key, Rust type)` members. An `Option` member
 /// is not required.
 fn object(name: &str, doc: &str, fields: &[(String, String)]) -> String {
+    let members: Vec<Member> = fields
+        .iter()
+        .map(|(key, ty)| Member {
+            key: key.clone(),
+            ty: ty.clone(),
+            refuses_null: false,
+        })
+        .collect();
+    members_object(name, doc, &members)
+}
+
+fn members_object(name: &str, doc: &str, members: &[Member]) -> String {
     let mut out = format!("/// {doc}\n#[derive(utoipa::ToSchema)]\npub struct {name} {{\n");
-    for (index, (key, ty)) in fields.iter().enumerate() {
+    for (index, member) in members.iter().enumerate() {
         out.push_str(&format!(
-            "    #[schema(rename = {})]\n    pub field_{index}: {ty},\n",
-            rust_literal::string(key)
+            "    #[schema(rename = {}{})]\n    pub field_{index}: {},\n",
+            rust_literal::string(&member.key),
+            if member.refuses_null {
+                ", nullable = false"
+            } else {
+                ""
+            },
+            member.ty,
         ));
     }
     out.push_str("}\n");
@@ -424,11 +475,16 @@ fn object(name: &str, doc: &str, fields: &[(String, String)]) -> String {
 /// The record fields the operation's decisions read, which a request may
 /// override. A value an earlier decision, a read model or a manual function
 /// supplies is not one of them.
-fn decision_inputs(op: &ServiceOpRoute) -> Vec<(String, String)> {
-    let mut exported = std::collections::BTreeSet::new();
-    let mut keys = std::collections::BTreeSet::new();
+///
+/// A field that a read model or a manual function takes as a parameter has
+/// the parameter's type, because the handler parses the value into it. Any
+/// other field has the decision input's type.
+fn decision_inputs(op: &ServiceOpRoute) -> Vec<Member> {
+    let mut exported = BTreeSet::new();
+    let mut inputs: BTreeMap<&str, Option<&InputType>> = BTreeMap::new();
+    let mut parameters: BTreeMap<&str, &str> = BTreeMap::new();
     for call in &op.decision_calls {
-        let supplied: std::collections::BTreeSet<&str> = call
+        let supplied: BTreeSet<&str> = call
             .providers
             .iter()
             .flat_map(|provider| {
@@ -436,24 +492,41 @@ fn decision_inputs(op: &ServiceOpRoute) -> Vec<(String, String)> {
                     .chain(provider.sql_members.iter().map(|(_, input)| input.as_str()))
             })
             .collect();
-        let read = call
-            .inputs
-            .iter()
-            .filter(|(input, _)| !supplied.contains(input.as_str()))
-            .map(|(_, wire)| wire);
-        let arguments = call
-            .providers
-            .iter()
-            .flat_map(|provider| provider.args.iter().map(|(_, wire, _)| wire));
-        keys.extend(
-            read.chain(arguments)
-                .filter(|wire| !exported.contains(*wire))
-                .cloned(),
-        );
-        exported.extend(call.exports.iter().map(|(_, _, key)| key.clone()));
+        for (input, wire) in &call.inputs {
+            if !supplied.contains(input.as_str()) && !exported.contains(wire.as_str()) {
+                let ty = inputs.entry(wire).or_default();
+                *ty = ty.or(call.input_types.get(wire));
+            }
+        }
+        for (_, wire, ty) in call.providers.iter().flat_map(|provider| &provider.args) {
+            if !exported.contains(wire.as_str()) {
+                parameters.entry(wire).or_insert(ty);
+            }
+        }
+        exported.extend(call.exports.iter().map(|(_, _, key)| key.as_str()));
     }
+    let codelist = |name: &str| format!("{}::codelist::{name}", op.render_facts.domain_types_crate);
+    let keys: BTreeSet<&str> = inputs.keys().chain(parameters.keys()).copied().collect();
     keys.into_iter()
-        .map(|key| (key, "Option<serde_json::Value>".to_string()))
+        .map(|key| {
+            let (ty, refuses_null) = match parameters.get(key) {
+                Some(ty) if ty.starts_with("Option<") => ((*ty).to_string(), false),
+                Some(ty) => (format!("Option<{ty}>"), true),
+                None => {
+                    let ty = match inputs.get(key).copied().flatten() {
+                        Some(InputType::Rust(ty)) => ty.clone(),
+                        Some(InputType::Codelist(name)) => codelist(name),
+                        None => "serde_json::Value".to_string(),
+                    };
+                    (format!("Option<{ty}>"), false)
+                }
+            };
+            Member {
+                key: key.to_string(),
+                ty,
+                refuses_null,
+            }
+        })
         .collect()
 }
 
@@ -558,6 +631,72 @@ mod tests {
         assert_eq!(doc.request_body, "");
         assert!(!doc.responses.contains("(status = 2"), "{}", doc.responses);
         assert!(doc.responses.contains("(status = 501"));
+    }
+
+    #[test]
+    fn a_preview_lists_its_refusals_and_types_its_overrides() {
+        use crate::ddd::decisions::{DecisionCall, InputProvider};
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let mut op = route(
+            "TaskService",
+            "preview",
+            matrix_facts(),
+            ExecutionKind::Evaluate {
+                plan: crate::ddd::service_ops::types::EvaluatePlan {
+                    module: "common".into(),
+                    dto: "Preview".into(),
+                    members: vec![],
+                    wire_keys: vec![],
+                },
+            },
+            true,
+        );
+        op.decision_calls = vec![DecisionCall {
+            inputs: vec![
+                pair("points", "points"),
+                pair("status", "status"),
+                pair("shape", "shape"),
+                pair("ownerId", "owner_id"),
+                pair("peers", "peers"),
+            ],
+            input_types: BTreeMap::from([
+                ("points".into(), InputType::Rust("i64".into())),
+                ("status".into(), InputType::Codelist("TaskStatus".into())),
+                ("owner_id".into(), InputType::Rust("String".into())),
+            ]),
+            providers: vec![InputProvider {
+                input: "peers".into(),
+                args: vec![
+                    ("owner".into(), "owner_id".into(), "uuid::Uuid".into()),
+                    ("note".into(), "note".into(), "Option<String>".into()),
+                ],
+                ..InputProvider::default()
+            }],
+            ..DecisionCall::default()
+        }];
+        let doc = operation_doc(&op);
+        for status in [400, 403, 404, 405, 413, 415, 422, 500] {
+            assert_eq!(
+                doc.responses
+                    .matches(&format!("(status = {status},"))
+                    .count(),
+                1,
+                "{status}: {}",
+                doc.responses
+            );
+        }
+        for member in [
+            "#[schema(rename = \"points\")]\n    pub field_2: Option<i64>,",
+            "pub field_4: Option<domain_types::codelist::TaskStatus>,",
+            // The input's declaration names no type the document can state.
+            "#[schema(rename = \"shape\")]\n    pub field_3: Option<serde_json::Value>,",
+            // The read model's parameter type wins: the handler parses into it.
+            "#[schema(rename = \"owner_id\", nullable = false)]\n    pub field_1: Option<uuid::Uuid>,",
+            "#[schema(rename = \"note\")]\n    pub field_0: Option<String>,",
+        ] {
+            assert!(doc.types.contains(member), "{member}\n{}", doc.types);
+        }
+        assert!(!doc.types.contains("\"peers\""), "{}", doc.types);
     }
 
     /// utoipa refuses a repeated status.
