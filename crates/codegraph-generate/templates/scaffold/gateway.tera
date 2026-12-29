@@ -127,7 +127,20 @@ mod worker_impl {
             .into_response()
     }
 
-    /// Forward a request to a domain worker, stripping the
+{% if openapi_crate %}    /// `GET /api-docs/openapi.json` (issue #1130).
+    async fn openapi_document(State(state): State<GatewayState>) -> Response {
+        crate::openapi::serve(None, |binding| state.env.service(binding).is_ok())
+    }
+
+    /// `GET /api-docs/{domain}/openapi.json` (issue #1130).
+    async fn openapi_domain_document(
+        State(state): State<GatewayState>,
+        Path(domain): Path<String>,
+    ) -> Response {
+        crate::openapi::serve(Some(&domain), |binding| state.env.service(binding).is_ok())
+    }
+
+{% endif %}    /// Forward a request to a domain worker, stripping the
     /// `/api/v1/{domain}` prefix. Unknown domains (no service binding)
     /// get a 404 JSON response.
     async fn forward(
@@ -374,8 +387,13 @@ mod worker_impl {
             .route("/version", axum::routing::get(version))
             .route("/health", axum::routing::get(health))
             .route("/health/all", axum::routing::get(health_all))
+{% if openapi_crate %}            .route("/api-docs/openapi.json", axum::routing::get(openapi_document))
             .route(
-                "/api/v1/{domain}/{*path}",
+                "/api-docs/{domain}/openapi.json",
+                axum::routing::get(openapi_domain_document),
+            )
+{% endif %}            .route(
+                "/api/{{ project.api_version }}/{domain}/{*path}",
                 axum::routing::any(forward),
             )
             .with_state(state);
@@ -404,7 +422,7 @@ mod worker_impl {
                 app = app.merge(crate::app_state::unavailable_routes(e.to_string()));
             }
         }
-{% endif %}{% if gateway_auth_routes %}        app = app.route(
+{% endif %}{% if gateway_auth_routes and not openapi_crate %}        app = app.route(
             "/api-docs/openapi.json",
             axum::routing::get(crate::openapi::openapi_json),
         );

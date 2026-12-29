@@ -406,6 +406,9 @@ fn gateway_observability_installs_the_console_subscriber() {
             webhook_host_binding: None,
             gateway_platform: false,
             gateway_auth_routes: false,
+            openapi_crate: None,
+            openapi_omissions: Vec::new(),
+            separation_of_duties: false,
         };
         let gateway =
             render_template_with_project(&tera, "scaffold/gateway.tera", &ctx, &project).unwrap();
@@ -475,6 +478,9 @@ fn gateway_platform_declares_every_crate_its_db_client_uses() {
         webhook_host_binding: None,
         gateway_platform: true,
         gateway_auth_routes: true,
+        openapi_crate: None,
+        openapi_omissions: Vec::new(),
+        separation_of_duties: false,
     };
     // The shared client the gateway renders (worker.rs `gateway_platform_files`).
     let db_client = include_str!("../../templates/scaffold/db_client.tera");

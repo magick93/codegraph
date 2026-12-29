@@ -7,6 +7,7 @@ use std::process::Command;
 
 use crate::error::{OpsError, OpsResult};
 use crate::output;
+use crate::suites::openapi;
 
 /// Arguments for the remote smoke test.
 #[derive(Debug, Clone)]
@@ -83,11 +84,7 @@ pub async fn run_smoke(args: &SmokeArgs) -> OpsResult<()> {
     expect_200("Swagger UI", &format!("{}/swagger-ui/", args.api_url)).await?;
 
     output::info("4/9 OpenAPI spec");
-    expect_200(
-        "OpenAPI spec",
-        &format!("{}/api-docs/openapi.json", args.api_url),
-    )
-    .await?;
+    expect_openapi(&args.api_url).await?;
 
     output::info("5/9 Frontend loads");
     expect_200("Frontend", &args.web_url).await?;
@@ -132,6 +129,37 @@ pub async fn run_smoke(args: &SmokeArgs) -> OpsResult<()> {
 
     output::section("=== Smoke test complete ===");
     Ok(())
+}
+
+/// Hard check: the OpenAPI document lists operations, among them some of
+/// every domain a Workers gateway says it routes to, and the reads it lists
+/// are served.
+async fn expect_openapi(api_url: &str) -> OpsResult<()> {
+    // The monolith's `/version` names no upstreams. The cases worker is not
+    // a domain, and its routes are not described.
+    let version = get_json(&format!("{api_url}/version")).await?;
+    let domains = version
+        .iter()
+        .flat_map(|body| body["upstreams"].as_array().into_iter().flatten())
+        .filter_map(|upstream| upstream["binding"].as_str())
+        .filter(|binding| *binding != "CASES")
+        .map(str::to_string)
+        .collect();
+    let expected = openapi::Expected {
+        domains,
+        reads_only: true,
+        ..Default::default()
+    };
+    match openapi::check(api_url, &expected).await? {
+        Ok(reads) => {
+            output::ok(format!("OpenAPI spec — {reads} listed reads are served"));
+            Ok(())
+        }
+        Err(problems) => Err(OpsError::TestFailure(format!(
+            "OpenAPI spec failed: {}",
+            problems.join("; ")
+        ))),
+    }
 }
 
 /// Hard check: the URL must return HTTP 200 or the run fails.

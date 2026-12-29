@@ -232,7 +232,22 @@ gateway exports to every destination any domain names). No hand-rolled OTLP.
   body;
 - exposes `/version`, `/health`, and `/health/all` (fan-out to every bound
   service);
+- serves the OpenAPI document of the whole API at `/api-docs/openapi.json` and
+  of one domain at `/api-docs/{domain}/openapi.json` (issue #1130);
 - is generated with one `[[services]]` binding per domain.
+
+The document is built, not fetched: the `workers/openapi-dump` crate links
+every worker, merges their utoipa documents and writes
+`workers/gateway/openapi.json`, which the gateway embeds. Run it before you
+build the gateway (its `wrangler.toml` build command does):
+
+```bash
+cd workers && cargo run -p <app>-openapi
+```
+
+It builds every worker for your machine, so it needs
+`CORNUCOPIA_DATABASE_URL`. The file can also be attached to a release or fed to
+a client generator.
 
 workers-rs fetch futures are non-`Send`; the gateway bridges them into axum's
 `Send`-future handlers via a oneshot + `spawn_local` pattern.
@@ -402,8 +417,9 @@ depends_on = ["common", "payroll"]
     │       ├── webhook_api.rs webhook_router.rs webhook_dispatch.rs # webhooks
     │       ├── hooks/mod.rs     # if hooks enabled
     │       └── domain/ api/ entity/ codelist/        # routed DDD code
+    ├── openapi-dump/            # writes gateway/openapi.json
     └── gateway/
-        ├── Cargo.toml  wrangler.toml
+        ├── Cargo.toml  wrangler.toml  openapi.json
         └── src/  main.rs  lib.rs  worker.rs
 ```
 

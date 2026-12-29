@@ -443,7 +443,8 @@ fn app_scaffold_generator(
     if ctx.workers_topology {
         return Box::new(
             scaffold::worker::WorkerScaffoldGenerator::new(ctx.output_dir)
-                .with_push_covered_domains(push_covered_domains.clone()),
+                .with_push_covered_domains(push_covered_domains.clone())
+                .with_openapi(ctx.plan_has_global("openapi")),
         );
     }
     Box::new(

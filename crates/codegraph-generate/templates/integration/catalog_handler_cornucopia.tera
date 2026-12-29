@@ -257,6 +257,16 @@ pub async fn uninstall_integration(
 }
 
 /// Get a single catalog entry by ID.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/integrations/catalog/{id}",
+    tag = "Integrations",
+    params(("id" = String, Path, description = "Catalog entry ID")),
+    responses(
+        (status = 200, description = "OK"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn get_catalog_entry(
     State(state): State<AppState>,
     Path(catalog_id): Path<String>,
@@ -292,6 +302,16 @@ pub async fn get_catalog_entry(
 }
 
 /// Get a single installation by ID with settings and catalog metadata.
+#[utoipa::path(
+    get,
+    path = "/api/{{ project.api_version }}/integrations/installations/{id}",
+    tag = "Integrations",
+    params(("id" = Uuid, Path, description = "Installation ID")),
+    responses(
+        (status = 200, description = "OK"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn get_installation(
     State(state): State<AppState>,
     axum::extract::Extension(auth): axum::extract::Extension<AuthInfo>,
@@ -337,6 +357,17 @@ pub async fn get_installation(
 }
 
 /// Update settings for an installation (partial JSONB merge).
+#[utoipa::path(
+    patch,
+    path = "/api/{{ project.api_version }}/integrations/installations/{id}/settings",
+    tag = "Integrations",
+    params(("id" = Uuid, Path, description = "Installation ID")),
+    request_body(content = serde_json::Value, description = "The settings to merge"),
+    responses(
+        (status = 200, description = "OK"),
+        (status = 404, description = "Not found"),
+    )
+)]
 pub async fn update_installation_settings(
     State(state): State<AppState>,
     axum::extract::Extension(auth): axum::extract::Extension<AuthInfo>,

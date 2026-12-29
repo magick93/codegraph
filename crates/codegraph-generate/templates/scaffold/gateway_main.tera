@@ -79,7 +79,21 @@ mod gateway_native {
             .into_response()
     }
 
-    /// Forward a request to a domain worker, stripping the `/api/v1/{domain}`
+{% if openapi_crate %}    fn is_bound(binding: &str) -> bool {
+        std::env::var(format!("GATEWAY_UPSTREAM_{binding}")).is_ok()
+    }
+
+    /// `GET /api-docs/openapi.json` (issue #1130).
+    async fn openapi_document() -> Response {
+        {{ gateway_lib_name }}::openapi::serve(None, is_bound)
+    }
+
+    /// `GET /api-docs/{domain}/openapi.json` (issue #1130).
+    async fn openapi_domain_document(Path(domain): Path<String>) -> Response {
+        {{ gateway_lib_name }}::openapi::serve(Some(&domain), is_bound)
+    }
+
+{% endif %}    /// Forward a request to a domain worker, stripping the `/api/v1/{domain}`
     /// prefix. Upstream base URLs come from `GATEWAY_UPSTREAM_{BINDING}`.
     async fn forward(
         State(state): State<GatewayState>,
@@ -237,12 +251,13 @@ mod gateway_native {
                         {{ gateway_lib_name }}::middleware::auth_middleware,
                     ))
                     .with_state(platform_state),
-            )
+            ){% if openapi_crate %};
+{% else %}
             .route(
                 "/api-docs/openapi.json",
                 axum::routing::get({{ gateway_lib_name }}::openapi::openapi_json),
             );
-{% endif %}        Ok(app)
+{% endif %}{% endif %}        Ok(app)
     }
 
 {% endif %}    pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -257,8 +272,13 @@ mod gateway_native {
             .route("/version", axum::routing::get(version))
             .route("/health", axum::routing::get(health))
             .route("/health/all", axum::routing::get(health_all))
+{% if openapi_crate %}            .route("/api-docs/openapi.json", axum::routing::get(openapi_document))
             .route(
-                "/api/v1/{domain}/{*path}",
+                "/api-docs/{domain}/openapi.json",
+                axum::routing::get(openapi_domain_document),
+            )
+{% endif %}            .route(
+                "/api/{{ project.api_version }}/{domain}/{*path}",
                 axum::routing::any(forward),
             );
 {% if gateway_platform %}        let app = mount_platform(app)?;

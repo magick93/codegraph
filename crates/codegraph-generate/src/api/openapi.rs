@@ -139,6 +139,13 @@ pub struct PerDomainOpenApiContext {
     /// The embedded cases this domain's module owns (issue #874). (NO
     /// skip_serializing_if.)
     pub cases: Vec<OpenApiCase>,
+    /// The document lives at a worker crate's root (issue #1130) and brings
+    /// its own security modifier.
+    pub worker: bool,
+    /// Handlers to register beside the ones the entity flags name, as paths
+    /// below `crate::`. Empty on the monolith, whose document has never
+    /// listed them.
+    pub extra_paths: Vec<String>,
 }
 
 /// One service-op action endpoint registered in the per-domain OpenAPI
@@ -219,6 +226,12 @@ impl GlobalGenerator for OpenApiGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        // A worker crate carries its own document, which the worker scaffold
+        // emits (issue #1130): no crate compiles the output root there.
+        if project.is_workers_topology() {
+            return Ok(Vec::new());
+        }
+
         // Build a per-domain set of entities from the generation order.
         // An entity listed in domains.toml for domain X is only included if the
         // generation order also places it in domain X (the graph may assign it to
@@ -280,19 +293,11 @@ impl GlobalGenerator for OpenApiGenerator {
             }
         }
 
-        for bound in crate::ddd::functions_api::bound_functions(db, config).await? {
-            if bound.is_http()
-                && let Some(domain) = &bound.node.domain
-            {
-                functions_per_domain
-                    .entry(domain.clone())
-                    .or_default()
-                    .push(OpenApiFunction {
-                        fn_name: crate::ddd::functions_api::fn_snake(&bound.node.name),
-                        request: crate::ddd::functions_api::request_struct(&bound.node.name),
-                        response: crate::ddd::functions_api::response_struct(&bound.node.name),
-                    });
-            }
+        for (domain, function) in documented_functions(db, config).await? {
+            functions_per_domain
+                .entry(domain)
+                .or_default()
+                .push(function);
         }
 
         for (domain_name, domain_entry) in &config.domains {
@@ -335,22 +340,21 @@ impl GlobalGenerator for OpenApiGenerator {
                         has_list: operations.contains(&"list".to_string()),
                         media_fields,
                         // The router's own expression (issues #817 + #824):
-                        // the `/machine` route is monolith-only and exists
-                        // only where the read model has a loader, so the
+                        // the `/machine` route exists only where the read
+                        // model has a loader, so the
                         // document never lists a path the router does not
                         // mount.
-                        has_machine: !project.is_workers_topology()
-                            && crate::machines::machine_read_model_surface_for_entity(
-                                db,
-                                config,
-                                domain_name,
-                                title,
-                                entity_cfg
-                                    .and_then(|ec| ec.workflow.as_ref())
-                                    .map(|wf| wf.status_field.as_str()),
-                            )
-                            .await
-                            .is_some(),
+                        has_machine: crate::machines::machine_read_model_surface_for_entity(
+                            db,
+                            config,
+                            domain_name,
+                            title,
+                            entity_cfg
+                                .and_then(|ec| ec.workflow.as_ref())
+                                .map(|wf| wf.status_field.as_str()),
+                        )
+                        .await
+                        .is_some(),
                         lifecycle_ops: crate::lifecycle_ops::mounted_lifecycle_ops(
                             db,
                             config,
@@ -396,19 +400,18 @@ impl GlobalGenerator for OpenApiGenerator {
                     media_fields,
                     // The router's own expression (issues #817 + #824) — see
                     // the configured-entity arm above.
-                    has_machine: !project.is_workers_topology()
-                        && crate::machines::machine_read_model_surface_for_entity(
-                            db,
-                            config,
-                            domain_name,
-                            title,
-                            domain_entry
-                                .get_entity_config(title)
-                                .and_then(|ec| ec.workflow.as_ref())
-                                .map(|wf| wf.status_field.as_str()),
-                        )
-                        .await
-                        .is_some(),
+                    has_machine: crate::machines::machine_read_model_surface_for_entity(
+                        db,
+                        config,
+                        domain_name,
+                        title,
+                        domain_entry
+                            .get_entity_config(title)
+                            .and_then(|ec| ec.workflow.as_ref())
+                            .map(|wf| wf.status_field.as_str()),
+                    )
+                    .await
+                    .is_some(),
                     lifecycle_ops: crate::lifecycle_ops::mounted_lifecycle_ops(
                         db,
                         config,
@@ -441,31 +444,18 @@ impl GlobalGenerator for OpenApiGenerator {
         // Sort domains for deterministic output
         domains.sort_by(|a, b| a.name.cmp(&b.name));
 
-        // Modeled DTO boundaries (DD3, issue #667): application-scoped, so
-        // every document registers the same component schemas.
-        let dto_boundaries: Vec<OpenApiBoundary> =
-            crate::ddd::dto_boundaries::DtoBoundaryIndex::from_models(&db.get_ddd_models().await?)
-                .shapes()
-                .map(|shape| OpenApiBoundary {
-                    name: shape.name.clone(),
-                    module: codegraph_naming::to_snake_case(&shape.module),
-                })
-                .collect();
+        let dto_boundaries = documented_boundaries(db).await?;
 
         // The case API (issue #874): documented exactly where the case
-        // runtime generator emits it (monolith only).
-        let cases: Vec<OpenApiCase> = if project.is_workers_topology() {
-            Vec::new()
-        } else {
-            crate::cases::collect_case_specs(db)
-                .await?
-                .into_iter()
-                .map(|spec| OpenApiCase {
-                    name: spec.name,
-                    module: spec.module,
-                })
-                .collect()
-        };
+        // runtime generator emits it.
+        let cases: Vec<OpenApiCase> = crate::cases::collect_case_specs(db)
+            .await?
+            .into_iter()
+            .map(|spec| OpenApiCase {
+                name: spec.name,
+                module: spec.module,
+            })
+            .collect();
 
         let openapi_dir = self.output_dir.join("src").join("api").join("openapi");
         let mut files = Vec::new();
@@ -513,6 +503,8 @@ impl GlobalGenerator for OpenApiGenerator {
                     .filter(|case| case.module == domain.name)
                     .cloned()
                     .collect(),
+                worker: false,
+                extra_paths: Vec::new(),
             };
             let content =
                 render_template_with_project(tera, "api/openapi_domain.tera", &ctx, project)?;
@@ -566,5 +558,179 @@ impl GlobalGenerator for OpenApiGenerator {
         });
 
         Ok(files)
+    }
+}
+
+/// Modeled DTO boundaries (DD3, issue #667): application-scoped, so every
+/// document registers the same component schemas.
+async fn documented_boundaries(db: &dyn GraphQuerier) -> Result<Vec<OpenApiBoundary>> {
+    Ok(
+        crate::ddd::dto_boundaries::DtoBoundaryIndex::from_models(&db.get_ddd_models().await?)
+            .shapes()
+            .map(|shape| OpenApiBoundary {
+                name: shape.name.clone(),
+                module: codegraph_naming::to_snake_case(&shape.module),
+            })
+            .collect(),
+    )
+}
+
+/// The HTTP-exposed modeled functions (issue #337 B1), each with its domain.
+async fn documented_functions(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+) -> Result<Vec<(String, OpenApiFunction)>> {
+    Ok(crate::ddd::functions_api::bound_functions(db, config)
+        .await?
+        .into_iter()
+        .filter(|bound| bound.is_http())
+        .filter_map(|bound| {
+            let function = OpenApiFunction {
+                fn_name: crate::ddd::functions_api::fn_snake(&bound.node.name),
+                request: crate::ddd::functions_api::request_struct(&bound.node.name),
+                response: crate::ddd::functions_api::response_struct(&bound.node.name),
+            };
+            Some((bound.node.domain?, function))
+        })
+        .collect())
+}
+
+/// The webhook management handlers (`webhook/api_router_cornucopia.tera`).
+/// The router's `/_dispatch` test pump is internal and stays out.
+const WEBHOOK_HANDLERS: [&str; 11] = [
+    "list_endpoints",
+    "create_endpoint",
+    "get_endpoint",
+    "update_endpoint",
+    "delete_endpoint",
+    "rotate_secret",
+    "list_subscriptions",
+    "create_subscription",
+    "delete_subscription",
+    "list_deliveries",
+    "retry_delivery",
+];
+
+/// One domain worker's document, `workers/{domain}/src/openapi.rs` (issue
+/// #1130). It reads the context the worker's router renders from, so a route
+/// cannot be mounted and left out. `webhooks` adds the webhook management
+/// routes: the gateway forwards them to one worker, which documents them.
+pub(crate) async fn worker_document(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    domain: &str,
+    webhooks: bool,
+) -> Result<String> {
+    let titles: Vec<String> = generation_order
+        .iter()
+        .filter(|entry| entry.domain == domain)
+        .map(|entry| entry.schema_title.clone())
+        .collect();
+    let router =
+        super::router::build_router_context(db, domain, &titles, config, &[], project).await?;
+
+    let mut extra_paths = Vec::new();
+    let mut service_ops = Vec::new();
+    for entity in &router.entities {
+        let module = &entity.module_name;
+        extra_paths.extend(
+            unlisted_handlers(entity)
+                .into_iter()
+                .map(|handler| format!("api::{domain}::{module}_{handler}")),
+        );
+        service_ops.extend(entity.service_ops.iter().map(|op| OpenApiServiceOp {
+            fn_name: op.fn_name.clone(),
+            module: module.clone(),
+        }));
+    }
+    if webhooks {
+        extra_paths.extend(
+            WEBHOOK_HANDLERS
+                .iter()
+                .map(|handler| format!("webhook_api::{handler}")),
+        );
+    }
+
+    let label = config
+        .domains
+        .get(domain)
+        .map_or(domain, |entry| entry.label.as_str());
+    let ctx = PerDomainOpenApiContext {
+        title: format!("{} — {label}", project.identity.api_title),
+        version: project.identity.api_version.clone(),
+        domain_name: domain.to_string(),
+        domain_label: label.to_string(),
+        entities: router.entities.iter().map(documented_entity).collect(),
+        functions: documented_functions(db, config)
+            .await?
+            .into_iter()
+            .filter(|(owner, _)| owner == domain)
+            .map(|(_, function)| function)
+            .collect(),
+        service_ops,
+        dto_boundaries: documented_boundaries(db).await?,
+        // The case API is not Rust there (issue #917).
+        cases: Vec::new(),
+        worker: true,
+        extra_paths,
+    };
+    render_template_with_project(tera, "api/openapi_domain.tera", &ctx, project)
+}
+
+/// The handlers `api/router.tera` mounts for an entity that no
+/// [`OpenApiEntity`] flag names, as `{module suffix}::{fn}`.
+fn unlisted_handlers(entity: &super::router::RouterEntity) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |mounted: bool, handlers: &[&str]| {
+        if mounted {
+            out.extend(handlers.iter().map(ToString::to_string));
+        }
+    };
+    add(entity.hierarchy_field.is_some(), &["handler::tree"]);
+    add(entity.has_embeddings, &["handler::semantic_search"]);
+    add(
+        entity.has_fts && entity.fts_rest_mode != "query_param",
+        &["handler::search"],
+    );
+    add(
+        entity.has_workflow,
+        &[
+            "workflow::transition",
+            "workflow::delegate",
+            "workflow::get_workflow_state",
+            "workflow::get_process_history",
+        ],
+    );
+    add(
+        entity.has_workflow && entity.has_approval_status,
+        &["workflow::approve", "workflow::reject"],
+    );
+    out.extend(
+        entity
+            .mox_ops
+            .iter()
+            .map(|op| format!("handler::mox_op_{}", op.snake)),
+    );
+    out
+}
+
+fn documented_entity(entity: &super::router::RouterEntity) -> OpenApiEntity {
+    OpenApiEntity {
+        entity_name: entity.entity_name.clone(),
+        module_name: entity.module_name.clone(),
+        path_segment: entity.path_segment.clone(),
+        tag: entity.entity_name.clone(),
+        has_create: entity.has_create,
+        has_read: entity.has_read,
+        has_update: entity.has_update,
+        has_delete: entity.has_delete,
+        has_list: entity.has_list,
+        media_fields: entity.media_fields.clone(),
+        has_machine: entity.has_machine,
+        lifecycle_ops: entity.lifecycle_ops.clone(),
+        media_mode_presigned: entity.media_mode_presigned,
     }
 }

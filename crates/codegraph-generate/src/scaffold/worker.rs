@@ -324,6 +324,10 @@ pub struct WorkerDomain {
     pub operation_queue: Option<String>,
     /// The binding both ends use ([`super::operation_jobs::QUEUE_BINDING`]).
     pub operation_queue_binding: &'static str,
+    /// Whether the crate carries its OpenAPI document (issue #1130).
+    pub has_openapi: bool,
+    /// The package that reads it ([`super::openapi::crate_name`]).
+    pub openapi_crate: Option<String>,
 }
 
 impl WorkerDomain {
@@ -391,6 +395,14 @@ pub struct WorkerScaffoldContext {
     pub gateway_platform: bool,
     /// The gateway serves `/auth/*` and `/api-keys` itself (issue #1094).
     pub gateway_auth_routes: bool,
+    /// The package that writes the merged OpenAPI document the gateway
+    /// serves (issue #1130). `None` when the plan has no `openapi`.
+    pub openapi_crate: Option<String>,
+    /// The mounted routes that document leaves out, with the reason.
+    pub openapi_omissions: Vec<String>,
+    /// The separation-of-duties routes (issue #968) are served with the auth
+    /// routes.
+    pub separation_of_duties: bool,
 }
 
 /// One Cloudflare-Queues-bound event channel as a worker sees it (issue
@@ -635,6 +647,8 @@ pub fn build_worker_domains(
                 },
                 operation_queue: None,
                 operation_queue_binding: super::operation_jobs::QUEUE_BINDING,
+                has_openapi: false,
+                openapi_crate: None,
             }
         })
         .collect()
@@ -649,6 +663,8 @@ pub struct WorkerScaffoldGenerator {
     /// extension points: every worker's `has_integration_dispatch` is false
     /// and output is byte-identical to the pre-#503 scaffold.
     push_covered_domains: HashSet<String>,
+    /// The plan carries the `openapi` generator (issue #1130).
+    openapi: bool,
 }
 
 impl WorkerScaffoldGenerator {
@@ -656,7 +672,15 @@ impl WorkerScaffoldGenerator {
         Self {
             output_dir: output_dir.to_path_buf(),
             push_covered_domains: HashSet::new(),
+            openapi: false,
         }
+    }
+
+    /// Emit the domain workers' OpenAPI documents and the merged one the
+    /// gateway serves (issue #1130).
+    pub fn with_openapi(mut self, openapi: bool) -> Self {
+        self.openapi = openapi;
+        self
     }
 
     /// Route the per-domain dispatch gating (issue #553): the same
@@ -833,16 +857,20 @@ fn gateway_platform_files(
             path: gateway_dir.join("src").join("auth_routes.rs"),
             content: routes,
         });
-        let openapi = render_template_with_project(
-            tera,
-            "scaffold/gateway_openapi.tera",
-            &gateway_shared_ctx,
-            &gateway_project,
-        )?;
-        files.push(GeneratedFile {
-            path: gateway_dir.join("src").join("openapi.rs"),
-            content: openapi,
-        });
+        // A plan without `openapi` documents only the gateway's own routes;
+        // with it, `super::openapi` emits this module.
+        if ctx.openapi_crate.is_none() {
+            let openapi = render_template_with_project(
+                tera,
+                "scaffold/gateway_openapi.tera",
+                &gateway_shared_ctx,
+                &gateway_project,
+            )?;
+            files.push(GeneratedFile {
+                path: gateway_dir.join("src").join("openapi.rs"),
+                content: openapi,
+            });
+        }
     }
     Ok(files)
 }
@@ -989,6 +1017,12 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         );
 
         let webhook_host_binding = webhook_host_binding(&domains);
+        let openapi_crate = self.openapi.then(|| super::openapi::crate_name(&app_name));
+        for domain in &mut domains {
+            domain.has_openapi = self.openapi;
+            domain.openapi_crate.clone_from(&openapi_crate);
+        }
+        let openapi_omissions = super::openapi::omissions(config, &domains, cases_worker.is_some());
         let mut ctx = WorkerScaffoldContext {
             compatibility_date: config.workers.compatibility_date().to_string(),
             head_sampling_rate: config.workers.head_sampling_rate(),
@@ -1005,6 +1039,10 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             webhook_host_binding,
             gateway_platform: project.gateway_hosts_platform(),
             gateway_auth_routes: project.workers_gateway_auth_routes_enabled(),
+            openapi_crate,
+            openapi_omissions,
+            separation_of_duties: !crate::separation_of_duties::rules(config.rbac.as_ref())
+                .is_empty(),
         };
 
         let workers_dir = self.output_dir.join("workers");
@@ -1063,6 +1101,20 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
                 &operation_jobs,
                 &base,
             )?);
+        }
+        if self.openapi {
+            files.extend(
+                super::openapi::files(
+                    db,
+                    config,
+                    generation_order,
+                    tera,
+                    project,
+                    &ctx,
+                    &workers_dir,
+                )
+                .await?,
+            );
         }
 
         Ok(files)
@@ -2353,6 +2405,9 @@ webhooks = true
                 webhook_host_binding: binding,
                 gateway_platform: false,
                 gateway_auth_routes: false,
+                openapi_crate: None,
+                openapi_omissions: Vec::new(),
+                separation_of_duties: false,
             };
             render_template_with_project(&tera, template, &ctx, &project).unwrap()
         };
@@ -2405,6 +2460,9 @@ webhooks = true
                 webhook_host_binding: None,
                 gateway_platform: false,
                 gateway_auth_routes: false,
+                openapi_crate: None,
+                openapi_omissions: Vec::new(),
+                separation_of_duties: false,
             };
             let wrangler = render_template_with_project(
                 &tera,
@@ -2470,6 +2528,9 @@ webhooks = true
             webhook_host_binding: None,
             gateway_platform: false,
             gateway_auth_routes: false,
+            openapi_crate: None,
+            openapi_omissions: Vec::new(),
+            separation_of_duties: false,
         };
 
         let rendered =
@@ -2945,6 +3006,9 @@ entities = ["TimeEntryType"]
             webhook_host_binding: None,
             gateway_platform: false,
             gateway_auth_routes: false,
+            openapi_crate: None,
+            openapi_omissions: Vec::new(),
+            separation_of_duties: false,
         };
         let rendered =
             render_template_with_project(&tera, "scaffold/gateway_wrangler.tera", &ctx, &project)

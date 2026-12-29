@@ -32,12 +32,12 @@ use regenerate::{
 };
 use report::{count_files_with_suffix, find_file, print_log_tail, write_api_report};
 
-#[cfg(test)]
-use capture::split_status_body;
 pub(crate) use capture::{
     http_get_body, http_post_body, http_status, hurl_error_excerpt, hurl_log_path,
-    hurl_suite_passed, parse_requests, pluralize_entity_route, write_hurl_log,
+    hurl_suite_passed, parse_requests, smoke_route, write_hurl_log,
 };
+#[cfg(test)]
+use capture::{pluralize_entity_route, split_status_body};
 pub(super) use regenerate::cargo_build_in;
 #[cfg(test)]
 use regenerate::regenerate_args;
@@ -851,11 +851,20 @@ async fn stage_server(
     } else {
         counters.fail_test("Swagger UI: not 200");
     }
-    if let Ok(200) = http_status(&format!("{}/api-docs/openapi.json", config.api_url()), &[]).await
-    {
-        counters.pass("OpenAPI JSON reachable");
-    } else {
-        counters.fail_test("OpenAPI JSON: not 200");
+    let expected = crate::suites::openapi::Expected {
+        api_prefix: format!("/api/{}", config.manifest.api_version),
+        collection: config.manifest.smoke.as_ref().map(smoke_route),
+        ..Default::default()
+    };
+    match crate::suites::openapi::check(&config.api_url(), &expected).await? {
+        Ok(operations) => {
+            counters.pass(format!("OpenAPI JSON: {operations} operations, all served"))
+        }
+        Err(problems) => {
+            for problem in problems {
+                counters.fail_test(format!("OpenAPI JSON: {problem}"));
+            }
+        }
     }
     config.metrics.end();
 
@@ -1024,10 +1033,7 @@ async fn stage_curl_smoke(
         // not the singular entity slug. The manifest carries the resolved
         // route when known; otherwise pluralize the entity segment with the
         // same simple rules the codegen templates use.
-        let route = smoke
-            .route
-            .clone()
-            .unwrap_or_else(|| pluralize_entity_route(entity));
+        let route = smoke_route(smoke);
         let api_base = format!(
             "{}/api/{}/{}",
             config.api_url(),

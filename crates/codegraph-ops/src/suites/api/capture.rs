@@ -151,6 +151,15 @@ pub(crate) fn hurl_error_excerpt(output: &str) -> Vec<String> {
     excerpt
 }
 
+/// The smoke entity's `{domain}/{segment}` route: the manifest's resolved
+/// one, else the pluralized entity.
+pub(crate) fn smoke_route(smoke: &codegraph_config::ops_manifest::OpsSmoke) -> String {
+    smoke
+        .route
+        .clone()
+        .unwrap_or_else(|| pluralize_entity_route(&smoke.entity))
+}
+
 /// Pluralize the last path segment of a smoke entity route using the same
 /// simple rules as the codegen `pluralize` Tera filter (append `s`; `s`-final
 /// → `es`; `y`-final not preceded by ey/ay/oy → `ies`). Used when the

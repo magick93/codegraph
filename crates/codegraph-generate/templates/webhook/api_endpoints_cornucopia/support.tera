@@ -29,14 +29,14 @@ use crate::app_state::AppState;
 use crate::db_client::{DbClient, DbTx, TypedClient};
 use crate::middleware::{ApiKeyInfo, AuthMode};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateWebhookEndpoint {
     pub url: String,
     pub description: Option<String>,
     pub headers: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateWebhookEndpoint {
     pub url: Option<String>,
     pub description: Option<String>,
@@ -44,7 +44,7 @@ pub struct UpdateWebhookEndpoint {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateSubscription {
     pub event_domain: String,
     pub event_entity: Option<String>,
@@ -52,7 +52,7 @@ pub struct CreateSubscription {
     pub filter: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeliverySummary {
     pub id: Uuid,
     pub response_status: Option<i32>,
@@ -62,7 +62,7 @@ pub struct DeliverySummary {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct WebhookEndpointResponse {
     pub id: Uuid,
     pub url: String,
@@ -78,7 +78,7 @@ pub struct WebhookEndpointResponse {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SubscriptionResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -90,7 +90,7 @@ pub struct SubscriptionResponse {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeliveryResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,

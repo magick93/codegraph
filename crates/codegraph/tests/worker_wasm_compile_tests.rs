@@ -90,7 +90,7 @@ use codegraph::profile::BuildPlan;
 #[path = "test_framework/mod.rs"]
 mod test_framework;
 
-use test_framework::cornucopia_queries_stub;
+use test_framework::{cornucopia_queries_stub, mounted_routes};
 
 /// The fixture's entity: one covered root entity with a required and a
 /// nullable text column. Deliberately minimal — the gate targets the
@@ -121,6 +121,7 @@ const FIXTURE_TABLES: &[&str] = &[TABLE, "pay_run_line", SCALAR_TARGET_TABLE];
 const APP_NAME: &str = "compilecheck";
 const WORKER_CRATE: &str = "compilecheck-compensation";
 const GATEWAY_CRATE: &str = "compilecheck-gateway";
+const OPENAPI_CRATE: &str = "compilecheck-openapi";
 
 /// Stub surface for the fixture's query module (appended to the shared
 /// stub's `lib.rs` as `pub mod queries;`). Shapes mirror cornucopia's
@@ -2682,6 +2683,9 @@ fn worker_build_plan() -> BuildPlan {
             // GLOBAL: the domain-types crate scaffold (lib.rs / mod.rs /
             // Cargo.toml) — output-anchored via `paths.domain_types_base`.
             "domain_types_scaffold".to_string(),
+            // Issue #1130: each worker's document and the dump crate that
+            // merges them.
+            "openapi".to_string(),
         ],
         post_gen_scripts: vec![],
         ifml_frameworks: vec![],
@@ -3194,6 +3198,137 @@ fn assert_stub_tripwire(output_dir: &Path) {
     );
 }
 
+/// Issue #1130: runs the emitted dump crate and compares the document it
+/// writes, and the one the compiled gateway then serves, with the routes the
+/// emitted routers mount.
+fn assert_openapi_document(output_dir: &Path) {
+    let workers = output_dir.join("workers");
+    let document_path = workers.join("gateway/openapi.json");
+    assert!(
+        !fs::read_to_string(&document_path)
+            .unwrap()
+            .contains("\"paths\""),
+        "generation leaves a placeholder"
+    );
+    let dump = cargo_check(&["run", "-p", OPENAPI_CRATE]);
+    assert_check_green("the OpenAPI dump", &dump);
+    let document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&document_path).unwrap()).unwrap();
+
+    let worker = workers.join(DOMAIN);
+    let domain = mounted_routes::domain_routes(&worker, DOMAIN);
+    let mut mounted = domain.clone();
+    mounted.extend(mounted_routes::router_routes(
+        &worker.join("src/webhook_router.rs"),
+        "webhook_routes",
+        "/api/v1/webhooks",
+    ));
+    mounted.remove(&mounted_routes::operation(
+        "post",
+        "/api/v1/webhooks/_dispatch",
+    ));
+    for (file, name) in [
+        ("auth_routes.rs", "auth_routes"),
+        ("integration_router.rs", "integration_router"),
+    ] {
+        mounted.extend(mounted_routes::router_routes(
+            &workers.join("gateway/src").join(file),
+            name,
+            "",
+        ));
+    }
+    assert!(mounted.len() > 40, "{mounted:?}");
+    assert_eq!(mounted_routes::document_operations(&document), mounted);
+    let schemas = document["components"]["schemas"].as_object().unwrap();
+    assert!(
+        schemas.contains_key("PayRunResponse") && schemas.contains_key("WhoamiResponse"),
+        "{:?}",
+        schemas.keys().collect::<Vec<_>>()
+    );
+    let text = document.to_string();
+    for reference in text.split("#/components/schemas/").skip(1) {
+        let name = &reference[..reference.find('"').unwrap()];
+        assert!(schemas.contains_key(name), "`{name}` is not defined");
+    }
+
+    // The gateway embeds the file, so it is built after the dump.
+    let built = cargo_check(&["build", "-p", GATEWAY_CRATE]);
+    assert_check_green("the native gateway", &built);
+    let gateway = NativeGateway::start(true);
+    assert_eq!(gateway.get("/api-docs/openapi.json"), document);
+    let one = gateway.get(&format!("/api-docs/{DOMAIN}/openapi.json"));
+    assert_eq!(mounted_routes::document_operations(&one), domain);
+    assert_eq!(
+        gateway.get("/api-docs/nowhere/openapi.json")["error"]["code"],
+        "NOT_FOUND"
+    );
+    drop(gateway);
+
+    // A deployment without the domain's worker lists none of its routes.
+    let gateway = NativeGateway::start(false);
+    let left = mounted_routes::document_operations(&gateway.get("/api-docs/openapi.json"));
+    assert!(
+        !left.is_empty()
+            && left
+                .iter()
+                .all(|(_, path)| !path.contains(DOMAIN) && !path.contains("/webhooks/")),
+        "{left:?}"
+    );
+}
+
+/// The compiled gateway on a free port, stopped when dropped.
+struct NativeGateway {
+    process: std::process::Child,
+    port: u16,
+}
+
+impl NativeGateway {
+    fn start(with_domain: bool) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut command = Command::new(gate_target_dir().join("debug").join(GATEWAY_CRATE));
+        command
+            .env("BIND_ADDR", format!("127.0.0.1:{port}"))
+            .env_remove("DATABASE_URL")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if with_domain {
+            command.env("GATEWAY_UPSTREAM_COMPENSATION", "http://127.0.0.1:9");
+        }
+        let gateway = Self {
+            process: command.spawn().expect("the gateway starts"),
+            port,
+        };
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return gateway;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the gateway never listened on {port}");
+    }
+
+    fn get(&self, path: &str) -> serde_json::Value {
+        let output = Command::new("curl")
+            .args(["-s", "--max-time", "30"])
+            .arg(format!("http://127.0.0.1:{}{path}", self.port))
+            .output()
+            .expect("curl");
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{path}: {e}: {}", String::from_utf8_lossy(&output.stdout)))
+    }
+}
+
+impl Drop for NativeGateway {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
 #[tokio::test]
 #[ignore = "compiles a generated workers workspace for native + wasm32: downloads crates.io deps, ~3-6 min cold (needs the wasm32-unknown-unknown target)"]
 async fn generated_worker_wasm_check_is_in_ci() {
@@ -3295,6 +3430,8 @@ async fn generated_worker_wasm_check_is_in_ci() {
         "wasm32-unknown-unknown",
     ]);
     assert_check_green("wasm32 gateway lib", &wasm_gateway);
+
+    assert_openapi_document(&output_dir);
 
     // ── Phase 4: mutation A — revert the #537 event-loop bridge ─────────
     // Awaiting the wasm fetch leg directly poisons `notify`'s `Send`, so
