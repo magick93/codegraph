@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use codegraph_naming::{to_pascal_case, to_snake_case};
 
 use super::types::{ChildAction, ExecutionKind, ServiceOpRoute};
+use crate::ddd::body_lower::BodyPlan;
 use crate::rust_literal;
 
 /// The documentation facts the handler template renders for one operation.
@@ -129,52 +130,7 @@ pub fn operation_doc(op: &ServiceOpRoute) -> OperationDoc {
             }
         }
         ExecutionKind::Body { plan } => {
-            match plan.params.as_slice() {
-                [] => {}
-                [only] if only.direct_body => {
-                    let ty = body_type(only.request_body.as_deref());
-                    let ty = if only.optional {
-                        format!("Option<{ty}>")
-                    } else {
-                        ty.to_string()
-                    };
-                    doc.request_body = request(&ty, "The operation's input");
-                }
-                params => {
-                    let name = format!("{prefix}Body");
-                    let fields = params
-                        .iter()
-                        .map(|p| (p.name.clone(), p.rust_type.clone()))
-                        .collect::<Vec<_>>();
-                    doc.types
-                        .push_str(&object(&name, "The operation's parameters.", &fields));
-                    doc.request_body = request(&name, "The operation's parameters, by name");
-                }
-            }
-            if !plan.params.is_empty() {
-                responses.error(400, "A parameter is missing or invalid");
-            }
-            if plan.returns_value {
-                responses.success(
-                    200,
-                    "The value the operation returns",
-                    "crate::api::meta::ValueEnvelope".into(),
-                );
-            } else {
-                responses.success(200, "The record after the operation", record);
-            }
-            if plan.saves || plan.state.is_some() {
-                responses.error(422, "A field value was refused");
-            }
-            if plan.state.is_some() {
-                responses.error(409, "Not allowed from the record's current state");
-            }
-            for raise in &plan.responses {
-                responses.error(
-                    raise.status,
-                    format!("The operation raised {}", raise.errors),
-                );
-            }
+            document_body(plan, &prefix, record, &mut doc, &mut responses);
         }
         ExecutionKind::ChildOp {
             action, payload, ..
@@ -344,6 +300,62 @@ pub fn operation_doc(op: &ServiceOpRoute) -> OperationDoc {
     }
     doc.responses = responses.render();
     doc
+}
+
+/// A `.ddd` statement body: its parameters, its result and what it raises.
+fn document_body(
+    plan: &BodyPlan,
+    prefix: &str,
+    record: String,
+    doc: &mut OperationDoc,
+    responses: &mut Responses,
+) {
+    match plan.params.as_slice() {
+        [] => {}
+        [only] if only.direct_body => {
+            let ty = body_type(only.request_body.as_deref());
+            let ty = if only.optional {
+                format!("Option<{ty}>")
+            } else {
+                ty.to_string()
+            };
+            doc.request_body = request(&ty, "The operation's input");
+        }
+        params => {
+            let name = format!("{prefix}Body");
+            let fields = params
+                .iter()
+                .map(|p| (p.name.clone(), p.rust_type.clone()))
+                .collect::<Vec<_>>();
+            doc.types
+                .push_str(&object(&name, "The operation's parameters.", &fields));
+            doc.request_body = request(&name, "The operation's parameters, by name");
+        }
+    }
+    if !plan.params.is_empty() {
+        responses.error(400, "A parameter is missing or invalid");
+    }
+    if plan.returns_value {
+        responses.success(
+            200,
+            "The value the operation returns",
+            "crate::api::meta::ValueEnvelope".into(),
+        );
+    } else {
+        responses.success(200, "The record after the operation", record);
+    }
+    if plan.saves || plan.state.is_some() {
+        responses.error(422, "A field value was refused");
+    }
+    if plan.state.is_some() {
+        responses.error(409, "Not allowed from the record's current state");
+    }
+    for raise in &plan.responses {
+        responses.error(
+            raise.status,
+            format!("The operation raised {}", raise.errors),
+        );
+    }
 }
 
 /// `changeStatus` as `Change status`.

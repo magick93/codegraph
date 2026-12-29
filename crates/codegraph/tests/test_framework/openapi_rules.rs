@@ -259,18 +259,17 @@ impl Conformance {
                 .map_err(|e| format!("{at}: {e}\n  {body}"))?;
         }
         // A body the app accepted is a body the document allows.
-        if (200..300).contains(&exchange.status) {
-            if let Some(request) = &exchange.request {
-                let schema =
-                    operation["requestBody"]["content"]["application/json"]["schema"].clone();
-                let body: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
-                if schema.is_null() && body != json!({}) {
-                    return Err(format!("{at}: no request body documented, sent {body}"));
-                }
-                if !schema.is_null() {
-                    self.validate(schema, &body)
-                        .map_err(|e| format!("{at}: request: {e}\n  {body}"))?;
-                }
+        if (200..300).contains(&exchange.status)
+            && let Some(request) = &exchange.request
+        {
+            let schema = operation["requestBody"]["content"]["application/json"]["schema"].clone();
+            let body: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+            if schema.is_null() && body != json!({}) {
+                return Err(format!("{at}: no request body documented, sent {body}"));
+            }
+            if !schema.is_null() {
+                self.validate(schema, &body)
+                    .map_err(|e| format!("{at}: request: {e}\n  {body}"))?;
             }
         }
         self.checked.insert((id, exchange.status));

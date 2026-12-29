@@ -460,7 +460,7 @@ async fn transition_arm_evaluates_the_post_patch_candidate_pre_write() {
     // The action route documents the invariant denial (the utoipa block
     // precedes the handler fn — assert on the whole output).
     assert!(
-        out.contains("The transition is not allowed from the current state, or a design invariant denied the write"),
+        out.contains("Not allowed from the record's current state. The change would break a rule of the record"),
         "the utoipa 409 names both denial classes:\n{out}"
     );
 }

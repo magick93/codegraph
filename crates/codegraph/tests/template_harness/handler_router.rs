@@ -948,7 +948,7 @@ async fn openapi_spec() {
     assert!(
         all_file
             .content
-            .contains("use super::security::ApiKeySecurity"),
+            .contains("use super::security::{ApiKeySecurity, ErrorResponses}"),
         "all.rs should import shared security modifier"
     );
 
@@ -970,7 +970,7 @@ async fn openapi_spec() {
     assert!(
         recruiting_file
             .content
-            .contains("use super::security::ApiKeySecurity"),
+            .contains("use super::security::{ApiKeySecurity, ErrorResponses}"),
         "recruiting.rs should import shared security modifier"
     );
 

@@ -285,7 +285,7 @@ async fn a_declared_transition_runs_before_the_body() {
         gate < kernel && kernel < write && write < moved && moved < body,
         "gate → machine → write → body:\n{approve}"
     );
-    assert!(handler.contains("The declared transition is not allowed from the current state"));
+    assert!(handler.contains("Not allowed from the record's current state"));
 
     // `archive` declares no transition, so none is applied.
     let archive = handler_fn(&handler, "service_op_archive_exec");
