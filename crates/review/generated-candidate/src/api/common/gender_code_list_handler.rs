@@ -289,6 +289,19 @@ pub async fn create(
 
 
 
+/// What a single read takes from the query string. Anything else in it, a
+/// list's `page` for example, is ignored.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ReadParams {
+
+    /// Return the record even if it is soft-deleted. Requires a
+    /// `manager`-or-better role; under-privileged requests answer 403.
+    #[serde(default)]
+    pub include_deleted: Option<bool>,
+
+}
+
 /// Get GenderCodeList by ID.
 #[utoipa::path(
     get,
@@ -298,7 +311,7 @@ pub async fn create(
 
     params(
         ("gender_code_list_id" = Uuid, Path, description = "GenderCodeList ID"),
-        ListParams,
+        ReadParams,
     ),
 
 
@@ -317,7 +330,7 @@ pub async fn get_by_id(
     Path(id): Path<Uuid>,
 
 
-    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
+    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ReadParams>,
 
 ) -> Result<Json<serde_json::Value>, AppError> {
     let correlation_id = extract_correlation_id(&headers);

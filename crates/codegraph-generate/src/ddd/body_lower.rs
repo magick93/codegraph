@@ -2002,6 +2002,7 @@ mod tests {
                     rust_name: codegraph_naming::to_snake_case(name),
                     kind,
                     optional,
+                    scalar_type: None,
                 },
             );
         };

@@ -1,5 +1,6 @@
-{% if has_list or is_auditable %}
-{{ include_deleted_helper_fn }}
+{% if has_list or is_auditable or has_include %}
+{{ include_deleted_helper_fn }}{% if not has_list %}
+{% endif %}{% if has_list %}
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListParams {
@@ -53,10 +54,10 @@ pub struct ListParams {
     pub include_deleted: Option<bool>,
 {% endif %}
 }
-
+{% endif %}{% if has_list or (has_fts and (fts_rest_mode == "dedicated" or fts_rest_mode == "both")) %}
 fn default_page() -> u64 { 0 }
 fn default_page_size() -> u64 { 20 }
-{% if has_list %}
+{% endif %}{% if has_list %}
 /// Allowed filter keys for this entity (includes nested child/grandchild fields via dot notation).
 const ALLOWED_FILTER_KEYS: &[&str] = &[
 {% for ff in filter_fields %}
@@ -95,14 +96,14 @@ const ALLOWED_SORT_FIELDS: &[&str] = &[
     "{{ f }}",
 {% endfor %}
 ];
-{% endif %}{% if has_include %}
+{% endif %}{% endif %}{% if has_include and (has_list or has_read) %}
 /// Allowed include paths for eager-loading related entities.
 const ALLOWED_INCLUDE_KEYS: &[&str] = &[
 {% for path in include_paths %}
     "{{ path.alias }}",
 {% endfor %}
 ];
-{% endif %}
+{% endif %}{% if has_list %}
 
 /// List {{ entity_name }} with pagination and JSON:API filters.
 #[utoipa::path(
@@ -110,7 +111,7 @@ const ALLOWED_INCLUDE_KEYS: &[&str] = &[
 {% if role == "child" %}
     path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}",
     params(
-        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
+        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
         ListParams,
         ("fields[{{ module_name }}]" = Option<String>, Query, description = "Sparse fieldset: comma-separated {{ entity_name }} members to return (`id` is always returned). Child collections not named are not loaded."),
     ),

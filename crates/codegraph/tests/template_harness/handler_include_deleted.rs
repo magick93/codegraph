@@ -157,11 +157,11 @@ async fn auditable_handlers_render_the_role_gate() {
     );
 }
 
-/// An auditable entity WITHOUT an include surface still extracts `ListParams`
+/// An auditable entity WITHOUT an include surface still extracts `ReadParams`
 /// on GET (the extractor gate widens from `has_include` to
 /// `has_include or is_auditable`).
 #[tokio::test]
-async fn auditable_get_without_include_still_extracts_list_params() {
+async fn auditable_get_without_include_still_extracts_read_params() {
     let mock = setup_include_mock();
     let content = render_handler(&mock, &no_include_domain_config()).await;
 
@@ -170,8 +170,8 @@ async fn auditable_get_without_include_still_extracts_list_params() {
         "no include surface: the include field must be absent. Got:\n{content}"
     );
     assert!(
-        content.contains("crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,"),
-        "the auditable GET still extracts ListParams for the toggle. Got:\n{content}"
+        content.contains("crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ReadParams>,"),
+        "the auditable GET still extracts ReadParams for the toggle. Got:\n{content}"
     );
     assert!(
         content.contains("find_by_id_in(&unit, id, params.include_deleted.unwrap_or(false)"),
@@ -179,8 +179,78 @@ async fn auditable_get_without_include_still_extracts_list_params() {
     );
     assert!(
         content.contains("pub include_deleted: Option<bool>,"),
-        "ListParams is defined (widened gating) and carries the toggle. Got:\n{content}"
+        "the toggle has a field. Got:\n{content}"
     );
+}
+
+/// Issue #1138: a single read documents and extracts only what it uses, and
+/// an entity without a list has no list parameters at all.
+#[tokio::test]
+async fn a_single_read_has_its_own_parameters() {
+    let struct_of = |content: &str, name: &str| {
+        content
+            .split(&format!("pub struct {name} {{"))
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .map(|body| {
+                body.lines()
+                    .filter_map(|line| line.trim().strip_prefix("pub ")?.split(':').next())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+    };
+    let get_of = |content: &str| {
+        let start = content.find("get_by_id\"").unwrap();
+        content[start..]
+            .split("\npub async fn ")
+            .take(2)
+            .collect::<String>()
+    };
+
+    let with_include =
+        render_handler(&setup_include_mock_with_refs(), &include_domain_config()).await;
+    assert_eq!(
+        struct_of(&with_include, "ReadParams").unwrap(),
+        ["include", "include_deleted"]
+    );
+    assert!(
+        !get_of(&with_include).contains("ListParams"),
+        "{with_include}"
+    );
+
+    let plain = setup_include_mock();
+    let content = render_handler(&plain, &no_include_domain_config()).await;
+    assert_eq!(
+        struct_of(&content, "ReadParams").unwrap(),
+        ["include_deleted"]
+    );
+    assert!(
+        struct_of(&content, "ListParams")
+            .unwrap()
+            .contains(&"page".to_string())
+    );
+
+    let config: DomainConfig = codegraph_config::config::parse_domain_config_str(
+        r#"
+[defaults]
+operations = ["create", "read", "update", "delete"]
+
+[domains.hr]
+label = "HR"
+schema_dir = "hr"
+postgres_schema = "hr"
+entities = ["WorkerType"]
+"#,
+    )
+    .unwrap();
+    let content = render_handler(&plain, &config).await;
+    assert!(struct_of(&content, "ReadParams").is_some(), "{content}");
+    for unused in ["ListParams", "default_page"] {
+        assert!(
+            !content.contains(unused),
+            "no list, no `{unused}`: {content}"
+        );
+    }
 }
 
 /// A non-auditable entity's handler does NOT reference the param anywhere:

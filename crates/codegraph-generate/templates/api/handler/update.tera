@@ -4,19 +4,19 @@
 #[utoipa::path(
     put,
 {% if role == "child" %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- path_params.own -}} }",
     params(
-        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
 {% if optimistic_lock %}        ("If-Match" = Option<String>, Header, description = "The lock_version last read; a stale one answers 412"),
 {% endif %}    ),
 {% else %}
-    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }",
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- path_params.own -}} }",
 {% if optimistic_lock %}    params(
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
         ("If-Match" = Option<String>, Header, description = "The lock_version last read; a stale one answers 412"),
     ),
-{% else %}    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+{% else %}    params(("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}")),
 {% endif %}{% endif %}
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_update",

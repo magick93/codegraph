@@ -41,7 +41,7 @@
 //! - Binding precedence: field > earlier output > read model > manual
 //!   function.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use codegraph_core::traits::GraphQuerier;
@@ -76,6 +76,50 @@ pub struct DecisionCall {
     pub exports: Vec<(String, String, String)>,
     /// The service's output decisions, for messages.
     pub output_names: Vec<String>,
+    /// What each entry of [`Self::inputs`] that reads a record field holds,
+    /// by wire key. Documentation only: the engine reads the JSON as it is.
+    pub input_types: BTreeMap<String, InputType>,
+}
+
+/// The type of a decision input, as the OpenAPI document states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputType {
+    /// A Rust type with a schema of its own.
+    Rust(String),
+    /// A generated codelist enum, by name.
+    Codelist(String),
+}
+
+/// The type of service input `name`: its own declaration, or the type of the
+/// record `field` it reads when the declaration names a type only the domain
+/// model knows. `None` when neither says.
+fn input_type(dmn: &phero_ir::dmn::DmnModel, name: &str, field: &FieldInfo) -> Option<InputType> {
+    let declared = dmn
+        .inputs
+        .iter()
+        .find(|input| input.name == name)
+        .map(|input| &input.type_ref)
+        .or_else(|| {
+            let decision = dmn.decisions.iter().find(|d| d.name == name)?;
+            match decision.outputs.as_slice() {
+                [only] => Some(&only.type_ref),
+                _ => None,
+            }
+        })?;
+    if let phero_ir::TypeRef::Enum { name, .. } | phero_ir::TypeRef::Vocabulary { name, .. } =
+        declared
+    {
+        return Some(InputType::Codelist(name.clone()));
+    }
+    let rust = match crate::ddd::design::phero_type_to_rust(declared).as_deref() {
+        // FEEL reads a number, not the string a decimal is sent as elsewhere.
+        Some("rust_decimal::Decimal") => "f64".to_string(),
+        Some("NaiveDate") => "chrono::NaiveDate".to_string(),
+        Some("Uuid") => "uuid::Uuid".to_string(),
+        Some(other) => other.to_string(),
+        None => field.scalar_type.clone()?,
+    };
+    Some(InputType::Rust(rust))
 }
 
 /// A DMN input supplied by a hand-owned Rune function (history inputs).
@@ -491,10 +535,15 @@ pub(crate) fn decision_calls_for(
             ));
         };
         let mut inputs = Vec::new();
+        let mut input_types = BTreeMap::new();
         let mut providers: Vec<InputProvider> = Vec::new();
         for input in &service.inputs {
             if let Some(field) = field_for(fields, input) {
-                inputs.push((input.clone(), dto_wire_key(&field.rust_name, casing)));
+                let wire = dto_wire_key(&field.rust_name, casing);
+                if let Some(ty) = input_type(&dmn, input, field) {
+                    input_types.insert(wire.clone(), ty);
+                }
+                inputs.push((input.clone(), wire));
                 continue;
             }
             // An earlier call's output (issue #987): its value rides the
@@ -629,6 +678,7 @@ pub(crate) fn decision_calls_for(
             providers,
             exports: Vec::new(),
             output_names: service.outputs.clone(),
+            input_types,
         });
     }
     // A decided field must win for the later calls (issue #987): every call
@@ -1424,6 +1474,7 @@ mod tests {
                         rust_name: to_snake_case(name),
                         kind: crate::ddd::service_ops::FieldKind::String,
                         optional: false,
+                        scalar_type: None,
                     },
                 )
             })
@@ -1455,6 +1506,10 @@ mod tests {
                 sole_decision: true,
                 providers: Vec::new(),
                 output_names: vec!["Tier".to_string()],
+                input_types: BTreeMap::from([(
+                    "cents".to_string(),
+                    InputType::Rust("i64".to_string())
+                )]),
                 ..Default::default()
             }]
         );

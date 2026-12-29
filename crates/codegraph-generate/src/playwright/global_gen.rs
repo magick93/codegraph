@@ -39,6 +39,7 @@ impl GlobalGenerator for PlaywrightGlobalGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         // Group entities by domain, preserving stable order via BTreeMap.
         // Use pg_table_name from the schema (same as PlaywrightEntityGenerator) so that
         // the module names declared in lib.rs match the filenames on disk.

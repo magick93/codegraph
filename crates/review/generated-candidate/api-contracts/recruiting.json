@@ -20,17 +20,17 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/recruiting/applications/{application_id}",
+          "path": "/api/v1/recruiting/applications/{id}",
           "operation": "read"
         },
         {
           "method": "PUT",
-          "path": "/api/v1/recruiting/applications/{application_id}",
+          "path": "/api/v1/recruiting/applications/{id}",
           "operation": "update"
         },
         {
           "method": "DELETE",
-          "path": "/api/v1/recruiting/applications/{application_id}",
+          "path": "/api/v1/recruiting/applications/{id}",
           "operation": "delete"
         }
       ]
@@ -53,32 +53,32 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}",
+          "path": "/api/v1/recruiting/candidate/{id}",
           "operation": "read"
         },
         {
           "method": "PUT",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}",
+          "path": "/api/v1/recruiting/candidate/{id}",
           "operation": "update"
         },
         {
           "method": "POST",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}/actions/transition",
+          "path": "/api/v1/recruiting/candidate/{id}/actions/transition",
           "operation": "workflow_transition"
         },
         {
           "method": "POST",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}/actions/delegate",
+          "path": "/api/v1/recruiting/candidate/{id}/actions/delegate",
           "operation": "workflow_delegate"
         },
         {
           "method": "GET",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}/workflow",
+          "path": "/api/v1/recruiting/candidate/{id}/workflow",
           "operation": "workflow_state"
         },
         {
           "method": "GET",
-          "path": "/api/v1/recruiting/candidate/{candidate_id}/workflow/history",
+          "path": "/api/v1/recruiting/candidate/{id}/workflow/history",
           "operation": "workflow_history"
         }
       ]

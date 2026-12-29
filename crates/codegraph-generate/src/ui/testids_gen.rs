@@ -65,6 +65,7 @@ impl GlobalGenerator for UiTestidsGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         if !project.codegen.testid_module {
             // Listed in the plan but the feature is off: the silent-nothing
             // antipattern (issue #468 phase 1) — say so.

@@ -57,6 +57,7 @@ fn fields(pairs: &[(&str, FieldKind, bool)]) -> HashMap<String, FieldInfo> {
             rust_name,
             kind: *kind,
             optional: *optional,
+            scalar_type: None,
         };
         map.insert(name.to_string(), info);
     }
@@ -532,6 +533,7 @@ fn pay_run_fields() -> HashMap<String, FieldInfo> {
             rust_name: "run_status".to_string(),
             kind: FieldKind::Codelist,
             optional: false,
+            scalar_type: None,
         },
     );
     fields.insert(
@@ -540,6 +542,7 @@ fn pay_run_fields() -> HashMap<String, FieldInfo> {
             rust_name: "run_status".to_string(),
             kind: FieldKind::Codelist,
             optional: false,
+            scalar_type: None,
         },
     );
     fields
@@ -1361,6 +1364,7 @@ fn injected_scope(fk_optional: bool) -> InjectedScope {
             rust_name: "timecard_status".to_string(),
             kind: FieldKind::Codelist,
             optional: false,
+            scalar_type: None,
         },
     );
     fields.insert(
@@ -1369,6 +1373,7 @@ fn injected_scope(fk_optional: bool) -> InjectedScope {
             rust_name: "hours".to_string(),
             kind: FieldKind::Integer,
             optional: false,
+            scalar_type: None,
         },
     );
     InjectedScope {
@@ -1537,6 +1542,7 @@ fn cross_scope_field_comparisons_refuse() {
             rust_name: "status".to_string(),
             kind: FieldKind::String,
             optional: false,
+            scalar_type: None,
         },
     );
     let mut own = scopes_for_test(&fields);

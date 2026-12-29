@@ -64,6 +64,7 @@ mod fk_convention;
 mod ordering;
 mod output;
 mod pipeline;
+pub mod plain_enum;
 mod project_config;
 mod registry;
 mod rust_literal;

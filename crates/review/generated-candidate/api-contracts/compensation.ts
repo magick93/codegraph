@@ -46,9 +46,9 @@ export const apiContract: ApiContract = {
       routes: [
         { method: "GET", path: "/api/v1/compensation/pay-runs", operation: "list" },
         { method: "POST", path: "/api/v1/compensation/pay-runs", operation: "create" },
-        { method: "GET", path: "/api/v1/compensation/pay-runs/{pay_run_id}", operation: "read" },
-        { method: "PUT", path: "/api/v1/compensation/pay-runs/{pay_run_id}", operation: "update" },
-        { method: "DELETE", path: "/api/v1/compensation/pay-runs/{pay_run_id}", operation: "delete" },
+        { method: "GET", path: "/api/v1/compensation/pay-runs/{id}", operation: "read" },
+        { method: "PUT", path: "/api/v1/compensation/pay-runs/{id}", operation: "update" },
+        { method: "DELETE", path: "/api/v1/compensation/pay-runs/{id}", operation: "delete" },
       ],
     },
   },
