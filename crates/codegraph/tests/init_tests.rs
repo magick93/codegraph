@@ -2484,7 +2484,9 @@ fn doctor_ext_points_push_covered_domain_with_matching_component_no_extra_warn()
 
 const FUNC_BINDINGS_ROSETTA: &str = "namespace gen.store\n\ntype WidgetType:\n\tlabel string (1..1)\n\nfunc OrderScore:\n\tinputs:\n\t\tamount number (1..1)\n\toutput:\n\t\tresult number (1..1)\n\tset result:\n\t\tamount\n";
 
-fn doctor_with_functions(domains_extra: &str, profiles_extra: Option<&str>) -> Option<String> {
+/// `features` are the `[features]` lines of the project's profile; `None` runs
+/// without a profiles.toml.
+fn doctor_with_functions(domains_extra: &str, features: Option<&str>) -> Option<String> {
     let dir = TempDir::new().unwrap();
     let project = dir.path().join("demo-app");
     cmd_init(&init_args(dir.path(), "demo-app", None, false)).unwrap();
@@ -2504,7 +2506,7 @@ fn doctor_with_functions(domains_extra: &str, profiles_extra: Option<&str>) -> O
     toml.push_str(domains_extra);
     fs::write(&domains, toml).unwrap();
 
-    let profiles_config = profiles_extra.map(|extra| {
+    let profiles_config = features.map(|features| {
         let profiles = project.join("profiles.toml");
         fs::write(
             &profiles,
@@ -2517,11 +2519,10 @@ description = "function bindings doctor gate"
 
 [profiles.default.features]
 rosetta_backend = true
-database_target = "sqlite"
+{features}
 
 [profiles.default.api]
 generators = ["functions"]
-{extra}
 "#
             ),
         )
@@ -2583,13 +2584,29 @@ fn doctor_validates_function_bindings() {
     // `sql` on a sqlite-target profile: hard failure naming the function.
     let out = doctor_with_functions(
         "\n[functions.\"OrderScore\"]\nimplementation = \"sql\"\n",
-        Some(""),
+        Some("database_target = \"sqlite\""),
     )
     .unwrap();
     assert!(
         out.contains("hard check") || !out.starts_with("ok:"),
         "sql on sqlite must fail: {out}"
     );
+
+    // Issue #1131: a domain worker runs `manual` functions, not `sql` or
+    // `external` ones.
+    let workers = "persistence_provider = \"cornucopia\"\ndeployment_topology = \"workers\"";
+    for (implementation, passes) in [("manual", true), ("sql", false), ("external", false)] {
+        let out = doctor_with_functions(
+            &format!("\n[functions.\"OrderScore\"]\nimplementation = \"{implementation}\"\n"),
+            Some(workers),
+        )
+        .unwrap();
+        assert_eq!(
+            out.starts_with("ok:"),
+            passes,
+            "{implementation} on Workers: {out}"
+        );
+    }
 }
 
 /// Media storage doctor gate (issue #625 PR-A): the graph-free checks

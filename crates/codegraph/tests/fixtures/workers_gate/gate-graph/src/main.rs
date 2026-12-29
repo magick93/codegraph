@@ -65,12 +65,15 @@ async fn main() -> Result<()> {
                     PathBuf::from("design/inventory.ddd"),
                 ]
             });
+            // The hand-written function's signature (issue #1131).
+            let rosetta = [PathBuf::from("model/leave.rosetta")];
             let args = codegraph::driver::RunArgs {
                 config_path: &config,
                 output: &output,
                 sources: codegraph::driver::SourceArgs {
                     mox_files: &mox_files,
                     ddd_files: &ddd,
+                    rosetta_files: &rosetta,
                     ..Default::default()
                 },
                 generation: codegraph::driver::GenerationArgs::default(),

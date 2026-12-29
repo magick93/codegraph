@@ -484,6 +484,17 @@ errors non-fatally — a broken binding must never half-generate.
   `ddd_decisions_live_gate` cross-tenant leg (another org's same-named
   run with two lines does not reach the count), the wasm worker gate's
   scoped `manual.rs`, and the E2 functions compile gate.
+  **Failures (issue #1131):** `return Err(ctx.refuse(status, code,
+  message))` answers that 4xx as an `AppError`; every other error answers 500
+  `INTERNAL_ERROR` with its text logged, not sent. The refusal travels in the
+  context beside the unchanged `Result<T, String>` signature, and counts only
+  when the returned string equals its message. `sql` and `external`
+  endpoints answer their failures the same way (`functions/http_errors.rs`).
+  A domain whose exposed functions are all `dsl` keeps its bytes. The
+  decision input provider ignores refusals (422 `DECISION_INPUT_FAILED`).
+  Gates: `cargo test -p codegraph --test function_refusal_tests` (the emitted
+  endpoint run over HTTP) and `hurl/91_manual_function.hurl` in the
+  `workers_live_gate` fixture.
   `manual.rs` = **write-once** `DefaultManualImpls` stubs (generator
   emits only when absent — hand edits survive regen; the trait re-emits,
   so signature drift fails to compile in the hand file). Layout
@@ -578,8 +589,8 @@ errors non-fatally — a broken binding must never half-generate.
   `webhook_dispatch` is IMPLIED into the plan when a function-event
   binding exists (the spawn without the module would be E0433) — the
   webhook CRUD surface stays capability-gated. Workers topology warns
-  once and skips function-consumer placement (functions-plane worker
-  routing is the recorded deferral).
+  once and skips function-consumer placement (the recorded deferral; the
+  rest of the functions plane is worker-routed).
 - Gates: `cargo test -p codegraph --test rosetta_function_tests` (24:
   binding resolution, sqlite refusal, byte-identity, split+write-once,
   HTTP surface, 501s, VO refusal, sql migration+impl, external
@@ -590,8 +601,13 @@ errors non-fatally — a broken binding must never half-generate.
   stack) + `--test init_tests ::doctor_validates_function_bindings` +
   the in-crate `ddd::functions_sql` lowering unit tests.
 - Deferred: VO-typed exposed signatures (VO projection),
-  worker-topology routing of the functions plane (incl. function-event
-  consumer placement), the
+  `sql` and `external` functions on Workers (refused by name since #1131:
+  `FunctionBindings::validate_for_target`, on the run path and in doctor,
+  with or without `--mox-files`), function-event consumer placement on
+  Workers (still skipped with a warning). Known problem: generated `sql` and
+  `external` code does not compile on the monolith either;
+  `emitted_crate_compiles_with_exposed_functions` shows it and runs in no CI
+  lane. Also deferred: the
   `.evt`-only monolith drain-spawn gap (pre-existing — the spawn widened
   for function events only), sql auto-invocation from event consumers.
   B2 eligibility-rule endpoint guards (#338) have LANDED: see

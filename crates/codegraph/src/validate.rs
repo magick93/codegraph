@@ -1848,12 +1848,16 @@ pub async fn check_function_bindings(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     database_target: &str,
+    workers_topology: bool,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     if config.functions.is_empty() {
         return errors;
     }
-    if let Err(e) = config.functions.validate_for_target(database_target) {
+    if let Err(e) = config
+        .functions
+        .validate_for_target(database_target, workers_topology)
+    {
         errors.push(e.to_string());
         return errors;
     }

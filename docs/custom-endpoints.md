@@ -88,6 +88,38 @@ that alters the signature fails to compile in your file instead of drifting.
 Until a provider is registered the endpoint answers 501 naming the gap.
 `ctx.identity` carries the caller's API key, organization, user and role.
 
+### Refusing a request
+
+Return the string `ctx.refuse` gives you:
+
+```rust
+use axum::http::StatusCode;
+
+if baseline == candidate {
+    return Err(ctx.refuse(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "SAME_PAY_RUN",
+        "baseline and candidate are the same pay run",
+    ));
+}
+```
+
+The caller gets that status and the error body every other route uses:
+
+```json
+{ "error": { "code": "SAME_PAY_RUN", "message": "baseline and candidate are the same pay run" } }
+```
+
+Any other `Err(text)`, such as a failed query, answers 500 with the code
+`INTERNAL_ERROR`. The text goes to the log and is not sent to the caller. The
+same happens if you change the string `ctx.refuse` returned, or pass it a
+status outside 4xx.
+
+The signature stays `Result<T, String>`, so a `manual.rs` written before
+`ctx.refuse` existed keeps compiling. Its errors now answer that 500 instead
+of sending their text. A function used as a decision input answers 422
+`DECISION_INPUT_FAILED` with the text, refusal or not.
+
 ### The CLI command
 
 Declare an IFML `command` whose `on run` action names the function. The
@@ -135,8 +167,21 @@ generates exactly this example.
 - Function inputs and output must be primitives, codelists or entities
   (entity `{Title}Response` DTOs). Value-object-typed slots are refused at
   generation, naming the function.
-- Functions are emitted at the output root: workers-topology function
-  routing is not implemented yet.
+
+### On Workers
+
+With `deployment_topology = "workers"` a function belongs to its domain's
+worker: `workers/{domain}/src/api/{domain}/functions_api.rs` and
+`workers/{domain}/src/domain/{domain}/functions/`. The gateway forwards the
+same `/api/{v}/{domain}/{fn}` address.
+
+| Binding | On Workers |
+|---|---|
+| `implementation = "manual"` | yes. Open a client with `ctx.client()` and scope the transaction with `ctx.scope(&tx)`; there is no `ctx.scoped()` |
+| `implementation = "dsl"` | yes |
+| `implementation = "sql"` | no: refused at generation and by `codegraph doctor` |
+| `implementation = "external"` | no: refused the same way. Call the service from a `manual` function |
+| `exposure = "event"` | not yet: skipped with a warning |
 
 ## 2. `custom_routes` and `handwritten_routes.rs`
 
@@ -218,3 +263,7 @@ They live under the gitignored `generated/` tree. `codegraph init`'s
 `.gitignore` un-ignores exactly the write-once files (`functions/manual.rs`,
 `functions/provide.rs`, `api/*/handwritten_routes.rs`). Existing projects can
 copy that block from `crates/codegraph-generate/templates/project/gitignore.tera`.
+
+That block covers the monolith's paths. On Workers the same files live under
+`generated/workers/{domain}/src/`, so add the matching lines for that tree, or
+keep the sources elsewhere and copy them in with a `post_generate` hook.

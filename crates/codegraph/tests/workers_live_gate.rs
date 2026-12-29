@@ -1027,6 +1027,7 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
     let crud = passed.iter().any(|(name, statuses)| {
         !name.contains("_actions")
             && !name.starts_with("90_")
+            && !name.starts_with("91_")
             && (statuses.contains(&200) || statuses.contains(&201))
     });
     // 409: the hand-authored workflow contract, both wrong-state edges.
@@ -1036,6 +1037,12 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
         .find(|(_, statuses)| {
             statuses.iter().filter(|s| **s == 409).count() >= 2 && statuses.contains(&200)
         });
+    // Issue #1131: the hand-written function — its rows are the caller's
+    // organization's, a refusal keeps its status, a failure is a 500.
+    let function = passed
+        .iter()
+        .filter(|(name, _)| name == "91_manual_function.hurl")
+        .any(|(_, statuses)| *statuses == [201, 200, 200, 401, 422, 500]);
     // 501: the service-op seam in a generated actions contract.
     let seam = passed
         .iter()
@@ -1057,6 +1064,12 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
         return Err(format!(
             "90_workflow_transition_409.hurl must pass with both its 409 edges \
              (back-transition + terminal replay) and its 200s — inventories:\n{}",
+            report.join("\n")
+        ));
+    }
+    if !function {
+        return Err(format!(
+            "91_manual_function.hurl must pass — inventories:\n{}",
             report.join("\n")
         ));
     }
@@ -1189,6 +1202,12 @@ async fn run_suite_on_scratch(_admin: &PgTarget, scratch: &str) -> Result<(), St
              into the generated hurl dir by the post_generate hook — got {entries:?}"
         ));
     }
+    if !entries.iter().any(|f| f == "91_manual_function.hurl") {
+        return Err(format!(
+            "the hand-authored 91_manual_function.hurl must be seeded into the \
+             generated hurl dir by the post_generate hook — got {entries:?}"
+        ));
+    }
     let entity_contracts = entries
         .iter()
         .filter(|f| {
@@ -1199,6 +1218,7 @@ async fn run_suite_on_scratch(_admin: &PgTarget, scratch: &str) -> Result<(), St
                 && !f.ends_with("_actions.hurl")
                 && !stem.starts_with('0')
                 && !stem.starts_with("90_")
+                && !stem.starts_with("91_")
         })
         .count();
     if entity_contracts < 10 {

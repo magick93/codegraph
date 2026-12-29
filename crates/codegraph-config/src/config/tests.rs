@@ -1048,14 +1048,20 @@ fn all_binding_values_parse_and_sql_sqlite_refusal_is_target_aware() {
             "[domains.store]\nlabel = \"Store\"\nschema_dir = \"store\"\npostgres_schema = \"store\"\n\n[functions.\"PlaceBid\"]\n{key} = \"{value}\"\n"
         );
         let config = parse_domain_config_str(&toml).unwrap();
-        config.functions.validate_for_target("postgres").unwrap();
+        config
+            .functions
+            .validate_for_target("postgres", false)
+            .unwrap();
     }
 
     // `sql` on sqlite is a hard error naming the function; other values
     // are dialect-agnostic.
     let toml = "[domains.store]\nlabel = \"Store\"\nschema_dir = \"store\"\npostgres_schema = \"store\"\n\n[functions.\"PlaceBid\"]\nimplementation = \"sql\"\n";
     let config = parse_domain_config_str(toml).unwrap();
-    let err = config.functions.validate_for_target("sqlite").unwrap_err();
+    let err = config
+        .functions
+        .validate_for_target("sqlite", false)
+        .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("PlaceBid"), "{msg}");
     assert!(msg.contains("sqlite"), "{msg}");
@@ -1064,12 +1070,54 @@ fn all_binding_values_parse_and_sql_sqlite_refusal_is_target_aware() {
         "[domains.store]\nlabel = \"Store\"\nschema_dir = \"store\"\npostgres_schema = \"store\"\n\n[functions.\"PlaceBid\"]\nimplementation = \"manual\"\nexposure = \"event\"\n",
     )
     .unwrap();
-    config.functions.validate_for_target("sqlite").unwrap();
+    config
+        .functions
+        .validate_for_target("sqlite", false)
+        .unwrap();
 
     // dsl/manual + internal/http all validate clean.
     let toml = "[domains.store]\nlabel = \"Store\"\nschema_dir = \"store\"\npostgres_schema = \"store\"\n\n[functions.\"A\"]\nimplementation = \"manual\"\nexposure = \"http\"\n\n[functions.\"B\"]\n";
     let config = parse_domain_config_str(toml).unwrap();
-    config.functions.validate_for_target("postgres").unwrap();
+    config
+        .functions
+        .validate_for_target("postgres", false)
+        .unwrap();
+}
+
+/// Issue #1131: a domain worker cannot run a `sql` or `external` function;
+/// every one is named.
+#[test]
+fn workers_refuse_sql_and_external_functions() {
+    let config = |functions: &str| {
+        parse_domain_config_str(&format!(
+            "[domains.store]\nlabel = \"Store\"\nschema_dir = \"store\"\npostgres_schema = \"store\"\n{functions}"
+        ))
+        .unwrap()
+        .functions
+    };
+    let refused = config(
+        "[functions.\"Rate\"]\nimplementation = \"sql\"\n[functions.\"Quote\"]\nimplementation = \"external\"\nexposure = \"http\"\n",
+    );
+    refused.validate_for_target("postgres", false).unwrap();
+    let message = refused
+        .validate_for_target("postgres", true)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "\"Rate\"",
+        "\"sql\"",
+        "\"Quote\"",
+        "\"external\"",
+        "workers",
+        "manual",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    config(
+        "[functions.\"A\"]\nimplementation = \"manual\"\nexposure = \"http\"\n[functions.\"B\"]\nexposure = \"http\"\n",
+    )
+    .validate_for_target("postgres", true)
+    .unwrap();
 }
 
 #[test]
