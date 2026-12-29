@@ -1085,6 +1085,19 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
     Ok(report)
 }
 
+/// The `auth` objects `0001_basejump_install.sql` references. Supabase creates
+/// them in the `postgres` database only, so without this the scratch database
+/// has no BaseJump and `GET /auth/memberships` answers 500. The same shim as
+/// `boot_migration_tests`.
+const AUTH_SHIM_SQL: &str = r#"
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
+    LANGUAGE sql STABLE AS $$
+    SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$;
+"#;
+
 /// The live gate: ensure the fixture stack → scratch database →
 /// regenerate → run the harness's workers suite through the generated
 /// testkit → assert results + the genuine status mix → drop the scratch db.
@@ -1108,7 +1121,14 @@ async fn run_live_gate() -> Result<(), String> {
         .map_err(|e| format!("create scratch database: {e}"))?;
     println!("scratch database: {scratch}");
 
-    let result = run_suite_on_scratch(&admin, &scratch).await;
+    let scratch_target = PgTarget {
+        db: scratch.clone(),
+        ..supabase_admin_target()
+    };
+    let result = match codegraph_ops::db::psql_exec(&scratch_target, AUTH_SHIM_SQL).await {
+        Ok(_) => run_suite_on_scratch(&admin, &scratch).await,
+        Err(e) => Err(format!("install the auth shim: {e}")),
+    };
 
     // Teardown: drop the scratch db (best effort); the stack stays up.
     let _ = codegraph_ops::db::psql_exec(
