@@ -1,0 +1,40 @@
+{% set response = "crate::domain::" ~ domain ~ "::" ~ module_name ~ "::dto_response::" ~ entity_name -%}
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+{% if has_create or has_update or service_ops | default(value=[]) | length > 0 %}
+/// One {{ entity_name }}.
+#[derive(utoipa::ToSchema)]
+pub struct {{ entity_name }}Envelope {
+    pub data: {{ response }}Response,
+    pub meta: crate::api::meta::Meta,
+}
+{% endif %}{% if has_read and not has_include %}
+/// One {{ entity_name }} with its links.
+#[derive(utoipa::ToSchema)]
+pub struct {{ entity_name }}LinkedEnvelope {
+    pub data: {{ response }}LinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+{% endif %}{% if has_list or has_fts %}
+/// A page of {{ entity_name }} records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct {{ entity_name }}ListEnvelope {
+    pub data: Vec<{{ response }}Response>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+{% if has_include %}    /// The records asked for with `include`, by path and then by record id.
+    #[schema(required = false)]
+    pub included: std::collections::HashMap<String, serde_json::Value>,
+{% endif %}    pub meta: crate::api::meta::Meta,
+}
+{% endif %}{% if has_embeddings %}
+/// The closest {{ entity_name }} records, best match first.
+#[derive(utoipa::ToSchema)]
+pub struct {{ entity_name }}MatchesEnvelope {
+    pub data: Vec<{{ response }}Response>,
+    pub meta: crate::api::meta::Meta,
+}
+{% endif %}

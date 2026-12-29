@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One PersonBase.
+#[derive(utoipa::ToSchema)]
+pub struct PersonBaseEnvelope {
+    pub data: crate::domain::common::person_base::dto_response::PersonBaseResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One PersonBase with its links.
+#[derive(utoipa::ToSchema)]
+pub struct PersonBaseLinkedEnvelope {
+    pub data: crate::domain::common::person_base::dto_response::PersonBaseLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of PersonBase records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct PersonBaseListEnvelope {
+    pub data: Vec<crate::domain::common::person_base::dto_response::PersonBaseResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more PersonBase records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single PersonBase object or an array of PersonBase objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = PersonBaseResponse),
+        (status = 201, description = "Single item created", body = PersonBaseEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "PersonBase",
     responses(
-        (status = 200, description = "OK", body = PersonBaseLinkedResponse),
+        (status = 200, description = "OK", body = PersonBaseLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_person_base_update",
     request_body = UpdatePersonBaseRequest,
     responses(
-        (status = 200, description = "Updated", body = PersonBaseResponse),
+        (status = 200, description = "Updated", body = PersonBaseEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "PersonBase",
     operation_id = "common_person_base_list",
     responses(
-        (status = 200, description = "OK", body = Vec<PersonBaseResponse>),
+        (status = 200, description = "OK", body = PersonBaseListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "person_base"))]

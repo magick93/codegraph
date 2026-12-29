@@ -71,7 +71,7 @@ pub struct {{ entity_name }}Response {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 {%- if optimistic_lock %}
-    /// The optimistic-locking version (issue #1091): send it back as
+    /// The optimistic-locking version: send it back as
     /// `If-Match` on an update; a stale value answers 412.
     #[serde(default)]
     pub lock_version: i64,

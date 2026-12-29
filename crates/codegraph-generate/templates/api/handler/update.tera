@@ -22,7 +22,7 @@
     operation_id = "{{ domain }}_{{ module_name }}_update",
     request_body = Update{{ entity_name }}Request,
     responses(
-        (status = 200, description = "Updated", body = {{ entity_name }}Response),
+        (status = 200, description = "Updated", body = {{ entity_name }}Envelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
 {% if update_guarded %}        (status = 403, description = "Denied by an eligibility rule"),

@@ -126,6 +126,7 @@ pub(super) async fn finish_routes(
             route.exec_in_block = crate::ddd::service_ops::render::render_exec_in_block(route);
         }
         route.job_fns = crate::ddd::service_ops::render::render_job_fns(route);
+        route.doc = crate::ddd::service_ops::operation_doc(route);
         // Issue #1115: a hand-written body composes the domain's operations
         // through their `{fn}_in` callables.
         if composable {

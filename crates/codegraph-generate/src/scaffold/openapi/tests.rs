@@ -117,6 +117,39 @@ fn a_schema_two_domains_share_is_listed_once() {
     assert_eq!(schema_names(&merged), ["Error", "Note", "NoteList"]);
 }
 
+/// `leave`'s own `Note` takes the prefix and meets the `LeaveNote` another
+/// source declares.
+#[test]
+fn a_prefixed_name_that_is_already_taken_is_refused() {
+    let different = json!({ "properties": { "minutes": { "type": "integer" } } });
+    let mut taken = sources(different.clone());
+    taken[0].document["components"]["schemas"]["LeaveNote"] =
+        json!({ "properties": { "leave": { "type": "string" } } });
+    let error = merge(json!({}), taken).unwrap_err();
+    assert!(
+        error.contains("schema `LeaveNote` has two definitions"),
+        "{error}"
+    );
+
+    // The same collision between tags.
+    let mut taken = sources(different.clone());
+    taken[1].document["tags"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "LeaveNote", "description": "Time / LeaveNote" }));
+    let error = merge(json!({}), taken).unwrap_err();
+    assert!(
+        error.contains("tag `LeaveNote` has two definitions"),
+        "{error}"
+    );
+
+    // An identical definition under the same name is not a collision.
+    let mut same = sources(different);
+    same[1].document["components"]["schemas"]["LeaveNote"] =
+        same[0].document["components"]["schemas"]["Note"].clone();
+    assert!(merge(json!({}), same).is_ok());
+}
+
 #[test]
 fn operation_ids_are_unique_or_the_merge_fails() {
     let source = |name: &str, paths: Value| Source {

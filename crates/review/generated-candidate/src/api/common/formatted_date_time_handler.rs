@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One FormattedDateTime.
+#[derive(utoipa::ToSchema)]
+pub struct FormattedDateTimeEnvelope {
+    pub data: crate::domain::common::formatted_date_time::dto_response::FormattedDateTimeResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One FormattedDateTime with its links.
+#[derive(utoipa::ToSchema)]
+pub struct FormattedDateTimeLinkedEnvelope {
+    pub data: crate::domain::common::formatted_date_time::dto_response::FormattedDateTimeLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of FormattedDateTime records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct FormattedDateTimeListEnvelope {
+    pub data: Vec<crate::domain::common::formatted_date_time::dto_response::FormattedDateTimeResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more FormattedDateTime records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single FormattedDateTime object or an array of FormattedDateTime objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = FormattedDateTimeResponse),
+        (status = 201, description = "Single item created", body = FormattedDateTimeEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "FormattedDateTime",
     responses(
-        (status = 200, description = "OK", body = FormattedDateTimeLinkedResponse),
+        (status = 200, description = "OK", body = FormattedDateTimeLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_formatted_date_time_update",
     request_body = UpdateFormattedDateTimeRequest,
     responses(
-        (status = 200, description = "Updated", body = FormattedDateTimeResponse),
+        (status = 200, description = "Updated", body = FormattedDateTimeEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "FormattedDateTime",
     operation_id = "common_formatted_date_time_list",
     responses(
-        (status = 200, description = "OK", body = Vec<FormattedDateTimeResponse>),
+        (status = 200, description = "OK", body = FormattedDateTimeListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "formatted_date_time"))]

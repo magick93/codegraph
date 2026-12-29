@@ -137,6 +137,31 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Candidate.
+#[derive(utoipa::ToSchema)]
+pub struct CandidateEnvelope {
+    pub data: crate::domain::recruiting::candidate::dto_response::CandidateResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Candidate records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct CandidateListEnvelope {
+    pub data: Vec<crate::domain::recruiting::candidate::dto_response::CandidateResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    /// The records asked for with `include`, by path and then by record id.
+    #[schema(required = false)]
+    pub included: std::collections::HashMap<String, serde_json::Value>,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Candidate records.
 ///
@@ -154,7 +179,7 @@ where
         description = "A single Candidate object or an array of Candidate objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = CandidateResponse),
+        (status = 201, description = "Single item created", body = CandidateEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -388,7 +413,7 @@ pub async fn get_by_id(
     operation_id = "recruiting_candidate_update",
     request_body = UpdateCandidateRequest,
     responses(
-        (status = 200, description = "Updated", body = CandidateResponse),
+        (status = 200, description = "Updated", body = CandidateEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -562,7 +587,7 @@ const ALLOWED_INCLUDE_KEYS: &[&str] = &[
     tag = "Candidate",
     operation_id = "recruiting_candidate_list",
     responses(
-        (status = 200, description = "OK", body = Vec<CandidateResponse>),
+        (status = 200, description = "OK", body = CandidateListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "recruiting", entity = "candidate"))]

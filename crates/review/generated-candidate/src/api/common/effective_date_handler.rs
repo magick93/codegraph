@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One EffectiveDate.
+#[derive(utoipa::ToSchema)]
+pub struct EffectiveDateEnvelope {
+    pub data: crate::domain::common::effective_date::dto_response::EffectiveDateResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One EffectiveDate with its links.
+#[derive(utoipa::ToSchema)]
+pub struct EffectiveDateLinkedEnvelope {
+    pub data: crate::domain::common::effective_date::dto_response::EffectiveDateLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of EffectiveDate records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct EffectiveDateListEnvelope {
+    pub data: Vec<crate::domain::common::effective_date::dto_response::EffectiveDateResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more EffectiveDate records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single EffectiveDate object or an array of EffectiveDate objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = EffectiveDateResponse),
+        (status = 201, description = "Single item created", body = EffectiveDateEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "EffectiveDate",
     responses(
-        (status = 200, description = "OK", body = EffectiveDateLinkedResponse),
+        (status = 200, description = "OK", body = EffectiveDateLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_effective_date_update",
     request_body = UpdateEffectiveDateRequest,
     responses(
-        (status = 200, description = "Updated", body = EffectiveDateResponse),
+        (status = 200, description = "Updated", body = EffectiveDateEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "EffectiveDate",
     operation_id = "common_effective_date_list",
     responses(
-        (status = 200, description = "OK", body = Vec<EffectiveDateResponse>),
+        (status = 200, description = "OK", body = EffectiveDateListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "effective_date"))]

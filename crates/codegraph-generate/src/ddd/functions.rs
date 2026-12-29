@@ -1450,10 +1450,17 @@ fn emit_function_endpoint(
             "        (status = 500, description = \"The function failed\", body = crate::error::ErrorResponse),"
         );
     }
-    wln!(
-        code,
-        "        (status = 501, description = \"Function not implemented (partial transpilation or awaiting hand-owned provider)\"),"
-    );
+    let not_implemented = match (can_fail, partial) {
+        (true, _) => Some("crate::error::ErrorResponse"),
+        (false, true) => Some("FunctionNotImplemented"),
+        (false, false) => None,
+    };
+    if let Some(body) = not_implemented {
+        wln!(
+            code,
+            "        (status = 501, description = \"The function is not implemented\", body = {body}),"
+        );
+    }
     wln!(code, "    ),");
     wln!(code, ")]");
     wln!(

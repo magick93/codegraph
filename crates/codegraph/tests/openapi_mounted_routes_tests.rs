@@ -17,6 +17,8 @@
 mod fixture;
 #[path = "test_framework/mounted_routes.rs"]
 mod mounted_routes;
+#[path = "test_framework/openapi_rules.rs"]
+mod openapi_rules;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -410,6 +412,8 @@ async fn monolith_serves_a_complete_document() {
     }
     for name in ["all", "payroll", "staffing"] {
         assert_well_formed(name, &documents[name]);
+        let broken = openapi_rules::violations(&documents[name], &[]);
+        assert!(broken.is_empty(), "{name}:\n{}", broken.join("\n"));
     }
 
     let fields = |schema: &str| -> Vec<String> {

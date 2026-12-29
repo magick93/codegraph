@@ -5,14 +5,14 @@
 {% include "api/openapi_security.tera" %}
 }
 
-use security::ApiKeySecurity;
-{% else %}use super::security::ApiKeySecurity;
+use security::{ApiKeySecurity, ErrorResponses};
+{% else %}use super::security::{ApiKeySecurity, ErrorResponses};
 {% endif %}use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "{{ title }}", version = "{{ version }}"),
-    modifiers(&ApiKeySecurity),
+    modifiers(&ApiKeySecurity, &ErrorResponses),
     paths(
 {% for entity in entities %}
 {% if entity.has_create %}
@@ -107,7 +107,8 @@ use security::ApiKeySecurity;
         crate::cases::routes::SentryWatchView,
         crate::cases::routes::SentryInspection,
         crate::cases::routes::SentryResponse,
-{% endif %}    )),
+{% endif %}        crate::error::ErrorResponse,
+    )),
     security(("ApiKeyAuth" = [])),
     tags(
 {% for entity in entities %}

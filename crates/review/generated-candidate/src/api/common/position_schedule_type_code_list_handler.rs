@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One PositionScheduleTypeCodeList.
+#[derive(utoipa::ToSchema)]
+pub struct PositionScheduleTypeCodeListEnvelope {
+    pub data: crate::domain::common::position_schedule_type_code_list::dto_response::PositionScheduleTypeCodeListResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One PositionScheduleTypeCodeList with its links.
+#[derive(utoipa::ToSchema)]
+pub struct PositionScheduleTypeCodeListLinkedEnvelope {
+    pub data: crate::domain::common::position_schedule_type_code_list::dto_response::PositionScheduleTypeCodeListLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of PositionScheduleTypeCodeList records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct PositionScheduleTypeCodeListListEnvelope {
+    pub data: Vec<crate::domain::common::position_schedule_type_code_list::dto_response::PositionScheduleTypeCodeListResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more PositionScheduleTypeCodeList records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single PositionScheduleTypeCodeList object or an array of PositionScheduleTypeCodeList objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = PositionScheduleTypeCodeListResponse),
+        (status = 201, description = "Single item created", body = PositionScheduleTypeCodeListEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "PositionScheduleTypeCodeList",
     responses(
-        (status = 200, description = "OK", body = PositionScheduleTypeCodeListLinkedResponse),
+        (status = 200, description = "OK", body = PositionScheduleTypeCodeListLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_position_schedule_type_code_list_update",
     request_body = UpdatePositionScheduleTypeCodeListRequest,
     responses(
-        (status = 200, description = "Updated", body = PositionScheduleTypeCodeListResponse),
+        (status = 200, description = "Updated", body = PositionScheduleTypeCodeListEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "PositionScheduleTypeCodeList",
     operation_id = "common_position_schedule_type_code_list_list",
     responses(
-        (status = 200, description = "OK", body = Vec<PositionScheduleTypeCodeListResponse>),
+        (status = 200, description = "OK", body = PositionScheduleTypeCodeListListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "position_schedule_type_code_list"))]

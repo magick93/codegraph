@@ -6,6 +6,7 @@
     followed by a `{%-` tag (support, list, mox, service_op) therefore
     ends WITHOUT a trailing newline — that removed tag trimmed it. -#}
 {% include "api/handler/support.tera" -%}
+{% include "api/handler/envelopes.tera" -%}
 {% include "api/handler/create.tera" -%}
 {% include "api/handler/read.tera" -%}
 {% include "api/handler/update.tera" -%}

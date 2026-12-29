@@ -61,6 +61,42 @@ pub struct DelegateRequest {
     pub available_transitions: Vec<String>,
 }
 
+/// The workflow state of one record.
+#[derive(utoipa::ToSchema)]
+{% if has_approval_status %}#[schema(as = WorkflowApprovalStateEnvelope)]
+{% endif %}pub struct WorkflowStateEnvelope {
+    pub data: WorkflowStateResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+{% if machine %}/// The workflow state of one record, with its machine.
+#[derive(utoipa::ToSchema)]
+{% if has_approval_status %}#[schema(as = WorkflowApprovalMachineState)]
+{% endif %}pub struct WorkflowMachineState {
+    pub entity_id: Uuid,
+    pub current_state: String,
+{% if has_approval_status %}
+    pub approval_state: Option<String>,
+{% endif %}
+    pub is_terminal: bool,
+    pub available_transitions: Vec<String>,
+    pub machine: super::{{ module_name }}_machine::MachineReadModelResponse,
+}
+
+#[derive(utoipa::ToSchema)]
+{% if has_approval_status %}#[schema(as = WorkflowApprovalMachineStateEnvelope)]
+{% endif %}pub struct WorkflowMachineStateEnvelope {
+    pub data: WorkflowMachineState,
+    pub meta: crate::api::meta::Meta,
+}
+
+{% endif %}/// The workflow history of one record, oldest first.
+#[derive(utoipa::ToSchema)]
+pub struct ProcessHistoryEnvelope {
+    pub data: Vec<ProcessHistoryEntry>,
+    pub meta: crate::api::meta::Meta,
+}
+
 /// A single entry in the workflow process history (HR Open ProcessHistoryType compatible).
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ProcessHistoryEntry {

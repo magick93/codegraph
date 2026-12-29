@@ -6924,7 +6924,8 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   - **Merging** (`scaffold/openapi/merge.rs`, emitted verbatim). A schema or tag
     two sources define alike is listed once; one they define differently gets
     each domain's prefix (`LeaveNote`). A repeated `operationId` gets its
-    domain's prefix, and one that is still repeated fails the dump.
+    domain's prefix, and one that is still repeated fails the dump. So does a
+    prefixed schema or tag name that is already taken.
   - **Undeployed domains.** At request time the gateway drops the paths of the
     domains this deployment does not bind (`scaffold/openapi/select.rs`).
   - **Left out, and named in `info.description`**: `/cases` (a TypeScript
@@ -6939,6 +6940,24 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     only its combined document lists them. The `-- --ignored` leg (ops
     `ops-core` shard, `just ops-openapi-document`) builds the monolith and checks
     the JSON it serves.
+  - **The document says what a handler sends and reads.** A response is
+    documented with its envelope: doc-only structs beside the handlers
+    (`api/handler/envelopes.tera`: `{E}Envelope`, `{E}ListEnvelope`; shared ones
+    in `api/meta`). They are concrete because utoipa inlines a generic's `T`. A
+    service operation's summary, body and responses come from
+    `service_ops::operation_doc`, an exhaustive match over `ExecutionKind`: a new
+    lowering does not compile until it is documented. A pure 501 seam lists no
+    200. Generator notes go in `//` comments, never in `///`.
+  - **Errors.** `api/openapi_errors.tera` gives every 4xx and 5xx without a body
+    the `ErrorResponse` schema and every operation a 401. The exceptions have
+    their own body on the wire: the webhook API (`WebhookError`) and a modeled
+    function's 501 (`FunctionNotImplemented`).
+  - Gates: `test_framework/openapi_rules.rs` (`violations`: no empty schema, the
+    shared error, no issue number, no `crate::` tag; exceptions are named with a
+    reason) over both topologies' documents; `statement_count_runtime_tests`
+    checks every answer of a running app against the document it serves
+    (`Conformance`, both topologies); `worker_wasm_compile_tests` type-checks a
+    TypeScript client generated from the document.
   - **One schema name, one shape.** utoipa silently keeps one of two schemas
     with the same name. A type whose shape differs between entities takes its
     own name (`#[schema(as = WorkflowApprovalStateResponse)]`), and the

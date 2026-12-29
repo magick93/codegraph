@@ -68,8 +68,8 @@ pub struct WebhookEndpointResponse {
     pub headers: serde_json::Value,
     pub is_active: bool,
     pub last_delivery: Option<DeliverySummary>,
-    /// The HMAC signing secret, present ONLY on the create response (issue
-    /// #1080): it is shown once, and every read omits it.
+    /// The HMAC signing secret, present ONLY on the create response: it is
+    /// shown once, and every read omits it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -102,6 +102,24 @@ pub struct DeliveryResponse {
     pub delivered_at: Option<chrono::DateTime<chrono::Utc>>,
     pub next_retry_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The error body of the webhook API: the text only.
+#[derive(utoipa::ToSchema)]
+pub struct WebhookError {
+    pub error: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct WebhookSecret {
+    /// The new signing secret. It is shown only here.
+    pub secret: String,
+}
+
+#[derive(utoipa::ToSchema)]
+pub struct WebhookRetry {
+    /// `queued_for_retry`.
+    pub status: String,
 }
 
 type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -257,7 +275,7 @@ async fn load_endpoint(
     operation_id = "webhooks_list_endpoints",
     responses(
         (status = 200, description = "The webhook endpoints of the organization", body = Vec<WebhookEndpointResponse>),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
     )
 )]
 pub async fn list_endpoints(
@@ -289,7 +307,7 @@ pub async fn list_endpoints(
     request_body = CreateWebhookEndpoint,
     responses(
         (status = 201, description = "Created; the signing secret is shown only here", body = WebhookEndpointResponse),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
     )
 )]
 pub async fn create_endpoint(
@@ -354,8 +372,8 @@ pub async fn create_endpoint(
     ),
     responses(
         (status = 200, description = "The webhook endpoint", body = WebhookEndpointResponse),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn get_endpoint(
@@ -382,8 +400,8 @@ pub async fn get_endpoint(
     request_body = UpdateWebhookEndpoint,
     responses(
         (status = 200, description = "Updated", body = WebhookEndpointResponse),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn update_endpoint(
@@ -440,8 +458,8 @@ pub async fn update_endpoint(
     ),
     responses(
         (status = 204, description = "Deleted, with its subscriptions and delivery log"),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn delete_endpoint(
@@ -492,9 +510,9 @@ pub async fn delete_endpoint(
         ("id" = Uuid, Path, description = "Webhook endpoint ID"),
     ),
     responses(
-        (status = 200, description = "The new signing secret", body = serde_json::Value),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 200, description = "The new signing secret", body = WebhookSecret),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn rotate_secret(
@@ -536,8 +554,8 @@ pub async fn rotate_secret(
     ),
     responses(
         (status = 200, description = "The subscriptions of the endpoint", body = Vec<SubscriptionResponse>),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn list_subscriptions(
@@ -596,8 +614,9 @@ pub async fn list_subscriptions(
     request_body = CreateSubscription,
     responses(
         (status = 201, description = "Created", body = SubscriptionResponse),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+{% if evt_events %}        (status = 400, description = "Unknown event type", body = WebhookError),
+{% endif %}        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn create_subscription(
@@ -682,8 +701,8 @@ pub async fn create_subscription(
     ),
     responses(
         (status = 204, description = "Deleted, with its delivery log"),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn delete_subscription(
@@ -728,8 +747,8 @@ pub async fn delete_subscription(
     ),
     responses(
         (status = 200, description = "The latest deliveries of the endpoint", body = Vec<DeliveryResponse>),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn list_deliveries(
@@ -790,9 +809,9 @@ pub async fn list_deliveries(
         ("delivery_id" = Uuid, Path, description = "Delivery ID"),
     ),
     responses(
-        (status = 200, description = "Queued for retry", body = serde_json::Value),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 200, description = "Queued for retry", body = WebhookRetry),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn retry_delivery(

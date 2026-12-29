@@ -50,6 +50,20 @@ pub struct WorkflowStateResponse {
     pub available_transitions: Vec<String>,
 }
 
+/// The workflow state of one record.
+#[derive(utoipa::ToSchema)]
+pub struct WorkflowStateEnvelope {
+    pub data: WorkflowStateResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// The workflow history of one record, oldest first.
+#[derive(utoipa::ToSchema)]
+pub struct ProcessHistoryEnvelope {
+    pub data: Vec<ProcessHistoryEntry>,
+    pub meta: crate::api::meta::Meta,
+}
+
 /// A single entry in the workflow process history (HR Open ProcessHistoryType compatible).
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ProcessHistoryEntry {
@@ -87,11 +101,10 @@ fn extract_correlation_id(headers: &HeaderMap, body_correlation_id: Option<Uuid>
     operation_id = "recruiting_candidate_workflow_transition",
     request_body = TransitionRequest,
     responses(
-        (status = 200, description = "Transitioned", body = WorkflowStateResponse),
-        (status = 202, description = "Accepted (approval required)"),
-        (status = 400, description = "Invalid transition"),
+        (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
         (status = 404, description = "Not found"),
-        (status = 409, description = "Conflict"),
+        (status = 409, description = "The current state has no such transition"),
+        (status = 501, description = "The transition names a guard the application does not implement"),
     )
 )]
 pub async fn transition(
@@ -180,8 +193,7 @@ pub async fn transition(
     request_body = DelegateRequest,
     responses(
         (status = 200, description = "Delegated"),
-        (status = 400, description = "No pending approval to delegate"),
-        (status = 404, description = "Not found"),
+        (status = 500, description = "No pending approval to delegate, or the delegation failed"),
     )
 )]
 pub async fn delegate(
@@ -221,7 +233,7 @@ pub async fn delegate(
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_state",
     responses(
-        (status = 200, description = "OK", body = WorkflowStateResponse),
+        (status = 200, description = "OK", body = WorkflowStateEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -264,7 +276,7 @@ pub async fn get_workflow_state(
     tag = "Candidate",
     operation_id = "recruiting_candidate_workflow_history",
     responses(
-        (status = 200, description = "OK", body = Vec<ProcessHistoryEntry>),
+        (status = 200, description = "OK", body = ProcessHistoryEnvelope),
         (status = 404, description = "Not found"),
     )
 )]

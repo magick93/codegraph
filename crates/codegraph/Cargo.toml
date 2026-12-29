@@ -72,6 +72,7 @@ phero-backend-cedar = { workspace = true }
 hotpath = { version = "0.34", optional = true }
 
 [dev-dependencies]
+jsonschema = { version = "0.68", default-features = false }
 tokio = { version = "1", features = ["full"] }
 # The machine read-model contract (issue #817): the kernel the read model
 # derives from, asserted directly in machine_read_model_tests.

@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One GenderCodeList.
+#[derive(utoipa::ToSchema)]
+pub struct GenderCodeListEnvelope {
+    pub data: crate::domain::common::gender_code_list::dto_response::GenderCodeListResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One GenderCodeList with its links.
+#[derive(utoipa::ToSchema)]
+pub struct GenderCodeListLinkedEnvelope {
+    pub data: crate::domain::common::gender_code_list::dto_response::GenderCodeListLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of GenderCodeList records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct GenderCodeListListEnvelope {
+    pub data: Vec<crate::domain::common::gender_code_list::dto_response::GenderCodeListResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more GenderCodeList records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single GenderCodeList object or an array of GenderCodeList objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = GenderCodeListResponse),
+        (status = 201, description = "Single item created", body = GenderCodeListEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "GenderCodeList",
     responses(
-        (status = 200, description = "OK", body = GenderCodeListLinkedResponse),
+        (status = 200, description = "OK", body = GenderCodeListLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_gender_code_list_update",
     request_body = UpdateGenderCodeListRequest,
     responses(
-        (status = 200, description = "Updated", body = GenderCodeListResponse),
+        (status = 200, description = "Updated", body = GenderCodeListEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "GenderCodeList",
     operation_id = "common_gender_code_list_list",
     responses(
-        (status = 200, description = "OK", body = Vec<GenderCodeListResponse>),
+        (status = 200, description = "OK", body = GenderCodeListListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "gender_code_list"))]

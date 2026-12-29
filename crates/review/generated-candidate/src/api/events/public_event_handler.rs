@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One PublicEvent.
+#[derive(utoipa::ToSchema)]
+pub struct PublicEventEnvelope {
+    pub data: crate::domain::events::public_event::dto_response::PublicEventResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One PublicEvent with its links.
+#[derive(utoipa::ToSchema)]
+pub struct PublicEventLinkedEnvelope {
+    pub data: crate::domain::events::public_event::dto_response::PublicEventLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of PublicEvent records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct PublicEventListEnvelope {
+    pub data: Vec<crate::domain::events::public_event::dto_response::PublicEventResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more PublicEvent records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single PublicEvent object or an array of PublicEvent objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = PublicEventResponse),
+        (status = 201, description = "Single item created", body = PublicEventEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "PublicEvent",
     responses(
-        (status = 200, description = "OK", body = PublicEventLinkedResponse),
+        (status = 200, description = "OK", body = PublicEventLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "events_public_event_update",
     request_body = UpdatePublicEventRequest,
     responses(
-        (status = 200, description = "Updated", body = PublicEventResponse),
+        (status = 200, description = "Updated", body = PublicEventEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "PublicEvent",
     operation_id = "events_public_event_list",
     responses(
-        (status = 200, description = "OK", body = Vec<PublicEventResponse>),
+        (status = 200, description = "OK", body = PublicEventListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "events", entity = "public_event"))]

@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Date.
+#[derive(utoipa::ToSchema)]
+pub struct DateEnvelope {
+    pub data: crate::domain::common::date::dto_response::DateResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One Date with its links.
+#[derive(utoipa::ToSchema)]
+pub struct DateLinkedEnvelope {
+    pub data: crate::domain::common::date::dto_response::DateLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Date records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct DateListEnvelope {
+    pub data: Vec<crate::domain::common::date::dto_response::DateResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Date records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single Date object or an array of Date objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = DateResponse),
+        (status = 201, description = "Single item created", body = DateEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Date",
     responses(
-        (status = 200, description = "OK", body = DateLinkedResponse),
+        (status = 200, description = "OK", body = DateLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_date_update",
     request_body = UpdateDateRequest,
     responses(
-        (status = 200, description = "Updated", body = DateResponse),
+        (status = 200, description = "Updated", body = DateEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -544,7 +573,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Date",
     operation_id = "common_date_list",
     responses(
-        (status = 200, description = "OK", body = Vec<DateResponse>),
+        (status = 200, description = "OK", body = DateListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "date"))]

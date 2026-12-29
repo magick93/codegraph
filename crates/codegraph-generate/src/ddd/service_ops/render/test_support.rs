@@ -6,7 +6,7 @@
 use crate::ddd::service_ops::types::{ExecutionKind, ExecutionRenderFacts, ServiceOpRoute};
 
 /// The render facts one route's execution block renders with.
-pub(super) fn facts(
+pub(in crate::ddd::service_ops) fn facts(
     domain: &str,
     entity_name: &str,
     entity_table: &str,
@@ -32,7 +32,7 @@ pub(super) fn facts(
 /// A `ServiceOpRoute` fixture: the renderer reads `execution`, `record_load`
 /// (the seam arm) and `render_facts`, so those are the parameters; every
 /// other field is a fixed plausible value.
-pub(super) fn route(
+pub(in crate::ddd::service_ops) fn route(
     service: &str,
     op_name: &str,
     render_facts: ExecutionRenderFacts,
@@ -72,11 +72,12 @@ pub(super) fn route(
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        doc: Default::default(),
     }
 }
 
 /// The `payroll` (`basic` arm) facts.
-pub(super) fn payroll_facts() -> ExecutionRenderFacts {
+pub(in crate::ddd::service_ops) fn payroll_facts() -> ExecutionRenderFacts {
     facts(
         "payroll",
         "PayRunType",
@@ -88,12 +89,12 @@ pub(super) fn payroll_facts() -> ExecutionRenderFacts {
 }
 
 /// The handler-matrix `root_service_ops` (`common`/`task`) facts.
-pub(super) fn matrix_facts() -> ExecutionRenderFacts {
+pub(in crate::ddd::service_ops) fn matrix_facts() -> ExecutionRenderFacts {
     facts("common", "Task", "task", "task_id", false, false)
 }
 
 /// The handler-matrix `service_ops_child_roles` (`common`/`task_note`) facts.
-pub(super) fn child_facts() -> ExecutionRenderFacts {
+pub(in crate::ddd::service_ops) fn child_facts() -> ExecutionRenderFacts {
     facts(
         "common",
         "TaskNote",

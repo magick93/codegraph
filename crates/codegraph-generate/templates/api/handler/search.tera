@@ -37,7 +37,7 @@ pub struct SearchParams {
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_search",
     responses(
-        (status = 200, description = "OK", body = Vec<{{ entity_name }}Response>),
+        (status = 200, description = "OK", body = {{ entity_name }}ListEnvelope),
         (status = 400, description = "Missing or empty q parameter"),
     )
 )]

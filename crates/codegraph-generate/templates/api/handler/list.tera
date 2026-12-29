@@ -124,7 +124,7 @@ const ALLOWED_INCLUDE_KEYS: &[&str] = &[
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_list",
     responses(
-        (status = 200, description = "OK", body = Vec<{{ entity_name }}Response>),
+        (status = 200, description = "OK", body = {{ entity_name }}ListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "{{ domain }}", entity = "{{ module_name }}"))]

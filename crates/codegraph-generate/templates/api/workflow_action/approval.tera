@@ -28,10 +28,8 @@
     operation_id = "{{ domain }}_{{ module_name }}_workflow_approve",
     request_body = ApprovalRequest,
     responses(
-        (status = 200, description = "Approved", body = WorkflowStateResponse),
-        (status = 400, description = "Cannot approve in current state"),
-        (status = 404, description = "Not found"),
-        (status = 409, description = "Conflict"),
+        (status = 200, description = "Approved", body = WorkflowStateEnvelope),
+        (status = 500, description = "No pending approval, or the step failed"),
     )
 )]
 pub async fn approve(
@@ -96,10 +94,8 @@ pub async fn approve(
     operation_id = "{{ domain }}_{{ module_name }}_workflow_reject",
     request_body = ApprovalRequest,
     responses(
-        (status = 200, description = "Rejected", body = WorkflowStateResponse),
-        (status = 400, description = "Cannot reject in current state"),
-        (status = 404, description = "Not found"),
-        (status = 409, description = "Conflict"),
+        (status = 200, description = "Rejected", body = WorkflowStateEnvelope),
+        (status = 500, description = "No pending approval, or the step failed"),
     )
 )]
 pub async fn reject(

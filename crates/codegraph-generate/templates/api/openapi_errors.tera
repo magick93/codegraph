@@ -1,0 +1,48 @@
+/// Gives every 4xx and 5xx response without a body of its own the shared error
+/// schema, and every operation the 401 of the authentication middleware.
+pub struct ErrorResponses;
+
+impl utoipa::Modify for ErrorResponses {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
+
+        let content = || {
+            RefOr::T(
+                ContentBuilder::new()
+                    .schema(Some(Ref::from_schema_name("ErrorResponse")))
+                    .build(),
+            )
+        };
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.patch,
+            ];
+            for operation in operations.into_iter().flatten() {
+                let responses = &mut operation.responses.responses;
+                responses.entry("401".to_string()).or_insert_with(|| {
+                    RefOr::T(
+                        ResponseBuilder::new()
+                            .description("Not authenticated")
+                            .build(),
+                    )
+                });
+                for (status, response) in responses.iter_mut() {
+                    if !status.starts_with(['4', '5']) {
+                        continue;
+                    }
+                    if let RefOr::T(response) = response {
+                        if response.content.is_empty() {
+                            response
+                                .content
+                                .insert("application/json".to_string(), content());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

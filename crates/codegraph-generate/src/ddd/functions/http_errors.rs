@@ -14,6 +14,16 @@ pub(super) const APP_ERROR: &str = "crate::error::AppError";
 pub(super) const MODELED_ERROR: &str = "(StatusCode, Json<serde_json::Value>)";
 
 const NOT_IMPLEMENTED: &str = r#"
+/// What a modeled function answers when its body did not transpile.
+#[derive(ToSchema)]
+#[schema(as = FunctionNotImplemented)]
+pub struct FunctionNotImplemented {
+    /// `not_implemented`.
+    pub error: String,
+    pub function: String,
+    pub hint: String,
+}
+
 /// 501 payload naming the function and the gap.
 fn not_implemented(function: &str, hint: &str) -> (StatusCode, Json<serde_json::Value>) {
     (

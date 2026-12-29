@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::app_state::AppState;
 use crate::error::AppError;
 
-/// One edge of the machine read model (issue #817): the event that fires
+/// One edge of the machine read model: the event that fires
 /// it, the state it leaves, the state it lands on, and the authored guard
 /// name when the edge carries one.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -30,7 +30,7 @@ pub struct MachineTransitionEdge {
     pub guard: Option<String>,
 }
 
-/// The machine read model (issue #817): the kernel-derived projection
+/// The machine read model: the kernel-derived projection
 /// over the entity's status column (which the write-both transitions keep
 /// in sync with the workflow instance). `machine_hash` is the FNV-1a
 /// digest over the canonical machine IR — a stale render is detectable.
@@ -43,6 +43,13 @@ pub struct MachineReadModelResponse {
     pub machine_hash: String,
     pub states: Vec<String>,
     pub available_transitions: Vec<MachineTransitionEdge>,
+}
+
+/// The machine read model of one record.
+#[derive(utoipa::ToSchema)]
+pub struct MachineReadModelEnvelope {
+    pub data: MachineReadModelResponse,
+    pub meta: crate::api::meta::Meta,
 }
 
 /// The machine's registry id (`{{ project.domain_types_crate }}::machines`).
@@ -93,7 +100,7 @@ pub(crate) async fn machine_read_model(
     })
 }
 
-/// The machine read model for {{ entity_name }} (issue #817).
+/// The machine read model for {{ entity_name }}.
 #[utoipa::path(
     get,
 {% if role == "child" %}
@@ -118,7 +125,7 @@ pub(crate) async fn machine_read_model(
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_machine",
     responses(
-        (status = 200, description = "OK", body = MachineReadModelResponse),
+        (status = 200, description = "OK", body = MachineReadModelEnvelope),
         (status = 404, description = "Not found"),
     )
 )]

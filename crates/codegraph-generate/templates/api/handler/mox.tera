@@ -1,19 +1,34 @@
-{% if mox_ops | default(value=[]) | length > 0 %}{% for op in mox_ops %}
+{% if mox_ops | default(value=[]) | length > 0 %}
+/// The parameters of a mox operation. The alias keeps utoipa from documenting
+/// an untyped body: each operation names the type it reads.
+type MoxOpBody = Option<axum::Json<serde_json::Value>>;
+{% for op in mox_ops %}{% set op_type = entity_name ~ "Op" ~ op.snake | pascal_case %}{% if op.params | length > 0 %}
+/// The parameters of `{{ op.name }}`.
+#[derive(utoipa::ToSchema)]
+pub struct {{ op_type }}Body {
+{% for p in op.params %}    pub {{ p.name }}: {{ p.rust_type }},
+{% endfor %}}
+{% endif %}
+/// The result of `{{ op.name }}`.
+#[derive(utoipa::ToSchema)]
+pub struct {{ op_type }}Envelope {
+    pub data: {{ op.return_type }},
+}
 
-/// Mox operation `{{ op.name }}` (issue #508 R2): `POST …/{id}/op/{{ op.snake }}`
-/// on the loaded row — the tested invocation contract. Params arrive as
-/// JSON body members; the result rides the standard `{"data": …}` envelope.
+// Mox operation (issue #508 R2): invoked on the loaded row. Params arrive as
+// JSON body members; the result rides the standard `{"data": …}` envelope.
+/// Run `{{ op.name }}` on a {{ entity_name }}.
 #[utoipa::path(
     post,
     path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/op/{{ op.snake }}",
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_op_{{ op.snake }}",
     params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
-    request_body(content = serde_json::Value, description = "The operation's parameters, by name"),
-    responses(
-        (status = 200, description = "The operation's result", body = serde_json::Value),
-        (status = 400, description = "A missing or invalid parameter"),
-        (status = 404, description = "Not found"),
+{% if op.params | length > 0 %}    request_body(content = {{ op_type }}Body, description = "The operation's parameters, by name"),
+{% endif %}    responses(
+        (status = 200, description = "The operation's result", body = {{ op_type }}Envelope),
+{% if op.params | length > 0 %}        (status = 400, description = "A missing or invalid parameter"),
+{% endif %}        (status = 404, description = "Not found"),
     )
 )]
 pub async fn mox_op_{{ op.snake }}(
@@ -21,7 +36,7 @@ pub async fn mox_op_{{ op.snake }}(
     Extension(api_key_info): Extension<ApiKeyInfo>,
     headers: HeaderMap,
     Path({{ param_name }}): Path<Uuid>,
-    body: Option<axum::Json<serde_json::Value>>,
+    body: MoxOpBody,
 ) -> Result<axum::response::Response, AppError> {
     use axum::response::IntoResponse;
     let correlation_id = extract_correlation_id(&headers);

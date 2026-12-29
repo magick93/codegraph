@@ -235,11 +235,22 @@ pub struct PresignRequest {
     pub mime_type: String,
 }
 
-/// Presign issuance (issue #625 PR-C): the app mints a short-lived PUT; the
-/// browser uploads DIRECTLY to the provider (no byte hop through the app);
+/// Where to PUT the bytes, and with which headers.
+#[derive(utoipa::ToSchema)]
+#[schema(as = PresignedUpload)]
+pub struct PresignedUpload {
+    pub key: String,
+    pub url: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub expires_in_secs: u64,
+}
+
+/// Mint a short-lived upload URL for {{ entity_name }} {{ media_field_name }}.
+///
+/// The browser uploads DIRECTLY to the provider (no byte hop through the app);
 /// the reference is persisted afterwards through the normal update path.
 ///
-/// Issue #884 gap 5: the bytes never pass through the app in this mode, so
+/// The bytes never pass through the app in this mode, so
 /// the app never populates the optional metadata columns (`size_field`/
 /// `etag_field`/`original_name_field` — the through-app INSERT is the only
 /// app-side writer). Like the reference itself, the client persists them —
@@ -259,7 +270,7 @@ pub struct PresignRequest {
     ),
     request_body = PresignRequest,
     responses(
-        (status = 200, description = "Presigned upload URL"),
+        (status = 200, description = "Presigned upload URL", body = PresignedUpload),
         (status = 404, description = "The owning record does not exist in this organization"),
         (status = 415, description = "Mime type not accepted"),
         (status = 503, description = "Media storage not configured"),
@@ -304,9 +315,24 @@ pub async fn presign(
     })))
 }
 {% else %}
-/// Through-app upload (issue #625 PR-C): bytes flow through the generated
-/// route; the app authorizes (middleware + the session-bundle parent gate)
-/// and writes the CHILD row on a second, short scoped transaction.
+/// The stored file.
+#[derive(utoipa::ToSchema)]
+#[schema(as = {{ entity_name }}{{ media_field_name | pascal_case }}Upload)]
+pub struct UploadedMedia {
+    pub key: String,
+    pub url: String,
+    #[schema(rename = "mimeType")]
+    pub mime_type: String,{% if size_column %}
+    pub size: i64,{% endif %}{% if etag_column %}
+    pub etag: Option<String>,{% endif %}{% if original_name_column %}
+    #[schema(rename = "originalName")]
+    pub original_name: Option<String>,{% endif %}
+}
+
+/// Upload {{ entity_name }} {{ media_field_name }}.
+// Bytes flow through the generated route; the app authorizes (middleware +
+// the session-bundle parent gate) and writes the CHILD row on a second,
+// short scoped transaction (issue #625).
 #[utoipa::path(
     put,
     path = "{{ route_prefix }}/{id}/{{ media_field_name }}",
@@ -319,7 +345,7 @@ pub async fn presign(
         ("id" = Uuid, Path, description = "The owning {{ entity_name }} id"),
     ),
     responses(
-        (status = 200, description = "Uploaded; the reference row is persisted"),
+        (status = 200, description = "Uploaded; the reference row is persisted", body = UploadedMedia),
         (status = 404, description = "The owning record does not exist in this organization"),
         (status = 413, description = "File exceeds max_bytes"),
         (status = 415, description = "Mime type not accepted"),
@@ -454,7 +480,9 @@ pub async fn upload(
 }
 {% endif %}
 
-/// Signed display (issue #625 PR-B, R8): resolve the stored reference and
+/// Redirect to {{ entity_name }} {{ media_field_name }}.
+///
+/// Resolve the stored reference and
 /// 307 to the provider display URL — private buckets mint a short-TTL
 /// signed GET, public buckets resolve the static URL. No bytes flow
 /// through the app.
@@ -551,7 +579,9 @@ pub async fn display(
     Ok(axum::response::Redirect::temporary(url))
 }
 
-/// Remove the reference AND the bytes: the reverse of upload. The child row
+/// Remove {{ entity_name }} {{ media_field_name }}, reference and bytes.
+///
+/// The child row
 /// goes first (row-then-bytes): a crash between the two leaves an orphaned
 /// object the `testkit storage --gc` sweep collects, while byte-first would
 /// leave a row pointing at a deleted object (a broken UI state).

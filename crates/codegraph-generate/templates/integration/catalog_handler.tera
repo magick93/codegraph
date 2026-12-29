@@ -94,9 +94,8 @@ pub async fn list_installations(
 pub struct InstallRequest {
     pub catalog_id: String,
     pub settings: Option<serde_json::Value>,
-    /// Optional HMAC-SHA256 signing secret for event delivery (issue #511,
-    /// provisionable via the API since #552 — no raw SQL). NULL/omitted ⇒
-    /// unsigned delivery.
+    /// Optional HMAC-SHA256 signing secret for event delivery. Null or omitted
+    /// means unsigned delivery.
     pub signing_secret: Option<String>,
 }
 
@@ -311,9 +310,8 @@ pub async fn update_installation_settings(
     Ok(Json(serde_json::json!({ "data": { "id": installation_id.to_string(), "settings": body } })))
 }
 
-/// Provision (or clear) the HMAC signing secret for an installation
-/// (issue #511 rider, API-provisionable since #552 — no raw SQL). The
-/// dispatcher SELECTs `i.signing_secret` fresh on every dispatch, so the
+/// Provision (or clear) the HMAC signing secret for an installation.
+/// The dispatcher SELECTs `i.signing_secret` fresh on every dispatch, so the
 /// next dispatch picks the new value up. The secret itself is never
 /// echoed back.
 #[derive(serde::Deserialize, utoipa::ToSchema)]

@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One Identifier.
+#[derive(utoipa::ToSchema)]
+pub struct IdentifierEnvelope {
+    pub data: crate::domain::common::identifier::dto_response::IdentifierResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One Identifier with its links.
+#[derive(utoipa::ToSchema)]
+pub struct IdentifierLinkedEnvelope {
+    pub data: crate::domain::common::identifier::dto_response::IdentifierLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of Identifier records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct IdentifierListEnvelope {
+    pub data: Vec<crate::domain::common::identifier::dto_response::IdentifierResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more Identifier records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single Identifier object or an array of Identifier objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = IdentifierResponse),
+        (status = 201, description = "Single item created", body = IdentifierEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "Identifier",
     responses(
-        (status = 200, description = "OK", body = IdentifierLinkedResponse),
+        (status = 200, description = "OK", body = IdentifierLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -347,7 +376,7 @@ pub async fn get_by_id(
     operation_id = "common_identifier_update",
     request_body = UpdateIdentifierRequest,
     responses(
-        (status = 200, description = "Updated", body = IdentifierResponse),
+        (status = 200, description = "Updated", body = IdentifierEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -550,7 +579,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "Identifier",
     operation_id = "common_identifier_list",
     responses(
-        (status = 200, description = "OK", body = Vec<IdentifierResponse>),
+        (status = 200, description = "OK", body = IdentifierListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "identifier"))]

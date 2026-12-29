@@ -9,8 +9,8 @@
     ),
     responses(
         (status = 200, description = "The subscriptions of the endpoint", body = Vec<SubscriptionResponse>),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn list_subscriptions(
@@ -69,8 +69,8 @@ pub async fn list_subscriptions(
     request_body = CreateSubscription,
     responses(
         (status = 201, description = "Created", body = SubscriptionResponse),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn create_subscription(
@@ -139,8 +139,8 @@ pub async fn create_subscription(
     ),
     responses(
         (status = 204, description = "Deleted, with its delivery log"),
-        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope"),
-        (status = 404, description = "Not found"),
+        (status = 403, description = "Neither an administrator role nor a `platform.webhooks` scope", body = WebhookError),
+        (status = 404, description = "Not found", body = WebhookError),
     )
 )]
 pub async fn delete_subscription(

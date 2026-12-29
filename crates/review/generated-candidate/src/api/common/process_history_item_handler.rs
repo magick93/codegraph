@@ -135,6 +135,35 @@ where
         Ok(CreateBody(body))
     }
 }
+// The response bodies as the handlers send them. Documentation only: a
+// handler builds the same shape with `json!`.
+
+/// One ProcessHistoryItem.
+#[derive(utoipa::ToSchema)]
+pub struct ProcessHistoryItemEnvelope {
+    pub data: crate::domain::common::process_history_item::dto_response::ProcessHistoryItemResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// One ProcessHistoryItem with its links.
+#[derive(utoipa::ToSchema)]
+pub struct ProcessHistoryItemLinkedEnvelope {
+    pub data: crate::domain::common::process_history_item::dto_response::ProcessHistoryItemLinkedResponse,
+    pub meta: crate::api::meta::Meta,
+}
+
+/// A page of ProcessHistoryItem records. With `fields[…]` a record carries only
+/// the members asked for, and `id`.
+#[derive(utoipa::ToSchema)]
+pub struct ProcessHistoryItemListEnvelope {
+    pub data: Vec<crate::domain::common::process_history_item::dto_response::ProcessHistoryItemResponse>,
+    /// How many records match, over all pages.
+    pub total: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub meta: crate::api::meta::Meta,
+}
+
 
 /// Create one or more ProcessHistoryItem records.
 ///
@@ -152,7 +181,7 @@ where
         description = "A single ProcessHistoryItem object or an array of ProcessHistoryItem objects",
     ),
     responses(
-        (status = 201, description = "Single item created", body = ProcessHistoryItemResponse),
+        (status = 201, description = "Single item created", body = ProcessHistoryItemEnvelope),
         (status = 207, description = "Bulk operation completed (partial success)", body = BulkCreateResponse),
         (status = 400, description = "Invalid request (empty array or exceeds batch limit)"),
         (status = 422, description = "Validation error"),
@@ -275,7 +304,7 @@ pub async fn create(
 
     tag = "ProcessHistoryItem",
     responses(
-        (status = 200, description = "OK", body = ProcessHistoryItemLinkedResponse),
+        (status = 200, description = "OK", body = ProcessHistoryItemLinkedEnvelope),
         (status = 404, description = "Not found"),
     )
 )]
@@ -353,7 +382,7 @@ pub async fn get_by_id(
     operation_id = "common_process_history_item_update",
     request_body = UpdateProcessHistoryItemRequest,
     responses(
-        (status = 200, description = "Updated", body = ProcessHistoryItemResponse),
+        (status = 200, description = "Updated", body = ProcessHistoryItemEnvelope),
         (status = 404, description = "Not found"),
         (status = 422, description = "Validation error"),
     )
@@ -550,7 +579,7 @@ const ORDERABLE_FILTER_KEYS: &[&str] = &[
     tag = "ProcessHistoryItem",
     operation_id = "common_process_history_item_list",
     responses(
-        (status = 200, description = "OK", body = Vec<ProcessHistoryItemResponse>),
+        (status = 200, description = "OK", body = ProcessHistoryItemListEnvelope),
     )
 )]
 #[tracing::instrument(skip(state, headers), fields(domain = "common", entity = "process_history_item"))]
