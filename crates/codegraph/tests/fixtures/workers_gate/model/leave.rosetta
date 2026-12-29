@@ -1,0 +1,13 @@
+// The hand-written HTTP function of the workers gate (issue #1131). The body
+// is ignored: domains.toml binds the function `manual`, and
+// functions/leave_manual.rs implements it.
+namespace leave
+
+func CountLeaveRequests: <"How many leave requests carry this title.">
+	inputs:
+		title string (1..1)
+	output:
+		found number (1..1)
+
+	set found:
+		0.0

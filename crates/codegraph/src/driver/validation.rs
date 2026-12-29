@@ -24,13 +24,17 @@ pub(super) async fn run_validation_gates(
 
     // Function bindings (issue #450): unknown function names are hard
     // config errors naming the offender; `sql` bindings are refused on
-    // the sqlite dialect. No-op when the `[functions]` table is absent.
+    // the sqlite dialect, `sql` and `external` ones on Workers. No-op when
+    // the `[functions]` table is absent.
     let binding_errors = crate::validate::check_function_bindings(
         be.querier(),
         domain_config,
         &build_plan
             .map(|p| p.database_target().to_string())
             .unwrap_or_else(|| "postgres".to_string()),
+        build_plan.is_some_and(|p| {
+            p.deployment_topology() == crate::profile::DeploymentTopology::Workers
+        }),
     )
     .await;
     if !binding_errors.is_empty() {

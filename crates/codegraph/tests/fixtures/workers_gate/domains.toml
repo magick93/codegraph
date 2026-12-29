@@ -75,3 +75,10 @@ postgres_schema = "security"
 label = "Vendor"
 schema_dir = "vendor"
 postgres_schema = "vendor"
+
+# Issue #1131: a hand-written HTTP function on a domain worker, implemented in
+# functions/leave_manual.rs and called through the gateway by
+# hurl/91_manual_function.hurl.
+[functions."CountLeaveRequests"]
+implementation = "manual"
+exposure = "http"

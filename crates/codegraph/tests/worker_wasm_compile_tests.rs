@@ -2402,6 +2402,7 @@ async fn build_worker_fixture() -> codegraph_core::mock::MockEngine {
     // the same-named manual Rune function — async, reading through the
     // worker's cornucopia `ClientSource` — which must compile on wasm32.
     mock.ingest_function(&line_count_function()).await.unwrap();
+    mock.ingest_function(&same_label_function()).await.unwrap();
     mock.ingest_actor_policy(&codegraph_core::types::ActorPolicyModel {
         actors: vec![codegraph_core::types::ActorNode {
             name: "Owner".to_string(),
@@ -2477,6 +2478,27 @@ fn line_count_function() -> codegraph_core::types::FunctionNode {
     }
 }
 
+/// A plainly modeled HTTP function (issue #1131): the generated body runs in
+/// the worker beside the hand-written one.
+fn same_label_function() -> codegraph_core::types::FunctionNode {
+    let mut function = line_count_function();
+    function.name = "SameLabel".to_string();
+    function.definition = Some("the label it is given".to_string());
+    function.output = Some(codegraph_core::types::FunctionInput {
+        name: "label".to_string(),
+        type_ref: "string".to_string(),
+        is_array: false,
+        is_optional: false,
+    });
+    function.operations = vec![codegraph_core::types::FunctionOperation {
+        is_add: false,
+        assign_root: "label".to_string(),
+        path: Vec::new(),
+        expr_json: r#"{"type":"symbolReference","value":{"symbol":"name"}}"#.to_string(),
+    }];
+    function
+}
+
 fn worker_domain_config() -> codegraph_config::config::DomainConfig {
     let manual_ops_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/manual_ops")
@@ -2522,9 +2544,14 @@ dir = "{manual_ops_dir}"
 forbid_self = "compensation.name"
 unless_roles = ["owner"]
 
-# codegraph#671: the decision input provider (hand-owned body).
+# codegraph#671: the decision input provider (hand-owned body), also an HTTP
+# endpoint of the worker (issue #1131).
 [functions."LineCount"]
 implementation = "manual"
+exposure = "http"
+
+[functions."SameLabel"]
+exposure = "http"
 
 [domains.compensation.entity_config.PayRunLineType]
 role = "child"
@@ -2726,6 +2753,7 @@ fn worker_build_plan() -> BuildPlan {
 /// request-scoped session — a fresh client, a transaction, `ctx.scope`
 /// (the query plane's RLS bundle), then a typed query — written over the
 /// write-once stub so the scoping surface compiles natively AND on wasm32.
+/// The refusal (issue #1131) keeps the `Result<T, String>` signature.
 fn write_scoped_manual_impl(worker_src: &Path) {
     let manual = worker_src
         .join("domain")
@@ -2743,6 +2771,13 @@ pub struct DefaultManualImpls;
 #[async_trait::async_trait]
 impl ManualImpls for DefaultManualImpls {
     async fn line_count(&self, ctx: &FunctionContext, name: String) -> Result<i64, String> {
+        if name.is_empty() {
+            return Err(ctx.refuse(
+                axum::http::StatusCode::NOT_FOUND,
+                "PAY_RUN_NOT_FOUND",
+                "no pay run has an empty name",
+            ));
+        }
         let mut client = ctx.client().await?;
         let tx = client.transaction().await.map_err(|e| e.to_string())?;
         ctx.scope(&tx).await?;
@@ -2820,6 +2855,22 @@ fn assert_generated_surface(output_dir: &Path) {
             "async fn line_count(&self, ctx: &FunctionContext, name: String) -> Result<i64, String>"
         ),
         "{functions_text}"
+    );
+    // Issue #1131: the worker serves both HTTP functions.
+    let functions_api =
+        fs::read_to_string(worker_src.join("api").join(DOMAIN).join("functions_api.rs"))
+            .expect("the worker's functions_api.rs");
+    for route in ["/line_count", "/same_label"] {
+        assert!(
+            functions_api.contains(&format!(".route(\"{route}\", post(")),
+            "{functions_api}"
+        );
+    }
+    assert!(
+        fs::read_to_string(worker_src.join("api").join(DOMAIN).join("router.rs"))
+            .expect("the worker's router")
+            .contains("functions_api::functions_routes()"),
+        "the worker's router mounts them"
     );
     // Issue #977: the checked-SQL service op is a QUERY route over the
     // query plane, not a 501 seam.

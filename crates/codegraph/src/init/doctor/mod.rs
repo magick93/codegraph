@@ -21,7 +21,7 @@ use design_files::{
     check_extension_points, check_ifml_files, check_union_integrity, compile_deploy_files,
 };
 use environment::{check_codegraph_rev, check_graph_cache, check_media, check_profiles};
-use model_files::{check_mox_files, check_rosetta_files};
+use model_files::{check_function_target, check_mox_files, check_rosetta_files};
 
 /// Options for `codegraph doctor`.
 #[derive(Debug, Clone)]
@@ -351,6 +351,9 @@ fn check_model_sources(
     build_plan: Option<&crate::profile::BuildPlan>,
     tally: &mut Tally,
 ) {
+    if let Some(config) = config {
+        tally.add_model(check_function_target(config, build_plan));
+    }
     if !args.mox_files.is_empty() {
         tally.add_model(check_mox_files(mox_sources, config));
         // Structured incompleteness reporting (issue #279): advisory WARN
@@ -363,14 +366,7 @@ fn check_model_sources(
         tally.soft_warnings += incomplete;
         tally.model_warnings += incomplete;
     } else if !args.rosetta_files.is_empty() {
-        tally.add_model(check_rosetta_files(
-            &args.rosetta_files,
-            config,
-            &build_plan
-                .as_ref()
-                .map(|p| p.database_target().to_string())
-                .unwrap_or_else(|| "postgres".to_string()),
-        ));
+        tally.add_model(check_rosetta_files(&args.rosetta_files, config));
     } else if schemas.has_json {
         tally.soft_warnings += 1;
         tally.model_warnings += 1;

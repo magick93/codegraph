@@ -1027,6 +1027,7 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
     let crud = passed.iter().any(|(name, statuses)| {
         !name.contains("_actions")
             && !name.starts_with("90_")
+            && !name.starts_with("91_")
             && (statuses.contains(&200) || statuses.contains(&201))
     });
     // 409: the hand-authored workflow contract, both wrong-state edges.
@@ -1036,6 +1037,12 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
         .find(|(_, statuses)| {
             statuses.iter().filter(|s| **s == 409).count() >= 2 && statuses.contains(&200)
         });
+    // Issue #1131: the hand-written function — its rows are the caller's
+    // organization's, a refusal keeps its status, a failure is a 500.
+    let function = passed
+        .iter()
+        .filter(|(name, _)| name == "91_manual_function.hurl")
+        .any(|(_, statuses)| *statuses == [201, 200, 200, 401, 422, 500]);
     // 501: the service-op seam in a generated actions contract.
     let seam = passed
         .iter()
@@ -1057,6 +1064,12 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
         return Err(format!(
             "90_workflow_transition_409.hurl must pass with both its 409 edges \
              (back-transition + terminal replay) and its 200s — inventories:\n{}",
+            report.join("\n")
+        ));
+    }
+    if !function {
+        return Err(format!(
+            "91_manual_function.hurl must pass — inventories:\n{}",
             report.join("\n")
         ));
     }
@@ -1085,6 +1098,19 @@ fn assert_genuine_status_mix(fixture: &Path) -> Result<Vec<String>, String> {
     Ok(report)
 }
 
+/// The `auth` objects `0001_basejump_install.sql` references. Supabase creates
+/// them in the `postgres` database only, so without this the scratch database
+/// has no BaseJump and `GET /auth/memberships` answers 500. The same shim as
+/// `boot_migration_tests`.
+const AUTH_SHIM_SQL: &str = r#"
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
+    LANGUAGE sql STABLE AS $$
+    SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$;
+"#;
+
 /// The live gate: ensure the fixture stack → scratch database →
 /// regenerate → run the harness's workers suite through the generated
 /// testkit → assert results + the genuine status mix → drop the scratch db.
@@ -1108,7 +1134,14 @@ async fn run_live_gate() -> Result<(), String> {
         .map_err(|e| format!("create scratch database: {e}"))?;
     println!("scratch database: {scratch}");
 
-    let result = run_suite_on_scratch(&admin, &scratch).await;
+    let scratch_target = PgTarget {
+        db: scratch.clone(),
+        ..supabase_admin_target()
+    };
+    let result = match codegraph_ops::db::psql_exec(&scratch_target, AUTH_SHIM_SQL).await {
+        Ok(_) => run_suite_on_scratch(&admin, &scratch).await,
+        Err(e) => Err(format!("install the auth shim: {e}")),
+    };
 
     // Teardown: drop the scratch db (best effort); the stack stays up.
     let _ = codegraph_ops::db::psql_exec(
@@ -1169,6 +1202,12 @@ async fn run_suite_on_scratch(_admin: &PgTarget, scratch: &str) -> Result<(), St
              into the generated hurl dir by the post_generate hook — got {entries:?}"
         ));
     }
+    if !entries.iter().any(|f| f == "91_manual_function.hurl") {
+        return Err(format!(
+            "the hand-authored 91_manual_function.hurl must be seeded into the \
+             generated hurl dir by the post_generate hook — got {entries:?}"
+        ));
+    }
     let entity_contracts = entries
         .iter()
         .filter(|f| {
@@ -1179,6 +1218,7 @@ async fn run_suite_on_scratch(_admin: &PgTarget, scratch: &str) -> Result<(), St
                 && !f.ends_with("_actions.hurl")
                 && !stem.starts_with('0')
                 && !stem.starts_with("90_")
+                && !stem.starts_with("91_")
         })
         .count();
     if entity_contracts < 10 {

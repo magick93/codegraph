@@ -119,11 +119,16 @@ impl FunctionBindings {
 
     /// Strict validation for everything checkable WITHOUT the graph:
     /// `implementation = "sql"` requires the Postgres dialect (a PL/pgSQL
-    /// function has no sqlite counterpart) — any other binding value is
+    /// function has no sqlite counterpart), and a Workers project supports
+    /// only `dsl` and `manual` (issue #1131) — any other binding value is
     /// legal since the placement slices landed (issues #450/#339/#340).
     /// Graph-known function names are validated by the driver's
     /// `ValidationPass` (it is the only layer that has the graph).
-    pub fn validate_for_target(&self, database_target: &str) -> Result<(), DomainConfigError> {
+    pub fn validate_for_target(
+        &self,
+        database_target: &str,
+        workers_topology: bool,
+    ) -> Result<(), DomainConfigError> {
         for (name, binding) in &self.0 {
             if binding.implementation == FunctionImplementation::Sql
                 && database_target.eq_ignore_ascii_case("sqlite")
@@ -133,6 +138,34 @@ impl FunctionBindings {
                      database_target = \"postgres\" — a Postgres function has \
                      no sqlite counterpart"
                 )));
+            }
+        }
+        if workers_topology {
+            let refused: Vec<String> = self
+                .0
+                .iter()
+                .filter_map(|(name, binding)| {
+                    let missing = match binding.implementation {
+                        FunctionImplementation::Sql => {
+                            "its generated call needs a SeaORM connection"
+                        }
+                        FunctionImplementation::External => {
+                            "its generated client needs `reqwest` and provider slots on AppState"
+                        }
+                        FunctionImplementation::Dsl | FunctionImplementation::Manual => {
+                            return None;
+                        }
+                    };
+                    Some(format!(
+                        "functions.\"{name}\": implementation \"{}\" is not supported with \
+                         deployment_topology = \"workers\" — {missing}, which a domain worker \
+                         does not have; use implementation = \"manual\"",
+                        binding.implementation.as_str()
+                    ))
+                })
+                .collect();
+            if !refused.is_empty() {
+                return Err(DomainConfigError::Invalid(refused.join("; ")));
             }
         }
         Ok(())

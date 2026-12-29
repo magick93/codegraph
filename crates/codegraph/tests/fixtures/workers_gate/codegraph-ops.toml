@@ -87,6 +87,14 @@ exec = "cp hurl/90_workflow_transition_409.hurl generated-workers/hurl/90_workfl
 on = "post_generate"
 fatal = false
 
+# Issue #1131: the hand-written function body and its contract. The body goes
+# over the generated stub, which the gate's wipe leaves fresh every run.
+[[hooks]]
+name = "seed-manual-function"
+exec = "cp functions/leave_manual.rs generated-workers/workers/leave/src/domain/leave/functions/manual.rs && cp hurl/91_manual_function.hurl generated-workers/hurl/91_manual_function.hurl"
+on = "post_generate"
+fatal = true
+
 extensions = []
 
 # Local Supabase-compatible stack for THIS fixture (ports 54340+; the

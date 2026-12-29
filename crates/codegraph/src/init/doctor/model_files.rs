@@ -248,6 +248,32 @@ pub(crate) fn declared_package(text: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+/// `[functions]` bindings the project's target cannot run: `sql` on SQLite,
+/// `sql` and `external` on Workers (issue #1131). The run path refuses the
+/// same ones; this needs no model files.
+pub(super) fn check_function_target(
+    config: &codegraph_config::config::DomainConfig,
+    build_plan: Option<&crate::profile::BuildPlan>,
+) -> (usize, usize) {
+    let database_target = build_plan.map_or_else(
+        || "postgres".to_string(),
+        |plan| plan.database_target().to_string(),
+    );
+    let workers = build_plan.is_some_and(|plan| {
+        plan.deployment_topology() == crate::profile::DeploymentTopology::Workers
+    });
+    match config
+        .functions
+        .validate_for_target(&database_target, workers)
+    {
+        Ok(()) => (0, 0),
+        Err(e) => {
+            println!("FAIL functions — {e}");
+            (1, 0)
+        }
+    }
+}
+
 /// Validate `--rosetta-files` for doctor: every file must pass the sigil
 /// pipeline (parse → lower → resolve; severity-Error diagnostics are hard
 /// failures, mirroring check_mox_files). A file namespace whose last
@@ -260,7 +286,6 @@ pub(crate) fn declared_package(text: &str) -> Option<String> {
 pub(super) fn check_rosetta_files(
     rosetta_files: &[PathBuf],
     domain_config: Option<&codegraph_config::config::DomainConfig>,
-    database_target: &str,
 ) -> (usize, usize) {
     let mut hard = 0;
     let mut soft = 0;
@@ -356,21 +381,13 @@ pub(super) fn check_rosetta_files(
         }
 
         // Function bindings (issues #450/#337): `[functions]` keys must
-        // match `func <Name>` declarations in the model, and `sql`
-        // bindings require the Postgres dialect. (Type resolvability
+        // match `func <Name>` declarations in the model. (What the target
+        // supports is `check_function_target`; type resolvability
         // needs the graph — the run path enforces it via
         // `check_exposed_function_types`.)
         if let Some(config) = domain_config
             && !config.functions.is_empty()
         {
-            if let Err(e) = config.functions.validate_for_target(database_target) {
-                hard += 1;
-                println!("FAIL functions — {e}");
-                println!(
-                    "     hint: implementation \"sql\" needs database_target = \"postgres\" \
-                     in profiles.toml"
-                );
-            }
             let declared: std::collections::HashSet<String> = file_texts
                 .iter()
                 .flat_map(|(_, text)| crate::init::rosetta_model::scan_rosetta_functions(text))

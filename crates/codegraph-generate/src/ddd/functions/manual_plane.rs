@@ -104,6 +104,14 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
         "    /// The calling request; `None` for a context built with `from_state`."
     );
     wln!(code, "    pub identity: Option<RequestIdentity>,");
+    wln!(
+        code,
+        "    /// What [`FunctionContext::refuse`] recorded, for the HTTP endpoint."
+    );
+    wln!(
+        code,
+        "    refusal: std::sync::Arc<std::sync::Mutex<Option<crate::error::AppError>>>,"
+    );
     wln!(code, "}}");
     wln!(code);
     wln!(code, "impl FunctionContext {{");
@@ -120,7 +128,10 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
         code,
         "    pub fn from_state(state: &crate::app_state::AppState) -> Self {{"
     );
-    wln!(code, "        Self {{ {handle}, identity: None }}");
+    wln!(
+        code,
+        "        Self {{ {handle}, identity: None, refusal: Default::default() }}"
+    );
     wln!(code, "    }}");
     wln!(code);
     wln!(
@@ -142,8 +153,12 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
     wln!(code, "                user_id: info.user_id,");
     wln!(code, "                role: info.role.clone(),");
     wln!(code, "            }}),");
+    wln!(code, "            refusal: Default::default(),");
     wln!(code, "        }}");
     wln!(code, "    }}");
+    for line in REFUSAL_METHODS.lines() {
+        wln!(code, "{line}");
+    }
     wln!(code);
     wln!(
         code,
@@ -250,6 +265,41 @@ pub(super) fn emit_function_context(code: &mut CodeWriter, project: &ProjectConf
     }
     wln!(code, "}}");
 }
+
+/// `refuse` and `refusal` (issue #1131). `ManualImpls` methods return
+/// `Result<T, String>` and `manual.rs` is consumer-owned, so a refusal
+/// travels beside the string: the context keeps it, and the endpoint answers
+/// it only when the call really failed with that message.
+const REFUSAL_METHODS: &str = r#"
+    /// Refuse the request with a 4xx answer:
+    /// `return Err(ctx.refuse(StatusCode::NOT_FOUND, "RATE_NOT_FOUND", "no such rate"));`
+    ///
+    /// Return the string unchanged: the HTTP endpoint then answers `status`
+    /// with `code` and `message` in the app's error body. Any other error, and
+    /// a status outside 4xx, answers 500; its text is logged, not sent.
+    pub fn refuse(
+        &self,
+        status: axum::http::StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> String {
+        let message = message.into();
+        let refusal = crate::error::AppError {
+            status,
+            code,
+            message: message.clone(),
+            details: None,
+            correlation_id: None,
+        };
+        *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(refusal);
+        message
+    }
+
+    /// The recorded refusal, when a call failed with exactly its message.
+    pub fn refusal(&self, error: &str) -> Option<crate::error::AppError> {
+        let recorded = self.refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
+        recorded.filter(|refusal| refusal.message == error && refusal.status.is_client_error())
+    }"#;
 
 /// The write-once `provide.rs` (codegraph#671): the one place the domain's
 /// manual provider is chosen, so regeneration never resets it.

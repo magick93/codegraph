@@ -286,8 +286,10 @@ exposure = "http"           # internal (default) | http | event
     behavior).
   - `manual` — hand-owned; never transpiled, even when fully transpilable
     (kills the duplicate-impl trap of a later model edit).
-  - `sql` / `external` — **reserved**: hard config errors naming the
-    owning slices (#339/#450) until they land.
+  - `sql` — a Postgres function lowered from the modeled body, in
+    `migrations/022000_functions.sql`. Not on SQLite, not on Workers.
+  - `external` — a typed HTTP call to `{DOMAIN}_SERVICE_BASE_URL`, with a
+    write-once client in `manual.rs`. Not on Workers.
 - **`exposure`** — how it is invoked:
   - `internal` — library call only (today's behavior).
   - `http` — authenticated `POST /api/v1/{domain}/{snake_fn}` + OpenAPI
@@ -296,10 +298,18 @@ exposure = "http"           # internal (default) | http | event
     **501** naming the function and the gap; `manual` ones dispatch
     through the `ManualImpls` provider registered by the write-once
     `functions/provide.rs` (`manual_impls()`).
-  - `event` — **reserved** (issue #340).
+  - `event` — runs when an event named after the function arrives. Skipped
+    with a warning on Workers.
+
+**On Workers (issue #1131)**: `dsl` and `manual` functions, internal or
+HTTP-exposed, run in their domain's worker, and the gateway forwards to them.
+`sql` and `external` ones are refused by name, at generation and by
+`codegraph doctor`: a worker has neither the SeaORM connection nor the client
+slots their generated code calls. Event-triggered functions are skipped with a
+warning.
 
 **Strict validation** (hard errors naming the offender): unknown function
-name, unknown enum value, reserved implementation/exposure values, and —
+name, unknown enum value, a binding the target cannot run, and —
 for HTTP-exposed functions — input/output types that resolve to no
 generated Rust type (value objects, unknown titles). Exposed signatures
 resolve through the API plane: primitives stay builtin, codelists become
@@ -344,6 +354,11 @@ Read through a scoped transaction unless the function deliberately needs a
 cross-tenant view. A context built with `from_state` carries no identity,
 and `scope` refuses on it.
 
+**Refusing a request (issue #1131).** `return Err(ctx.refuse(status, code,
+message));` answers that 4xx in the app's error body. Any other error answers
+500 and its text only reaches the log. See
+[custom-endpoints.md](custom-endpoints.md#refusing-a-request).
+
 **Feeding decisions.** When a `.ddd` op `invokes` a `.dmn` service, an
 input that matches no record or body field binds to the manual function
 of the same name. The function's own parameters bind by name from the
@@ -384,9 +399,10 @@ the router, OpenAPI, AppState and CLI planes read the bindings directly,
 so a plan that omitted it used to emit references to files it never
 wrote. Endpoint recipes: [custom-endpoints.md](custom-endpoints.md).
 
-Deferred: `sql`/`external`/`event` placements (#339/#340), VO-typed
-signatures for exposed functions (VO projection), and worker-topology
-function routing (the functions plane emits at the output root).
+Deferred: VO-typed signatures for exposed functions (VO projection), and
+`sql`, `external` and event-triggered functions on Workers. Known problem:
+the code generated for `sql` and `external` functions does not compile on the
+monolith at the moment either; use `manual`.
 Handler-site eligibility-rule guards (B2 #338) have LANDED: the handler
 plane gates create/read/update/delete behind the modeled rule booleans
 (monolith topology, `rules` generator in the plan; list/search

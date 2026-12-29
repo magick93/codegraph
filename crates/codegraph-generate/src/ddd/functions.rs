@@ -43,6 +43,7 @@ use crate::rosetta_expr::{ExprContext, RuneExpr, transpile_scoped_json};
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::{DomainConfig, FunctionExposure, FunctionImplementation};
 
+mod http_errors;
 mod manual_plane;
 mod signatures;
 use manual_plane::{
@@ -1247,63 +1248,19 @@ fn emit_functions_api_rs(
     );
     wln!(code, "//! the gap.");
     wln!(code);
-    wln!(code, "use axum::extract::State;");
-    wln!(code, "use axum::http::StatusCode;");
-    wln!(code, "use axum::Json;");
-    wln!(code, "use serde::{{Deserialize, Serialize}};");
-    wln!(code, "use utoipa::ToSchema;");
-    wln!(code);
-    for path in imports {
-        wln!(code, "use {path};");
-    }
-    if !imports.is_empty() {
-        wln!(code);
-    }
-    wln!(code, "use crate::app_state::AppState;");
-    wln!(code);
-    wln!(code, "/// 501 payload naming the function and the gap.");
-    wln!(
-        code,
-        "fn not_implemented(function: &str, hint: &str) -> (StatusCode, Json<serde_json::Value>) {{"
-    );
-    wln!(code, "    (");
-    wln!(code, "        StatusCode::NOT_IMPLEMENTED,");
-    wln!(code, "        Json(serde_json::json!({{");
-    wln!(code, "            \"error\": \"not_implemented\",");
-    wln!(code, "            \"function\": function,");
-    wln!(code, "            \"hint\": hint,");
-    wln!(code, "        }})),");
-    wln!(code, "    )");
-    wln!(code, "}}");
-    wln!(code);
-    wln!(
-        code,
-        "/// 500 payload for a failed sql-bound call (issue #450)."
-    );
-    wln!(
-        code,
-        "fn internal_error(function: &str, error: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {{"
-    );
-    wln!(code, "    (");
-    wln!(code, "        StatusCode::INTERNAL_SERVER_ERROR,");
-    wln!(code, "        Json(serde_json::json!({{");
-    wln!(code, "            \"error\": \"internal_error\",");
-    wln!(code, "            \"function\": function,");
-    wln!(code, "            \"detail\": error.to_string(),");
-    wln!(code, "        }})),");
-    wln!(code, "    )");
-    wln!(code, "}}");
-
     let camel = project.codegen.dto_key_casing == crate::project_config::DtoKeyCasing::Camel;
 
+    let mut endpoints = CodeWriter::new();
+    let mut can_fail = false;
     for function in http {
         let is_partial = partial.contains(&function.node.name);
         let is_manual = manual.contains(&function.node.name);
         let is_sql = sql_names.contains(&function.node.name);
         let is_sql_gapped = sql_gapped.contains(&function.node.name);
         let is_external = external.contains(&function.node.name);
+        can_fail |= is_manual || is_sql || is_external;
         emit_function_endpoint(
-            &mut code,
+            &mut endpoints,
             domain,
             api_version,
             function,
@@ -1315,6 +1272,28 @@ fn emit_functions_api_rs(
             camel,
             project.is_workers_topology(),
         );
+    }
+
+    let endpoints = endpoints.into_string();
+
+    wln!(code, "use axum::extract::State;");
+    if http_errors::uses_status_code(&endpoints) {
+        wln!(code, "use axum::http::StatusCode;");
+    }
+    wln!(code, "use axum::Json;");
+    wln!(code, "use serde::{{Deserialize, Serialize}};");
+    wln!(code, "use utoipa::ToSchema;");
+    wln!(code);
+    for path in imports {
+        wln!(code, "use {path};");
+    }
+    if !imports.is_empty() {
+        wln!(code);
+    }
+    wln!(code, "use crate::app_state::AppState;");
+    http_errors::emit_helpers(&mut code, &endpoints, can_fail);
+    for line in endpoints.lines() {
+        wln!(code, "{line}");
     }
 
     wln!(code);
@@ -1367,6 +1346,7 @@ fn emit_function_endpoint(
     camel: bool,
     workers: bool,
 ) {
+    let can_fail = manual || sql || external;
     let endpoint = &function.fn_name;
     let request = format!(
         "{}Request",
@@ -1436,6 +1416,18 @@ fn emit_function_endpoint(
         code,
         "        (status = 200, description = \"Function result\", body = {response}),"
     );
+    if manual {
+        wln!(
+            code,
+            "        (status = \"4XX\", description = \"Refused by the function\", body = crate::error::ErrorResponse),"
+        );
+    }
+    if can_fail {
+        wln!(
+            code,
+            "        (status = 500, description = \"The function failed\", body = crate::error::ErrorResponse),"
+        );
+    }
     wln!(
         code,
         "        (status = 501, description = \"Function not implemented (partial transpilation or awaiting hand-owned provider)\"),"
@@ -1466,7 +1458,12 @@ fn emit_function_endpoint(
     wln!(code, "    Json(body): Json<{request}>,");
     wln!(
         code,
-        ") -> Result<Json<{response}>, (StatusCode, Json<serde_json::Value>)> {{"
+        ") -> Result<Json<{response}>, {}> {{",
+        if can_fail {
+            http_errors::APP_ERROR
+        } else {
+            http_errors::MODELED_ERROR
+        }
     );
 
     let arg_list = function
@@ -1478,7 +1475,12 @@ fn emit_function_endpoint(
 
     if partial {
         wln!(code, "    let _ = (state, body);");
-        wln!(code, "    Err(not_implemented(");
+        let gap = if can_fail {
+            "no_provider"
+        } else {
+            "not_implemented"
+        };
+        wln!(code, "    Err({gap}(");
         wln!(code, "        \"{name}\",", name = function.node.name,);
         wln!(
             code,
@@ -1492,7 +1494,7 @@ fn emit_function_endpoint(
         // sql-bound whose modeled body did not lower: the migration stub
         // raises, so the endpoint answers 501 naming the migration.
         wln!(code, "    let _ = (state, body);");
-        wln!(code, "    Err(not_implemented(");
+        wln!(code, "    Err(no_provider(");
         wln!(code, "        \"{name}\",", name = function.node.name,);
         wln!(
             code,
@@ -1534,7 +1536,7 @@ fn emit_function_endpoint(
         if let Some((out_name, _)) = &function.output {
             wln!(
                 code,
-                "            let {out} = provider.{endpoint}({args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
+                "            let {out} = provider.{endpoint}({args}).await.map_err(|e| ctx.refusal(&e).unwrap_or_else(|| function_failed(\"{name}\", e)))?;",
                 out = out_name,
                 args = call_args,
                 name = function.node.name,
@@ -1547,14 +1549,14 @@ fn emit_function_endpoint(
         } else {
             wln!(
                 code,
-                "            provider.{endpoint}({args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
+                "            provider.{endpoint}({args}).await.map_err(|e| ctx.refusal(&e).unwrap_or_else(|| function_failed(\"{name}\", e)))?;",
                 args = call_args,
                 name = function.node.name,
             );
             wln!(code, "            Ok(Json({response} {{}}))");
         }
         wln!(code, "        }}");
-        wln!(code, "        None => Err(not_implemented(");
+        wln!(code, "        None => Err(no_provider(");
         wln!(code, "            \"{name}\",", name = function.node.name,);
         wln!(
             code,
@@ -1587,7 +1589,7 @@ fn emit_function_endpoint(
         wln!(code, "        (Some(provider), Some(base_url)) => {{");
         wln!(
             code,
-            "            let response = provider.{endpoint}(base_url, request).await.map_err(|e| internal_error(\"{name}\", e))?;",
+            "            let response = provider.{endpoint}(base_url, request).await.map_err(|e| function_failed(\"{name}\", e))?;",
             endpoint = endpoint,
             name = function.node.name,
         );
@@ -1602,7 +1604,7 @@ fn emit_function_endpoint(
             wln!(code, "            Ok(Json({response} {{}}))");
         }
         wln!(code, "        }}");
-        wln!(code, "        _ => Err(not_implemented(");
+        wln!(code, "        _ => Err(no_provider(");
         wln!(code, "            \"{name}\",", name = function.node.name,);
         wln!(
             code,
@@ -1624,7 +1626,7 @@ fn emit_function_endpoint(
         if let Some((out_name, _)) = &function.output {
             wln!(
                 code,
-                "    let {out} = provider.{endpoint}(&state.db, {args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
+                "    let {out} = provider.{endpoint}(&state.db, {args}).await.map_err(|e| function_failed(\"{name}\", e))?;",
                 out = out_name,
                 endpoint = endpoint,
                 args = arg_list,
@@ -1634,7 +1636,7 @@ fn emit_function_endpoint(
         } else {
             wln!(
                 code,
-                "    provider.{endpoint}(&state.db, {args}).await.map_err(|e| internal_error(\"{name}\", e))?;",
+                "    provider.{endpoint}(&state.db, {args}).await.map_err(|e| function_failed(\"{name}\", e))?;",
                 endpoint = endpoint,
                 args = arg_list,
                 name = function.node.name,
