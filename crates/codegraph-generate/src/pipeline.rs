@@ -418,61 +418,7 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
     // Validate that every entity in the generation order has entity-specific files
     report.validate_consistency(order, &ctx.config.defaults.type_suffix);
 
-    // Issue #824: the read model is withheld for a machine-bearing design
-    // without a loader. The pre-generation sweep keys per entity, so a
-    // `*_machine.rs` left by a previous run survives it — and the
-    // filesystem-scanning mod pass would re-declare it, compiling a module
-    // whose loader no longer exists (`E0599`). Sweep what this run did not
-    // emit, gated on the plan carrying the emitting generator (the
-    // StaleSurfaceGates contract: a plan that never produced the artifacts
-    // never deletes them).
-    if ctx.plan_has_entity("workflow_action") {
-        let emitted: std::collections::HashSet<std::path::PathBuf> =
-            report.files.iter().map(|file| file.path.clone()).collect();
-        let domain_names: Vec<&str> = domains_with_entities
-            .iter()
-            .map(|(domain, _)| domain.as_str())
-            .collect();
-        crate::output::sweep_unemitted_machine_modules(
-            ctx.output_dir,
-            ctx.workers_topology,
-            &domain_names,
-            &emitted,
-        );
-    }
-
-    // Issue #880: a `tests/case_scenarios.rs` a previous run emitted for a
-    // model that no longer carries cases (or now targets workers) would keep
-    // compiling against a case plane that is gone. The case runtime
-    // generator runs on every plan, so the sweep is unconditional.
-    {
-        let emitted: std::collections::HashSet<std::path::PathBuf> =
-            report.files.iter().map(|file| file.path.clone()).collect();
-        crate::cases::scenarios::sweep_unemitted_case_scenarios(ctx.output_dir, &emitted);
-    }
-
-    // Issue #995: `cli/src/modeled/` belongs to the `cli_commands`
-    // generator; a model that drops a root (or every command) leaves no
-    // stale module behind.
-    if ctx.plan_has_global("cli_commands") {
-        let emitted: std::collections::HashSet<std::path::PathBuf> =
-            report.files.iter().map(|file| file.path.clone()).collect();
-        crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
-    }
-
-    // Issue #1154: the modules of a domain or an entity the CLI no longer
-    // offers.
-    if ctx.plan_has_entity("cli_command") && ctx.plan_has_domain("cli_domain") {
-        let emitted: std::collections::HashSet<std::path::PathBuf> =
-            report.files.iter().map(|file| file.path.clone()).collect();
-        crate::cli::sweep_unemitted_commands(ctx.output_dir, &emitted);
-    }
-
-    // Issue #1130: gated like the sweeps above, on the plan carrying the
-    // generator that used to write the files.
-    if ctx.workers_topology && ctx.plan_has_global("openapi") {
-        crate::output::sweep_uncompiled_openapi(ctx.output_dir);
-    }
+    sweep_unemitted_files(&ctx, &domains_with_entities, &report);
 
     // The later phases read the graph too.
     ctx.cached_db.check_reads()?;
@@ -505,6 +451,62 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
     crate::quality_gates::run_structural_gates(ctx.output_dir, ctx.project)?;
 
     Ok(report)
+}
+
+/// Delete the files an earlier run emitted that this one did not.
+fn sweep_unemitted_files(
+    ctx: &GeneratorContext<'_>,
+    domains_with_entities: &[(String, Vec<String>)],
+    report: &report::GenerationReport,
+) {
+    let emitted: std::collections::HashSet<std::path::PathBuf> =
+        report.files.iter().map(|file| file.path.clone()).collect();
+
+    // Issue #824: the read model is withheld for a machine-bearing design
+    // without a loader. The pre-generation sweep keys per entity, so a
+    // `*_machine.rs` left by a previous run survives it — and the
+    // filesystem-scanning mod pass would re-declare it, compiling a module
+    // whose loader no longer exists (`E0599`). Sweep what this run did not
+    // emit, gated on the plan carrying the emitting generator (the
+    // StaleSurfaceGates contract: a plan that never produced the artifacts
+    // never deletes them).
+    if ctx.plan_has_entity("workflow_action") {
+        let domain_names: Vec<&str> = domains_with_entities
+            .iter()
+            .map(|(domain, _)| domain.as_str())
+            .collect();
+        crate::output::sweep_unemitted_machine_modules(
+            ctx.output_dir,
+            ctx.workers_topology,
+            &domain_names,
+            &emitted,
+        );
+    }
+
+    // Issue #880: a `tests/case_scenarios.rs` a previous run emitted for a
+    // model that no longer carries cases (or now targets workers) would keep
+    // compiling against a case plane that is gone. The case runtime
+    // generator runs on every plan, so the sweep is unconditional.
+    crate::cases::scenarios::sweep_unemitted_case_scenarios(ctx.output_dir, &emitted);
+
+    // Issue #995: `cli/src/modeled/` belongs to the `cli_commands`
+    // generator; a model that drops a root (or every command) leaves no
+    // stale module behind.
+    if ctx.plan_has_global("cli_commands") {
+        crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
+    }
+
+    // Issue #1154: the modules of a domain or an entity the CLI no longer
+    // offers.
+    if ctx.plan_has_entity("cli_command") && ctx.plan_has_domain("cli_domain") {
+        crate::cli::sweep_unemitted_commands(ctx.output_dir, &emitted);
+    }
+
+    // Issue #1130: gated like the sweeps above, on the plan carrying the
+    // generator that used to write the files.
+    if ctx.workers_topology && ctx.plan_has_global("openapi") {
+        crate::output::sweep_uncompiled_openapi(ctx.output_dir);
+    }
 }
 
 /// Clean stale IFML route directories for the full pipeline path: mirrors
