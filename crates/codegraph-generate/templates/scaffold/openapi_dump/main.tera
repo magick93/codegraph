@@ -29,7 +29,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sources = vec![
 {% if gateway_platform %}        source("gateway", {{ gateway_lib_name }}::openapi::GatewayApiDoc::openapi())?,
 {% endif %}{% for domain in domains %}{% if domain.in_gateway %}        source("{{ domain.name }}", {{ domain.worker_lib_name }}::openapi::{{ domain.name | pascal_case }}ApiDoc::openapi())?,
-{% endif %}{% endfor %}    ];
+{% endif %}{% endfor %}{% if cases_worker %}        merge::Source {
+            name: "cases".to_string(),
+            document: serde_json::from_str(include_str!("../cases.json"))?,
+        },
+{% endif %}    ];
     let info = serde_json::json!({
         "title": "{{ project.api_title }}",
         "version": "{{ project.api_version }}",

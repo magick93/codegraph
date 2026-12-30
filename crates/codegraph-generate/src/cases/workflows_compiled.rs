@@ -325,7 +325,7 @@ mod tests {
             COMPILED_RUNTIME_TS
         );
         let host = content(&files, &format!("{worker}/src/runtime/compiled_case.ts"));
-        assert!(host.contains("await index.startInstance({"));
+        assert!(host.contains("await recordStart(env, definition, params);"));
         assert!(host.contains(
             "await index.closeInstance(organizationId, instanceId, \"Completed\", final);"
         ));
@@ -366,7 +366,7 @@ mod tests {
             "type: planEvent(planning.stage), payload: { item, actor: principal.actor }"
         ));
         assert!(index.contains(
-            "return json(202, { data: { item, path: task.path, status: \"accepted\" } });"
+            "return accepted({ item, path: task.path }, casePath(caseName, id));"
         ));
         assert!(!index.contains("case-command"));
         assert!(!index.contains("projection"));

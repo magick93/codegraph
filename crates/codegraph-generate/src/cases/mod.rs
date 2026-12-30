@@ -51,6 +51,7 @@ pub mod executor;
 pub mod hosts;
 pub mod hurl;
 pub mod migration;
+pub mod openapi;
 pub mod repository;
 pub mod routes;
 pub mod runtime;

@@ -25,6 +25,9 @@ fn binding_of(path: &str) -> Option<&'static str> {
 {% if webhook_host_binding %}    if segment == "webhooks" {
         return Some("{{ webhook_host_binding }}");
     }
+{% endif %}{% if cases_worker %}    if segment == "cases" {
+        return Some("CASES");
+    }
 {% endif %}    DOMAINS
         .iter()
         .find(|(domain, _, _)| *domain == segment)
@@ -44,7 +47,7 @@ pub fn serve(domain: Option<&str>, bound: impl Fn(&str) -> bool) -> Response {
         );
     }
     let entry = match domain {
-        None if DOMAINS.iter().all(|(_, _, binding)| bound(binding)) => {
+        None if DOMAINS.iter().all(|(_, _, binding)| bound(binding)){% if cases_worker %} && bound("CASES"){% endif %} => {
             return ([(header::CONTENT_TYPE, "application/json")], DOCUMENT).into_response();
         }
         None => None,

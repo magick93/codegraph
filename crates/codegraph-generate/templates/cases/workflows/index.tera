@@ -39,6 +39,19 @@ function failure(status: number, code: string, message: string): Response {
   return json(status, { error: { code, message } });
 }
 
+{% endraw %}/** The public path below `/api/{{ api_version }}/cases`: the gateway strips it off the request. */
+function casePath(...segments: string[]): string {
+  return ["/api/{{ api_version }}/cases", ...segments.map(encodeURIComponent)].join("/");
+}
+{% raw %}
+/** Seconds a client waits before it reads a command's result. */
+const POLL_AFTER_SECS = 2;
+
+/** 202: the case takes the command in its own time, and `location` shows it. */
+function accepted(data: Record<string, unknown>, location: string): Response {
+  return json(202, { data: { ...data, status: "accepted" } }, { location, "retry-after": String(POLL_AFTER_SECS) });
+}
+
 /** Run an engine call on the request path; an engine that cannot load answers 501. */
 function guarded<T>(operation: () => T): T | Response {
   try {
@@ -102,7 +115,11 @@ async function startCase(request: Request, env: Env, principal: Principal, caseN
     return failure(500, "INTERNAL_ERROR", `case ${caseName} has no latest version`);
   }
   await version.workflow(env).create({ id: instanceId, params });
-  return json(201, { data: { id: instanceId, case: caseName, version: registered.latest } });
+  return json(
+    201,
+    { data: { id: instanceId, case: caseName, version: registered.latest } },
+    { location: casePath(caseName, instanceId) },
+  );
 }
 
 async function readCase(env: Env, principal: Principal, caseName: string, id: string, verb: "read" | "history") {
@@ -152,16 +169,21 @@ async function act(
     outcome = await projection.outcome(principal, id, commandId);
   }
   if (outcome === null) {
-    const location = `${caseName}/${id}/commands/${commandId}`;
-    return json(202, { data: { commandId, status: "accepted" } }, { location });
+    return accepted({ commandId }, casePath(caseName, id, "commands", commandId));
   }
   return json(outcome.status, outcome.body ?? null);
 }
 
-async function commandOutcome(env: Env, principal: Principal, id: string, commandId: string): Promise<Response> {
+async function commandOutcome(
+  env: Env,
+  principal: Principal,
+  caseName: string,
+  id: string,
+  commandId: string,
+): Promise<Response> {
   const outcome = await projectionFor(env).outcome(principal, id, commandId);
   if (outcome === null) {
-    return json(202, { data: { commandId, status: "accepted" } });
+    return accepted({ commandId }, casePath(caseName, id, "commands", commandId));
   }
   return json(outcome.status, outcome.body ?? null);
 }
@@ -219,7 +241,7 @@ async function route(request: Request, env: Env, segments: string[]): Promise<Re
     return readCase(env, principal, first, id, "history");
   }
   if (segments.length === 4 && kind === "commands" && item !== undefined && method === "GET") {
-    return commandOutcome(env, principal, id, item);
+    return commandOutcome(env, principal, first, id, item);
   }
   if (segments.length === 5 && kind === "items" && item !== undefined && method === "POST") {
     if (verb === undefined || !ITEM_VERBS.includes(verb)) {

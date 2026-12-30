@@ -44,11 +44,8 @@ pub fn crate_name(app_name: &str) -> String {
 }
 
 /// The routes of this run that no document describes, each with its reason.
-pub fn omissions(config: &DomainConfig, domains: &[WorkerDomain], has_cases: bool) -> Vec<String> {
+pub fn omissions(config: &DomainConfig, domains: &[WorkerDomain]) -> Vec<String> {
     let mut out = Vec::new();
-    if has_cases {
-        out.push("/cases (served by the Cloudflare Workflows worker, which is not Rust)".into());
-    }
     for domain in domains.iter().filter(|domain| domain.in_gateway) {
         let entry = config.domains.get(&domain.name);
         if entry.is_some_and(|entry| entry.custom_routes) {
@@ -91,6 +88,24 @@ pub async fn files(
         });
     }
 
+    // The cases worker is TypeScript, so its document is generated whole.
+    let cases = match ctx.cases_worker {
+        Some(_) => {
+            let mut names: Vec<String> = crate::cases::collect_case_specs(db)
+                .await?
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect();
+            names.sort();
+            Some(crate::cases::openapi::document(
+                &project.identity.api_version,
+                &names,
+                crate::cases::workflows_core::is_compiled(project),
+            ))
+        }
+        None => None,
+    };
+
     let mut push = |path: &str, content: String| {
         files.push(GeneratedFile {
             path: workers_dir.join(path),
@@ -107,6 +122,9 @@ pub async fn files(
         render("scaffold/openapi_dump/main.tera")?,
     );
     push("openapi-dump/src/merge.rs", MERGE_RS.to_string());
+    if let Some(document) = &cases {
+        push("openapi-dump/cases.json", format!("{document:#}\n"));
+    }
     push(
         "gateway/src/openapi.rs",
         render("scaffold/gateway_openapi_document.tera")?,

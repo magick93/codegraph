@@ -96,6 +96,19 @@ async function emit(
   await publishEmissions(env, view, effects);
 }
 
+/** Write the instance's index row; repeating it changes nothing. */
+export async function recordStart(env: Env, definition: CaseDefinitionRef, params: CaseParams): Promise<void> {
+  await taskIndexFor(env).startInstance({
+    id: params.instanceId,
+    caseName: definition.name,
+    definitionVersion: definition.version,
+    organizationId: params.principal.organizationId,
+    caseFile: params.seed,
+    startedBy: params.principal.actor,
+    held: held(definition.name, params.seed),
+  });
+}
+
 export async function runCompiledCase(
   env: Env,
   compiled: CompiledCase,
@@ -108,15 +121,7 @@ export async function runCompiledCase(
   const definition = compiled.definition;
   const instanceId = params.instanceId;
   await step.do("start", async () => {
-    await index.startInstance({
-      id: instanceId,
-      caseName: definition.name,
-      definitionVersion: definition.version,
-      organizationId,
-      caseFile: params.seed,
-      startedBy: params.principal.actor,
-      held: held(definition.name, params.seed),
-    });
+    await recordStart(env, definition, params);
     return true;
   });
   const milestones = Object.keys(compiled.milestoneEmits).sort();

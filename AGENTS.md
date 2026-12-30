@@ -6941,9 +6941,14 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     prefixed schema or tag name that is already taken.
   - **Undeployed domains.** At request time the gateway drops the paths of the
     domains this deployment does not bind (`scaffold/openapi/select.rs`).
-  - **Left out, and named in `info.description`**: `/cases` (a TypeScript
-    worker) and the hand-written routes of a `custom_routes` domain. Also not
-    listed: health and version probes, the webhook `/_dispatch` test pump, and
+  - **`/cases`**: that worker is TypeScript, so `cases/openapi.rs` writes its
+    document as JSON (`openapi-dump/cases.json`) and the dump merges it. Change a
+    route or an answer in `cases/workflows/index*.tera` and change it there too.
+    Every 202 of the worker goes through `accepted()`, which sends `Location`
+    and `Retry-After`. The compiled runtime points at the case, the interpreted
+    one at the command's outcome.
+  - **Left out, and named in `info.description`**: the hand-written routes of a
+    `custom_routes` domain. Also not listed: health and version probes, the webhook `/_dispatch` test pump, and
     the `/api/{v}/{domain}/webhook-*` aliases of `/api/{v}/webhooks/*`.
   - **A route is documented or a test fails.** `openapi_mounted_routes_tests`
     compares each document with the routes read out of the emitted routers, on
