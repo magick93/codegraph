@@ -721,7 +721,7 @@ async fn cli_scaffold_output_has_format_options() {
         "Should support JsonPretty output format"
     );
     assert!(
-        output_file.content.contains("fn print_table"),
+        output_file.content.contains("fn print_rows"),
         "Should have table rendering function"
     );
 }
