@@ -314,6 +314,9 @@ pub(super) fn worker_crate_files(
         )?);
     }
 
+    if domain.has_webhooks || domain.has_events || domain.operation_queue.is_some() {
+        files.push(crate::scaffold::jobs::module(tera, project, base)?);
+    }
     if project.is_cornucopia() {
         // Cornucopia client plumbing: deadpool pool (native) / per-request
         // Hyperdrive client (wasm32) behind a single ClientSource trait.

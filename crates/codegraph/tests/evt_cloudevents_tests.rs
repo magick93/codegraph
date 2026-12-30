@@ -299,7 +299,7 @@ async fn cloudevents_envelope_flows_through_the_whole_plane() {
     assert!(!dispatch.contains("\"application/json\""), "{dispatch}");
     // Subscriptions are looked up for the organization the envelope names.
     assert!(
-        dispatch.contains("message[\"tenantid\"]") && !dispatch.contains("message[\"tenant_id\"]"),
+        dispatch.contains("EventRef::of(&message)") && dispatch.contains("\"tenantid\""),
         "{dispatch}"
     );
 

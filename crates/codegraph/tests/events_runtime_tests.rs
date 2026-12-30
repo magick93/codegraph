@@ -203,6 +203,7 @@ fastrand = "2"
 fn harness_main() -> String {
     r#"
 mod events;
+mod jobs;
 mod webhook_dispatch;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -644,6 +645,18 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         )
         .unwrap();
     }
+    std::fs::write(
+        src.join("jobs.rs"),
+        tera.render(
+            "scaffold/jobs.tera",
+            &tera::Context::from_serialize(
+                serde_json::json!({ "project": { "generator_name": "codegraph" } }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         src.join("webhook_dispatch.rs"),
         files

@@ -30,12 +30,20 @@ use crate::app_state::AppState;
 // parameter types (issue #964): Hyperdrive can leave out the `ParseComplete`
 // a named prepare waits for.
 use crate::db_client::TypedClient;
+use crate::jobs::{Replay, RetryPolicy};
 use tokio_postgres::types::Type;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Max delivery attempts before an endpoint is auto-deactivated.
-pub const MAX_RETRIES: i32 = {{ queue_max_retries }};
+/// Deliveries that all failed deactivate their endpoint. A receiver tells a
+/// repeated delivery by its `X-Webhook-Id`.
+const RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: {{ queue_max_retries }},
+    first_delay_secs: 10,
+    factor: 2,
+    max_delay_secs: 86_400,
+    replay: Replay::Safe,
+};
 
 /// How long a dispatched delivery is left to its consumer before the drain
 /// may dispatch it again (issue #1082). Hosted Queues often take tens of
@@ -101,14 +109,7 @@ fn outbound_headers(
     headers
 }
 
-/// Exponential backoff for the next retry (no jitter on wasm — fastrand's
-/// thread-local RNG does not seed reliably under `wasm32-unknown-unknown`).
-pub fn delay_for_attempt(attempt: u32) -> chrono::DateTime<chrono::Utc> {
-    let base_secs = 10u64 * 2u64.pow(attempt.saturating_sub(1));
-    chrono::Utc::now() + chrono::Duration::seconds(base_secs as i64)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
+{% include "webhook/event_ref.tera" %}#[cfg(not(target_arch = "wasm32"))]
 async fn http_post(
     url: &str,
     body: Vec<u8>,
@@ -220,7 +221,8 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
         tracing::info!(delivery_id = %job.delivery_id, status = ?status, "webhook delivered");
         Ok(())
     } else {
-        let next_retry = delay_for_attempt(attempt as u32);
+        // No jitter: on wasm32 fastrand has no reliable seed.
+        let next_retry = chrono::Utc::now() + chrono::Duration::seconds(RETRY.delay_secs(attempt));
         let new_attempt = attempt + 1;
         client
             .execute_typed(
@@ -238,7 +240,7 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
             .await
             .map_err(|e| e.to_string())?;
 
-        if new_attempt > MAX_RETRIES {
+        if RETRY.spent(attempt) {
             client
                 .execute_typed(
                     "UPDATE platform.webhook_endpoint SET is_active = false WHERE id = $1",
@@ -285,7 +287,7 @@ async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> 
                  ORDER BY r.created_at ASC LIMIT 50 \
                  FOR UPDATE OF r SKIP LOCKED) \
              RETURNING d.id, d.tenant_id, d.endpoint_id, d.subscription_id",
-            &[(&MAX_RETRIES, Type::INT4), (&DISPATCH_LEASE_SECS, Type::INT4)],
+            &[(&RETRY.max_attempts, Type::INT4), (&DISPATCH_LEASE_SECS, Type::INT4)],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -327,23 +329,8 @@ async fn drain_events_into_jobs(
         let message: serde_json::Value = row.try_get(2).map_err(|e| e.to_string())?;
 {% else %}        let message: serde_json::Value = row.try_get(1).map_err(|e| e.to_string())?;
 {% endif %}
-        // Issue #609: normalize the event name across both wire shapes —
-        // native envelopes key it as `event` + `event_type`, CloudEvents
-        // envelopes as `type`; trigger envelopes only ever carry
-        // `event_type` (native) or `type` (cloudevents).
-        let event_type = message
-            .get("event")
-            .and_then(|v| v.as_str())
-            .or_else(|| message.get("type").and_then(|v| v.as_str()))
-            .or_else(|| message.get("event_type").and_then(|v| v.as_str()))
-            .unwrap_or("")
-            .to_string();
-        let event_domain = message["domain"].as_str().unwrap_or("").to_string();
-        let event_entity = message["entity_table"].as_str().unwrap_or("").to_string();
-        let tenant_id: Uuid = message[{% if project.event_envelope == "cloudevents" %}"tenantid"{% else %}"tenant_id"{% endif %}]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .unwrap_or_default();
+        let EventRef { event_type, domain: event_domain, entity: event_entity, tenant_id } =
+            EventRef::of(&message);
 
         let subs = client
             .query_typed(
@@ -412,7 +399,7 @@ async fn drain_events_into_jobs(
         // Issue #611: a message whose consumers keep failing past the
         // attempt budget dead-letters to `{queue}_dlq` — moved is
         // terminal, the source queue drains, siblings unblock.
-        let typed_ok = if !all_ok && read_ct >= MAX_RETRIES {
+        let typed_ok = if !all_ok && RETRY.spent(read_ct) {
             match dead_letter(&*state.fresh_client_source, &queue_name, msg_id, read_ct, &message, &outcomes)
                 .await
             {
@@ -680,15 +667,14 @@ impl WebhookDispatcher {
 
     pub async fn run(&self) {
         tracing::info!("webhook dispatch worker started (native loop)");
-        let mut ticker = tokio::time::interval(self.poll_interval);
-        loop {
-            ticker.tick().await;
+        crate::jobs::poll(self.poll_interval, None, || async {
             if let Err(e) = dispatch_cycle(&self.state, "{{ name }}").await {
                 tracing::warn!(error = %e, "webhook dispatch cycle failed");
             }
 {% for queue in extra_event_queues %}            if let Err(e) = dispatch_cycle(&self.state, "{{ queue }}").await {
                 tracing::warn!(error = %e, "webhook dispatch cycle failed");
             }
-{% endfor %}        }
+{% endfor %}        })
+        .await;
     }
 }

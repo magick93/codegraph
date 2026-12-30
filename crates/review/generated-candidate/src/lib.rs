@@ -9,6 +9,8 @@ pub mod entity;
 pub mod error;
 /// Request unit of work: one transaction per request (issue #1086).
 pub mod uow;
+/// What every background job has in common.
+pub mod jobs;
 pub mod integrations;
 pub mod middleware;
 pub mod metrics_middleware;

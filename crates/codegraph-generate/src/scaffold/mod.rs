@@ -1,4 +1,5 @@
 pub mod generator;
+mod jobs;
 pub mod openapi;
 mod operation_jobs;
 pub mod worker;

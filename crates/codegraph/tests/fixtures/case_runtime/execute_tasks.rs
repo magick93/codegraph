@@ -401,11 +401,34 @@ fn the_outcome_round_trips_through_its_stored_json() {
 
 #[test]
 fn backoff_is_exponential_and_capped() {
-    use case_runtime_plane::cases::dispatch::{BACKOFF_MAX_SECS, backoff_secs};
-    assert_eq!(backoff_secs(1), 5);
-    assert_eq!(backoff_secs(2), 10);
-    assert_eq!(backoff_secs(3), 20);
-    assert_eq!(backoff_secs(40), BACKOFF_MAX_SECS);
+    use case_runtime_plane::cases::dispatch::RETRY;
+    let delays = [0, 1, 2, 3, 7, 40, i32::MAX].map(|attempts| RETRY.delay_secs(attempts));
+    assert_eq!(delays, [5, 5, 10, 20, 300, 300, 300]);
+}
+
+/// What a claim does with a job an earlier run left behind. An operation a
+/// case task began is never begun again; a job whose work commits with its
+/// success mark is.
+#[test]
+fn a_job_whose_run_died_is_repeated_only_when_that_is_safe() {
+    use case_runtime_plane::cases::dispatch::RETRY;
+    use case_runtime_plane::jobs::{Claimed, Replay, RetryPolicy, Step};
+    let claim = |attempts, started, reported| Claimed { attempts, started, reported };
+    for (job, never, safe) in [
+        (claim(1, false, false), Step::Run, Step::Run),
+        (claim(5, false, false), Step::Run, Step::Run),
+        (claim(6, false, false), Step::Exhausted, Step::Exhausted),
+        (claim(2, true, false), Step::Lost, Step::Run),
+        // Whatever the budget says, what may have happened is not repeated…
+        (claim(6, true, false), Step::Lost, Step::Exhausted),
+        // …and what did happen is finished.
+        (claim(9, true, true), Step::Finish, Step::Finish),
+    ] {
+        assert_eq!(RETRY.step(&job), never, "{job:?}");
+        let repeatable = RetryPolicy { replay: Replay::Safe, ..RETRY };
+        assert_eq!(repeatable.step(&job), safe, "{job:?}");
+    }
+    assert!(!RETRY.spent(4) && RETRY.spent(5));
 }
 
 /// The operation runs AS the recorded launcher; only a task no acting

@@ -6,6 +6,7 @@ pub mod domain;
 pub mod entity;
 pub mod error;
 pub mod integrations;
+pub mod jobs;
 pub mod metrics_middleware;
 pub mod middleware;
 pub mod qs_query;

@@ -62,6 +62,45 @@ impl std::fmt::Debug for AuthMode {
 /// Legacy alias for backward compatibility with handlers expecting ApiKeyInfo.
 pub type ApiKeyInfo = AuthInfo;
 
+/// Org roles that may administer the organization: `[rbac] roles_hierarchy`
+/// down to `admin` (or the top role when the hierarchy declares no `admin`).
+const ADMIN_ROLES: &[&str] = &["owner"];
+
+impl AuthInfo {
+    /// Whether the session may perform `action` on `area`, an administrative
+    /// act: a JWT session whose org role is in [`ADMIN_ROLES`], or an API key
+    /// holding `*`, `platform.{area}.*` or `platform.{area}.{action}`. The
+    /// refusal says what is missing, calling the area `name`.
+    pub fn may_administer(&self, area: &str, name: &str, action: &str) -> Result<(), String> {
+        match self.auth_mode {
+            AuthMode::ApiKey { .. } => {
+                let every = format!("platform.{area}.*");
+                let specific = format!("platform.{area}.{action}");
+                if self
+                    .scopes
+                    .iter()
+                    .any(|scope| scope == "*" || *scope == every || *scope == specific)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("the API key lacks the scope `{specific}` (or `{every}`)"))
+                }
+            }
+            AuthMode::Jwt { .. } => {
+                if ADMIN_ROLES.contains(&self.role.as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the role `{}` may not administer {name} (requires one of: {})",
+                        self.role,
+                        ADMIN_ROLES.join(", ")
+                    ))
+                }
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct VerifyResult {
     valid: bool,

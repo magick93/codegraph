@@ -2818,6 +2818,18 @@ parse error).
   - A workflow transition's 202 sends `Location` too: the record's `/workflow`.
     It has no `Retry-After`, because people decide.
   - Both CORS layers expose `Location`, `Retry-After` and `ETag`.
+- **`src/jobs.rs` holds the rules every durable job shares**
+  (`scaffold/jobs.tera`, both topologies): `RetryPolicy` (runs, delays), what a
+  claim does with a job whose run died (`step`), and the `poll` loop. Background
+  operations, case tasks and webhook deliveries each declare a `RETRY`.
+  - `Replay::Safe` only where a repeat is harmless: the work commits with its
+    success mark, or the receiver can tell a repeat. A case task's operation
+    commits on its own, so it is `Replay::Never` and faults `OutcomeLost`.
+  - The tables and claim SQL stay separate: they are applied migrations, and
+    their leases differ.
+- **`AuthInfo::may_administer(area, name, action)`** (`scaffold/admin_access.tera`,
+  in both middlewares) is the one check for administrative routes. Do not test
+  roles or `platform.*` scopes in a handler.
 - **Cancelling a background run**: `POST …/operations/{job_id}/cancel`
   (`operation_jobs/cancel.tera`).
   - A waiting job is cancelled at once (200). A running one answers 202: the
@@ -2825,7 +2837,7 @@ parse error).
     back. The body is not interrupted, so it still runs to its end. A job that
     succeeded or failed is 409; repeating a cancel is 200.
   - The session that started the run may cancel it, and so may an
-    `authz::admin_roles` role or a key holding `platform.operations.cancel`.
+    administrator (`AuthInfo::may_administer`: role, or `platform.operations.cancel`).
     Another session that can read it gets 403.
   - The record takes the `on_failure` transition, with "The operation was
     cancelled" as the reason. There is no separate `on_cancel`.
@@ -4055,7 +4067,7 @@ its owning design.
       operator attention), never a re-run;
     - only a DEFINITE transient failure (an undeclared 5xx — the op
       errored) clears the marker and retries with exponential backoff (5 s
-      doubling, 300 s cap); `attempts > 5` faults `RetriesExhausted`
+      doubling, 300 s cap); a sixth claim faults `RetriesExhausted`
       without running; a store error loading the case counts against the
       same budget;
     - each op call has a timeout (`CASE_TASK_TIMEOUT_SECS`, default 120 s,

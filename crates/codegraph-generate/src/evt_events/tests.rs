@@ -450,23 +450,11 @@ async fn dispatch_generator_renders_typed_branch_when_events_present() {
         content.contains("let typed_ok = outcomes.iter().all(|outcome| outcome.ok);"),
         "the terminal condition is all-outcomes-ok (issue #611): {content}"
     );
+    // Issue #609: one reading of both envelope shapes
+    // (`webhook_tenancy_tests` runs it).
     assert!(
-        content.contains("message.get(\"event\").is_some()"),
-        "typed envelopes are detected by the `event` key"
-    );
-    // Issue #609: CloudEvents envelopes key the name as `type` — the
-    // typed branch normalizes across both shapes.
-    assert!(
-        content.contains("message.get(\"type\").is_some()"),
-        "CloudEvents envelopes are detected by the `type` key"
-    );
-    assert!(
-        content.contains(".or_else(|| message.get(\"type\").and_then(|v| v.as_str()))"),
-        "the event name normalizes across both envelope shapes"
-    );
-    assert!(
-        content.contains("message[\"event_type\"].as_str().unwrap_or(\"\")"),
-        "the trigger-envelope path is preserved"
+        content.contains("text(&[\"event\", \"type\", \"event_type\"])"),
+        "{content}"
     );
 }
 
@@ -479,9 +467,8 @@ async fn dispatch_template_without_evt_ctx_renders_untyped_only() {
         &project(),
     )
     .unwrap();
-    assert!(out.contains("let event_type = message[\"event_type\"].as_str().unwrap_or(\"\");"));
+    assert!(out.contains("EventRef::of(&message)"));
     assert!(!out.contains("dispatch_registered"));
-    assert!(!out.contains("is_typed_envelope"));
 }
 
 // ── pherolang #31 delivery model: queue-level fold + drain lowering ──────
@@ -770,6 +757,7 @@ fn scaffold_ctx(has_events: bool) -> ScaffoldContext {
         has_media: false,
         has_machine_guards: false,
         has_operation_jobs: false,
+        has_jobs: true,
         seed_crate_path: String::new(),
         migration_strategy: "sea-orm".to_string(),
     }

@@ -675,6 +675,67 @@ fn check_monolith_api(label: &str, api_rs: String) {
     );
 }
 
+/// The emitted reading of an event, run on every envelope the dispatchers get:
+/// a subscription narrowed to an entity or an event type must match each.
+#[test]
+fn a_subscription_is_looked_up_from_either_envelope() {
+    let scratch = tempfile::tempdir().expect("scratch crate dir");
+    let root = scratch.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"event_ref_pin\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\nserde_json = \"1\"\nuuid = \"1\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    let reading = render("webhook/event_ref.tera", serde_json::json!({}));
+    std::fs::write(
+        root.join("src/main.rs"),
+        format!(
+            r##"use uuid::Uuid;
+{reading}
+fn main() {{
+    let org = "11111111-1111-4111-8111-111111111111";
+    let read = |message: serde_json::Value| {{
+        let event = EventRef::of(&message);
+        assert_eq!(event.tenant_id.to_string(), org, "{{message}}");
+        assert_eq!(event.domain, "time", "{{message}}");
+        (event.event_type, event.entity)
+    }};
+    let is = |kind: &str, entity: &str| (kind.to_string(), entity.to_string());
+    // A record change, native and as a CloudEvent.
+    assert_eq!(read(serde_json::json!({{
+        "event_type": "updated", "domain": "time", "entity_table": "run", "tenant_id": org
+    }})), is("updated", "run"));
+    assert_eq!(read(serde_json::json!({{
+        "specversion": "1.0", "type": "operation_failed", "domain": "time",
+        "entity_table": "background_operation", "tenantid": org
+    }})), is("operation_failed", "background_operation"));
+    // A declared event, which may name no entity.
+    assert_eq!(read(serde_json::json!({{
+        "event": "RunClosed", "event_type": "RunClosed", "domain": "time",
+        "entity_table": null, "tenant_id": org
+    }})), is("RunClosed", ""));
+    let empty = EventRef::of(&serde_json::json!({{}}));
+    assert!(empty.tenant_id.is_nil() && empty.event_type.is_empty());
+}}
+"##
+        ),
+    )
+    .unwrap();
+    let out = std::process::Command::new("cargo")
+        .current_dir(root)
+        .args(["run", "--quiet"])
+        .env("CARGO_TARGET_DIR", scratch_target_dir())
+        .output()
+        .expect("cargo must run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn the_monolith_webhook_api_compiles() {
     check_monolith_api("plain", monolith_api());

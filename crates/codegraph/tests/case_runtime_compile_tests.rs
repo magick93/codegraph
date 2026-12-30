@@ -305,6 +305,8 @@ async fn scratch_crate() -> (TempDir, PathBuf) {
         std::fs::copy(cases_dir.join(module), src.join("cases").join(module))
             .unwrap_or_else(|e| panic!("cases/{module} must be emitted: {e}"));
     }
+    // The rules its workers share with the app's other background jobs.
+    std::fs::copy(cases_dir.with_file_name("jobs.rs"), src.join("jobs.rs")).unwrap();
     for dir in ["definitions", "decisions", "migrations"] {
         std::fs::create_dir_all(src.join("cases").join(dir)).unwrap();
         for entry in std::fs::read_dir(cases_dir.join(dir)).unwrap().flatten() {
@@ -385,7 +387,7 @@ pub struct ApiKeyInfo {
     std::fs::write(src.join("openapi_probe.rs"), OPENAPI_PROBE).unwrap();
     std::fs::write(
         src.join("lib.rs"),
-        "pub mod app_state;\npub mod cases;\npub mod error;\npub mod middleware;\n\
+        "pub mod app_state;\npub mod cases;\npub mod error;\npub mod jobs;\npub mod middleware;\n\
          pub mod openapi_probe;\npub mod synthetic;\n",
     )
     .unwrap();
@@ -405,7 +407,7 @@ pub struct ApiKeyInfo {
              serde_json = \"1\"\n\
              thiserror = \"2\"\n\
              tracing = \"0.1\"\n\
-             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"time\"] }}\n\
+             tokio = {{ version = \"1\", features = [\"rt-multi-thread\", \"macros\", \"sync\", \"time\"] }}\n\
              axum = \"0.8\"\n\
              utoipa = {{ version = \"6\", features = [\"axum_extras\", \"chrono\", \"uuid\"] }}\n\
              cedar-policy = \"{CEDAR_REQ}\"\n\

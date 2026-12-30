@@ -431,15 +431,14 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     }
     state.case_runtime.as_ref()?;
     Some(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
-        loop {
-            interval.tick().await;
+        crate::jobs::poll(POLL_INTERVAL, None, || async {
             let Some(runtime) = state.case_runtime.as_ref() else {
                 return;
             };
             if let Err(error) = runtime.drain_case_events(BATCH).await {
                 tracing::warn!("case events: {error}");
             }
-        }
+        })
+        .await;
     }))
 }

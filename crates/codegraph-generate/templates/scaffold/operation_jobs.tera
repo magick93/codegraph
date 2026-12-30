@@ -12,7 +12,7 @@
 //!   it, so two runs never overlap and a job delivered twice commits once.
 //! - The principal is checked again first; one that lost its key, its
 //!   membership or its role does not run.
-//! - A 4xx is final. Anything else is retried, [`MAX_ATTEMPTS`] in all. A run
+//! - A 4xx is final. Anything else is retried, [`RETRY`] times in all. A run
 //!   that cannot finish moves the record along `on_failure` with the reason.
 //! - A caller may cancel it ([`cancel`]). A run looks for the request before
 //!   it starts the body and before it commits; its record takes `on_failure`.
@@ -28,11 +28,19 @@ use uuid::Uuid;
 
 use crate::app_state::AppState;
 use crate::error::AppError;
+use crate::jobs::{Claimed, Replay, RetryPolicy, Step};
 use crate::middleware::{ApiKeyInfo, AuthMode};
 use crate::uow::{Session, Tx};
 
-/// The attempts a job gets before it is recorded as failed.
-pub const MAX_ATTEMPTS: i32 = 3;
+/// The body and the job's success mark commit together, so a run that died is
+/// run again.
+const RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: 3,
+    first_delay_secs: 10,
+    factor: 6,
+    max_delay_secs: 360,
+    replay: Replay::Safe,
+};
 
 /// How long a claim holds the job. Longer than a queue consumer may run (15
 /// minutes), so a live run is never claimed again.
@@ -173,7 +181,8 @@ pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {
         return close_cancelled(state, &job).await;
     }
     // The last allowed run ended without a word: its process was stopped.
-    if job.attempts > MAX_ATTEMPTS {
+    let claimed = Claimed { attempts: job.attempts, started: job.attempts > 1, reported: false };
+    if RETRY.step(&claimed) == Step::Exhausted {
         return close(state, &job, false, "failed", "The operation was interrupted and did not finish").await;
     }
     if !principal_valid(state, &job).await? {
@@ -204,12 +213,12 @@ pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {
     if error.status.is_client_error() {
         return close(state, &job, false, "failed", &error.message).await;
     }
-    if job.attempts >= MAX_ATTEMPTS {
+    if RETRY.spent(job.attempts) {
         // An internal error's detail stays in the log.
-        let reason = format!("The operation failed {MAX_ATTEMPTS} times ({})", error.code);
+        let reason = format!("The operation failed {} times ({})", RETRY.max_attempts, error.code);
         return close(state, &job, false, "failed", &reason).await;
     }
-    let delay = 10 * 6_i32.pow(job.attempts.clamp(1, 3) as u32 - 1);
+    let delay = RETRY.delay_secs(job.attempts) as i32;
     call(
         state,
         "SELECT platform.retry_operation_job($1, $2, $3, $4)::text",

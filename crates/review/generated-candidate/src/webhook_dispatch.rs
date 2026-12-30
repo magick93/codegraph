@@ -9,14 +9,51 @@ use tokio::time::{interval, Duration};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::jobs::{Replay, RetryPolicy};
+
 type HmacSha256 = Hmac<Sha256>;
+
+/// Deliveries that all failed deactivate their endpoint. A receiver tells a
+/// repeated delivery by its `X-Webhook-Id`.
+const RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: 5,
+    first_delay_secs: 10,
+    factor: 2,
+    max_delay_secs: 86_400,
+    replay: Replay::Safe,
+};
+
+/// What a queued event is about, for finding its subscriptions.
+struct EventRef {
+    event_type: String,
+    domain: String,
+    entity: String,
+    tenant_id: Uuid,
+}
+
+impl EventRef {
+    /// Read either envelope: a native one names its event `event` (declared)
+    /// or `event_type` (a record change), a CloudEvents one `type`.
+    fn of(message: &serde_json::Value) -> Self {
+        let text = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| message.get(*key).and_then(|value| value.as_str()))
+                .unwrap_or_default()
+        };
+        Self {
+            event_type: text(&["event", "type", "event_type"]).to_string(),
+            domain: text(&["domain"]).to_string(),
+            entity: text(&["entity_table"]).to_string(),
+            tenant_id: text(&["tenant_id", "tenantid"]).parse().unwrap_or_default(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct WebhookDispatcher {
     db: DatabaseConnection,
     http_client: reqwest::Client,
     poll_interval: Duration,
-    max_retries: u32,
 }
 
 impl WebhookDispatcher {
@@ -29,7 +66,6 @@ impl WebhookDispatcher {
                 .timeout(Duration::from_secs(30))
                 .build()?,
             poll_interval: Duration::from_secs(5),
-            max_retries: 5,
         })
     }
 
@@ -87,7 +123,7 @@ impl WebhookDispatcher {
                 ORDER BY d.created_at ASC
                 LIMIT 50
                 "#,
-                [(self.max_retries as i32).into()],
+                [RETRY.max_attempts.into()],
             ))
             .await?;
 
@@ -143,14 +179,13 @@ impl WebhookDispatcher {
             for row in &msgs {
                 let msg_id: i64 = row.try_get_by_index(0)?;
                 let message: serde_json::Value = row.try_get_by_index(1)?;
-
-                let event_type = message["event_type"].as_str().unwrap_or("");
-                let event_domain = message["domain"].as_str().unwrap_or("");
-                let event_entity = message["entity_table"].as_str().unwrap_or("");
-                let tenant_id: Uuid = message["tenant_id"]
-                    .as_str()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                    .unwrap_or_default();
+                let event = EventRef::of(&message);
+                let (event_type, event_domain, event_entity, tenant_id) = (
+                    event.event_type.as_str(),
+                    event.domain.as_str(),
+                    event.entity.as_str(),
+                    event.tenant_id,
+                );
 
                 // Find matching active subscriptions for this event.
                 // Uses SECURITY DEFINER function to bypass RLS on platform tables.
@@ -342,7 +377,7 @@ impl WebhookDispatcher {
 
             tracing::info!(delivery_id = %delivery_id, endpoint_id = %endpoint_id, status = ?status, "webhook delivered");
         } else {
-            let next_retry = delay_for_attempt(attempt as u32);
+            let next_retry = delay_for_attempt(attempt);
             let new_attempt = attempt + 1;
             metrics::counter!("webhook_retry_scheduled",
                 "endpoint" => endpoint_id.to_string(),
@@ -370,7 +405,7 @@ impl WebhookDispatcher {
                 .await;
 
             // Auto-deactivate endpoint after exhausting retries
-            if new_attempt > self.max_retries as i32 {
+            if RETRY.spent(attempt) {
                 let _ = self
                     .db
                     .execute_raw(Statement::from_sql_and_values(
@@ -396,10 +431,10 @@ impl WebhookDispatcher {
 
 /// Compute next retry delay with exponential backoff + jitter.
 /// Attempt 1: ~10s, 2: ~20s, 3: ~40s, 4: ~80s, 5: ~160s
-fn delay_for_attempt(attempt: u32) -> chrono::DateTime<chrono::Utc> {
-    let base_secs = 10u64 * 2u64.pow(attempt.saturating_sub(1));
-    let jitter = fastrand::u64(0..=base_secs / 4);
-    chrono::Utc::now() + chrono::Duration::seconds((base_secs + jitter) as i64)
+fn delay_for_attempt(attempt: i32) -> chrono::DateTime<chrono::Utc> {
+    let base_secs = RETRY.delay_secs(attempt);
+    let jitter = fastrand::i64(0..=base_secs / 4);
+    chrono::Utc::now() + chrono::Duration::seconds(base_secs + jitter)
 }
 
 #[cfg(test)]
@@ -477,7 +512,6 @@ mod tests {
         let dispatcher = WebhookDispatcher::new(db);
         assert!(dispatcher.is_ok(), "WebhookDispatcher should construct successfully");
         let d = dispatcher.unwrap();
-        assert_eq!(d.max_retries, 5, "default max_retries should be 5");
         assert_eq!(d.poll_interval, chrono::Duration::from_secs(5));
     }
 }
