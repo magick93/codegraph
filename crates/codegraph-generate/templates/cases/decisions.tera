@@ -15,8 +15,11 @@
 //! to the `invokesRef` contract the case was compiled against, and evaluated
 //! through `phero_backend_dmn::DecisionEngine` (the dsntk evaluator).{% endif %}
 //! [`validate`] builds every engine at boot (fail fast, the case-definition
-//! precedent); [`evaluate`] builds one per evaluation (the engine is not
-//! shared across threads).
+//! precedent); [`evaluate`] builds a model's engine the first time a thread
+//! asks it and keeps it. Building one costs far more than an evaluation, and
+//! the memory of a dropped engine is not given back (0.3 to 0.8 MB each), so
+//! an engine per question ends a worker that asks many. An engine is not
+//! shared across threads, and holds no state between answers.
 
 use phero_backend_dmn::DecisionEngine;
 use phero_ir::dmn::DmnModel;
@@ -60,11 +63,27 @@ fn engine(index: usize) -> Result<DecisionEngine, String> {
         .map_err(|error| format!("decision model `{}` cannot be built: {error}", model.stem))
 }
 
+thread_local! {
+    /// The engines this thread has built, by model index.
+    static ENGINES: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<DecisionEngine>>> =
+        std::cell::RefCell::default();
+}
+
+/// This thread's engine of model `index`, built on first use.
+fn shared_engine(index: usize) -> Result<std::rc::Rc<DecisionEngine>, String> {
+    if let Some(built) = ENGINES.with_borrow(|engines| engines.get(&index).cloned()) {
+        return Ok(built);
+    }
+    let built = std::rc::Rc::new(engine(index)?);
+    ENGINES.with_borrow_mut(|engines| engines.insert(index, built.clone()));
+    Ok(built)
+}
+
 /// Build every embedded engine (boot-time validation — an error names the
 /// model and aborts startup).
 pub fn validate() -> Result<(), String> {
     for index in 0..MODELS.len() {
-        engine(index)?;
+        shared_engine(index)?;
     }
     Ok(())
 }
@@ -77,8 +96,7 @@ pub fn evaluate(
     inputs: &serde_json::Value,
 {% if edge %}    now: &str,
 {% endif %}) -> Result<serde_json::Value, String> {
-    let engine = engine(index)?;
-    engine
+    shared_engine(index)?
         .evaluate(service, inputs, || {% if edge %}now.to_string(){% else %}chrono::Utc::now().to_rfc3339(){% endif %})
         .map(|evaluation| evaluation.value)
         .map_err(|error| format!("decision service `{service}` failed: {error}"))

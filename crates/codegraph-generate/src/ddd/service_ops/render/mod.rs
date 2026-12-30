@@ -166,6 +166,19 @@ pub fn render_exec_in_block(op: &ServiceOpRoute) -> String {
     }
 }
 
+/// The per-record part of an operation's `service_ops_{op}_in` callable, or `None`
+/// for an operation that has no many-record form or publishes events (each
+/// event rides its own record's write).
+#[must_use]
+pub fn render_decide_block(op: &ServiceOpRoute) -> Option<String> {
+    match &op.execution {
+        ExecutionKind::Update { state } if op.all_in && op.publish_arg.is_none() => Some(
+            drop_unwritten_value_mut(update::decide_block(op, state.as_ref())),
+        ),
+        _ => None,
+    }
+}
+
 /// The `garde` validation every create-shaped arm runs before the write:
 /// the child `add` item (both item shapes) and the collection-level create
 /// request.

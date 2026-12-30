@@ -1460,6 +1460,8 @@ async fn collection_add_plans_ok_then_not_found_legs() {
 
     let db = MockEngine::builder().build();
     let route = crate::ddd::service_ops::ServiceOpRoute {
+        all_in: false,
+        decide_block: String::new(),
         service: "PayRunType".to_string(),
         op_name: "addLine".to_string(),
         snake: "add_line".to_string(),

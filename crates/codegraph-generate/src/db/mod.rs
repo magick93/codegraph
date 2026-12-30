@@ -21,6 +21,7 @@ pub mod report_view;
 pub mod seed;
 pub mod sqlite_gate;
 pub mod statement_fns;
+pub mod statement_fns_batch;
 pub mod statement_fns_gather;
 pub mod statement_fns_write;
 pub mod workflow_seed;

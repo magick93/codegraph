@@ -284,20 +284,35 @@ impl EntityGenerator for QueryGenerator {
 
         // The gather of each decision op (issue #1091 Phase 3): the record
         // and the op's read models in one statement-function call.
-        for plan in crate::db::statement_fns_gather::gather_plans(
+        let gathers = crate::db::statement_fns_gather::gather_plans(
             db,
             config,
             project,
             &domain,
             schema_title,
         )
-        .await
-        {
-            push_gather_method(
+        .await;
+        let error_type = format!("{}Error", codegraph_naming::to_pascal_case(&domain));
+        for plan in &gathers.plans {
+            push_gather_method(&mut include_query_methods, &error_type, &entity_name, plan);
+            if plan.all {
+                push_load_all_method(
+                    &mut include_query_methods,
+                    &error_type,
+                    &plan.many_method(),
+                    &format!(
+                        "({entity_name}Response, super::repository::{})",
+                        plan.struct_name(&entity_name)
+                    ),
+                );
+            }
+        }
+        if gathers.batch {
+            push_load_all_method(
                 &mut include_query_methods,
-                &format!("{}Error", codegraph_naming::to_pascal_case(&domain)),
-                &entity_name,
-                &plan,
+                &error_type,
+                "find_all_by_id",
+                &format!("{entity_name}Response"),
             );
         }
         let loaders =
@@ -598,5 +613,21 @@ fn push_gather_method(
          \x20           .map_err(|e| {error_type}::from_repo_err(e))\n\
          \x20   }}\n",
         op = plan.op_snake,
+    ));
+}
+
+/// `{name}_in(tx, ids)`: the records of `ids` in ONE statement, in their
+/// order, on the write connection like the single gather.
+fn push_load_all_method(out: &mut String, error_type: &str, name: &str, item: &str) {
+    out.push_str(&format!(
+        "\n    /// Every record of `ids` in ONE statement, in their order; `None` for one\n\
+         \x20   /// the session cannot see.\n\
+         \x20   pub async fn {name}_in(&self, tx: &crate::uow::Tx<'_>, ids: &[Uuid]) -> Result<Vec<Option<{item}>>, {error_type}> {{\n\
+         \x20       let mut fresh = None;\n\
+         \x20       let conn = tx.fn_write_conn(&mut fresh).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))?;\n\
+         \x20       self.repo.{name}(&conn, &tx.session_json(), ids).await\n\
+         \x20           .map_err(|e| {error_type}::from_repo_err(e))\n\
+         \x20   }}\n"
     ));
 }

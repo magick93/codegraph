@@ -470,7 +470,7 @@ pub fn entity_functions(
     domain: &str,
     queries: &str,
     served: ServedReads,
-    gathers: &[super::statement_fns_gather::GatherPlan],
+    gathers: &super::statement_fns_batch::EntityGathers,
 ) -> Result<Option<EntityFunctions>> {
     if !served.any() {
         return Ok(None);
@@ -634,7 +634,7 @@ pub fn entity_functions(
     // The gather of each decision op (issue #1091 Phase 3): the GET body and
     // the op's read models in one statement.
     if served.get {
-        for plan in gathers {
+        for plan in &gathers.plans {
             let (qualified_name, create) =
                 super::statement_fns_gather::gather_function(tree, queries, plan)?;
             query_sql.push_str(&super::statement_fns_gather::gather_query_sql(
@@ -642,12 +642,36 @@ pub fn entity_functions(
                 plan,
                 &qualified_name,
             ));
+            if plan.all {
+                query_sql.push_str(&super::statement_fns_batch::gather_all_query_sql(
+                    tree,
+                    plan,
+                    &qualified_name,
+                ));
+            }
             functions.push(Function {
                 qualified_name,
                 signature: "jsonb, uuid, boolean",
                 create,
             });
         }
+    }
+    // The ops that run on many records: every record in one statement.
+    if gathers.batch
+        && let (Some(get), Some(update)) = (&names.get, &names.update)
+    {
+        query_sql.push_str(&super::statement_fns_batch::get_all_query_sql(tree, get));
+        let (qualified_name, create) =
+            super::statement_fns_batch::bulk_update_function(tree, update);
+        query_sql.push_str(&super::statement_fns_batch::bulk_update_query_sql(
+            tree,
+            &qualified_name,
+        ));
+        functions.push(Function {
+            qualified_name,
+            signature: "jsonb, jsonb",
+            create,
+        });
     }
     let mut migration_sql = format!(
         "-- Statement functions for {entity} (issue #1091): one statement per operation.\n\
@@ -711,7 +735,7 @@ pub(crate) async fn statement_functions_for(
         &pg_types,
     );
     let served = ServedReads::for_tree(project, &tree);
-    Ok(entity_functions(&tree, domain, &sql, served, &[])?.map(|fns| (tree, fns)))
+    Ok(entity_functions(&tree, domain, &sql, served, &Default::default())?.map(|fns| (tree, fns)))
 }
 
 /// `"schema"."{base}_v{hash}"` for a function body.

@@ -40,43 +40,60 @@ pub(crate) fn emit_adapter_gathers(tree: &EntityTree, plans: &[GatherPlan], code
         );
         wln!(code, "            return Ok(None);");
         wln!(code, "        }};");
-        let mutability = if aggregate_reads(tree).is_empty() {
-            ""
-        } else {
-            "mut "
-        };
-        wln!(
-            code,
-            "        let {mutability}aggregate: {} = serde_json::from_value(value)\n\
-             \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;",
-            decode_struct(tree, plan)
-        );
-        wln!(code, "        let row = aggregate.root;");
-        emit_response_expr_from_aggregate(tree, code, "row", "        ", "let response = ");
-        wln!(code, "        ;");
-        wln!(
-            code,
-            "        let gathered = super::repository::{gathered} {{"
-        );
-        for read in &plan.reads {
-            wln!(
-                code,
-                "            {}: match aggregate.rm_{} {{",
-                read.method,
-                read.method
-            );
-            wln!(code, "                Some(row) => Some({} {{", read.dto);
-            for (field, expr) in &read.build {
-                wln!(code, "                    {field}: {expr},");
-            }
-            wln!(code, "                }}),");
-            wln!(code, "                None => None,");
-            wln!(code, "            }},");
-        }
-        wln!(code, "        }};");
+        emit_decode_gather(tree, plan, code);
         wln!(code, "        Ok(Some((response, gathered)))");
         wln!(code, "    }}");
+        if plan.all {
+            super::cornucopia_repo_batch::emit_load_all(
+                tree,
+                code,
+                &plan.many_method(),
+                &plan.many_query_name(tree),
+                &format!("({entity}Response, super::repository::{gathered})"),
+                "(response, gathered)",
+                |code| emit_decode_gather(tree, plan, code),
+            );
+        }
     }
+}
+
+/// Decode `value` into `response` and `gathered`.
+fn emit_decode_gather(tree: &EntityTree, plan: &GatherPlan, code: &mut CodeWriter) {
+    let gathered = plan.struct_name(&tree.entity_name);
+    let mutability = if aggregate_reads(tree).is_empty() {
+        ""
+    } else {
+        "mut "
+    };
+    wln!(
+        code,
+        "        let {mutability}aggregate: {} = serde_json::from_value(value)\n\
+         \x20           .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {{ Box::new(e) }})?;",
+        decode_struct(tree, plan)
+    );
+    wln!(code, "        let row = aggregate.root;");
+    emit_response_expr_from_aggregate(tree, code, "row", "        ", "let response = ");
+    wln!(code, "        ;");
+    wln!(
+        code,
+        "        let gathered = super::repository::{gathered} {{"
+    );
+    for read in &plan.reads {
+        wln!(
+            code,
+            "            {}: match aggregate.rm_{} {{",
+            read.method,
+            read.method
+        );
+        wln!(code, "                Some(row) => Some({} {{", read.dto);
+        for (field, expr) in &read.build {
+            wln!(code, "                    {field}: {expr},");
+        }
+        wln!(code, "                }}),");
+        wln!(code, "                None => None,");
+        wln!(code, "            }},");
+    }
+    wln!(code, "        }};");
 }
 
 /// The decoded gather of `plan`.

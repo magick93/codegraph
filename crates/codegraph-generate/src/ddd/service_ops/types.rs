@@ -887,6 +887,16 @@ pub struct ServiceOpRoute {
     /// (issue #1115): `{fn}_job` and `{fn}_failed`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub job_fns: String,
+    /// The operation also runs on many records of a CALLER's unit of work in
+    /// a number of statements that does not grow with them (`service_ops_{op}_in`):
+    /// an update of an entity with decision ops, in a domain holding a
+    /// hand-written body.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_in: bool,
+    /// The pre-rendered per-record part of `service_ops_{op}_in`: everything of the
+    /// update arm between the load and the write.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decide_block: String,
     /// What the OpenAPI document says about the operation. Filled with
     /// [`Self::execution_block`].
     #[serde(default)]

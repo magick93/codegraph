@@ -46,6 +46,8 @@ worker-fns action-delete 4 4
 worker-fns action-save 4 4
 worker-fns bulk-create 3 3
 worker-fns create 3 3
+worker-fns decide-10 10 9
+worker-fns decide-2 10 9
 worker-fns delete 3 3
 worker-fns get 3 3
 worker-fns list 3 3

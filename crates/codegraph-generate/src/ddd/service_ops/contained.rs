@@ -435,6 +435,8 @@ pub(super) async fn contained_child_routes(
                     exec_in_block: String::new(),
                     in_block: String::new(),
                     job_fns: String::new(),
+                    all_in: false,
+                    decide_block: String::new(),
                     doc: Default::default(),
                 };
                 super::separation::attach(

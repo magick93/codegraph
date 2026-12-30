@@ -1,0 +1,60 @@
+
+
+    /// [`Self::update_returning_in`] of every item inside the caller's unit of
+    /// work: one answer per item, in order. {% if update_extras %}This entity's update also runs
+    /// in-transaction work (hooks, events, case triggers), so each item takes
+    /// the single path.{% else %}ONE statement whatever the item count;
+    /// an item the database refuses rolls back alone, and the caller decides
+    /// whether the unit goes on.{% endif %}
+    pub async fn update_all_returning_in(
+        &self,
+        unit: &crate::uow::Tx<'_>,
+        items: Vec<(Uuid, Update{{ entity_name }}Request)>,
+        source: {{ project.domain_types_crate }}::SourceContext,
+    ) -> Result<Vec<Result<Option<super::dto_response::{{ entity_name }}Response>, {{ domain | pascal_case }}Error>>, {{ domain | pascal_case }}Error> {
+{% if update_extras %}        let mut updated = Vec::with_capacity(items.len());
+        for (id, cmd) in items {
+            updated.push(self.update_returning_in(unit, id, cmd, {% if optimistic_lock %}None, {% endif %}source.clone()).await);
+        }
+        Ok(updated)
+{% else %}        let _ = source;
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+{% if lifecycle_status_guard %}        for (_, cmd) in &items {
+            {{ lifecycle_status_guard }}
+        }
+{% endif %}        let conn = unit.fn_tx_conn().await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let outcomes = self.repo.bulk_update_aggregate(&conn, &unit.session_json(), &items).await
+            .map_err(|e| {{ domain | pascal_case }}Error::from_repo_err(e))?;
+        let mut updated = Vec::with_capacity(outcomes.len());
+        for ((id, _), outcome) in items.iter().zip(outcomes) {
+            updated.push(match outcome {
+                Ok(None) => Ok(None),
+                Ok(Some(row)) => {
+                    let id = *id;
+                    unit.after_commit(async move {
+                        tracing::info!(entity_id = %id, event = "updated", "{{ entity_name }}");
+                    });{% if has_extension_points %}
+                    if let Some(dispatcher) = self.dispatcher.clone() {
+                        let crate::uow::Session { correlation_id, organization_id, .. } = unit.session().clone();
+                        unit.after_commit(async move {
+                            dispatcher.notify(organization_id, "{{ entity_ref }}", "updated", id, correlation_id).await;
+                        });
+                    }{% endif %}
+                    Ok(Some(row))
+                }
+                Err((code, message, constraint)) => Err(match crate::error::classify_sqlstate(code.as_deref(), message, constraint.as_deref()) {
+                    crate::error::DbErrorClass::Forbidden(message) => {{ domain | pascal_case }}Error::Forbidden(message),
+                    crate::error::DbErrorClass::Conflict(message) => {
+                        tracing::warn!(entity_id = %id, "update_all_returning_in: {message}");
+                        {{ domain | pascal_case }}Error::Conflict
+                    }
+                    crate::error::DbErrorClass::Unprocessable(message) => {{ domain | pascal_case }}Error::Unprocessable(message),
+                    crate::error::DbErrorClass::Internal(message) => {{ domain | pascal_case }}Error::InternalError(message),
+                }),
+            });
+        }
+        Ok(updated)
+{% endif %}    }

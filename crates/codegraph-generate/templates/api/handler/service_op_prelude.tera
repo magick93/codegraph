@@ -1,4 +1,4 @@
-{% if op.record_load | default(value=true) %}{% if op.gather %}
+{% if not loaded | default(value=false) %}{% if op.record_load | default(value=true) %}{% if op.gather %}
     // The record and the read models its decisions read, in one gather
     // function call (issue #1091).
     let (response, mut gathered) = state.{{ domain }}_{{ module_name }}_queries
@@ -18,7 +18,7 @@
                 .with_correlation_id(correlation_id)
         })?
         .ok_or_else(|| AppError::not_found({% if role == "child" %}format!("{{ entity_name }} { {{- param_name -}} } not found under parent {parent_id}"){% else %}"{{ entity_name }} not found"{% endif %}).with_correlation_id(correlation_id))?;
-{% endif %}{% endif %}
+{% endif %}{% endif %}{% endif %}
 {% if op.authorize_fn | default(value="") | length > 0 %}
 {% if op.authorize_async | default(value=false) %}
     if let Err(reason) = {{ op.fn_name }}_authorize(&state, &api_key_info, &response{% if op.authorize_unit | default(value=false) %}, &unit{% endif %}).await {

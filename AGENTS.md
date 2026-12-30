@@ -2772,6 +2772,25 @@ parse error).
   Otherwise, and for an entity with hooks or a case start, it loops
   `create_in`. Both paths name the refused item. The run's contained lists go in one write through
   `update_returning_in`, or a generated op's `_in` form.
+- **Generated ops on many records**: `service_ops_{op}_in(unit, state,
+  api_key_info, headers, items: Vec<(Uuid, Option<Value>)>)`
+  (`api/handler/service_ops_in.tera`, `db/statement_fns_batch.rs`) answers
+  one `Result` per record, in order: one statement loads them all
+  (`cg_gathers_{e}_{op}`, or `cg_gets_{e}` without read models), each is
+  decided by the single op's own prelude and arm (`service_ops_{op}_decide`),
+  one statement writes them all (`cg_bulk_update_{e}`, a subtransaction per
+  item). The SQL calls the single op's functions per id, so there is no second
+  body. A refused record leaves the others written: the caller decides whether
+  the unit goes on. Every record is read before any is written, so an op whose
+  answer depends on another record of the same call needs the single form, and
+  an id named twice is refused. Emitted with statement functions on cornucopia,
+  for the update ops of an entity with a decision op, in a domain that holds a
+  hand-written body (`runs_on_many`). The statement-count gate pins 2 records
+  and 10 at the same cost (`decide-2`, `decide-10`).
+- **Decision engines are kept**: `decisions::evaluate` builds a model's engine
+  once per thread. The memory of a dropped `DecisionEngine` is not freed
+  (measured: 50 builds of three models kept 13, 17 and 39 MB; 20,000
+  evaluations kept 0.5 MB), so an engine per question ended the worker.
 - **Stable for bodies**: `decisions::{evaluate, export, MODEL_KEYS}` and
   `decisions::services`. A rename is a breaking change.
 - **Background runs (item 5)**: `run = "background"` with `on_failure = {

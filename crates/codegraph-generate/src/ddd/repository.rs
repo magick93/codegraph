@@ -112,6 +112,9 @@ pub struct RepositoryContext {
     /// 3): the route plane's own plans, so the trait declares exactly what
     /// the cornucopia adapter emits and the handlers call.
     pub gathers: Vec<TraitGather>,
+    /// Some op of the entity runs on many records: the trait declares the
+    /// one-statement load and update of a list.
+    pub batch: bool,
 }
 
 /// One `gather_{op}` declaration and its result struct.
@@ -120,6 +123,8 @@ pub struct TraitGather {
     pub op_snake: String,
     pub method: String,
     pub struct_name: String,
+    /// Served for a list of ids too.
+    pub all: bool,
     pub reads: Vec<TraitGatherRead>,
 }
 
@@ -288,29 +293,33 @@ impl EntityGenerator for RepositoryTraitGenerator {
             .is_some_and(|marker| marker.restore_takes_state());
         let design_finders = impl_tree.design_finders;
         // The route plane only plans a gather where the GET is served.
-        let gathers: Vec<TraitGather> = crate::db::statement_fns_gather::gather_plans(
+        let entity_gathers = crate::db::statement_fns_gather::gather_plans(
             db,
             config,
             project,
             &domain,
             schema_title,
         )
-        .await
-        .into_iter()
-        .map(|plan| TraitGather {
-            method: plan.method(),
-            struct_name: plan.struct_name(&entity_name),
-            reads: plan
-                .reads
-                .iter()
-                .map(|r| TraitGatherRead {
-                    method: r.method.clone(),
-                    dto: r.dto.clone(),
-                })
-                .collect(),
-            op_snake: plan.op_snake,
-        })
-        .collect();
+        .await;
+        let batch = entity_gathers.batch;
+        let gathers: Vec<TraitGather> = entity_gathers
+            .plans
+            .into_iter()
+            .map(|plan| TraitGather {
+                all: plan.all,
+                method: plan.method(),
+                struct_name: plan.struct_name(&entity_name),
+                reads: plan
+                    .reads
+                    .iter()
+                    .map(|r| TraitGatherRead {
+                        method: r.method.clone(),
+                        dto: r.dto.clone(),
+                    })
+                    .collect(),
+                op_snake: plan.op_snake,
+            })
+            .collect();
 
         let loaders =
             crate::ddd::loaders::QueryLoaders::for_operations(&operations, parent_ref.is_some());
@@ -357,6 +366,7 @@ impl EntityGenerator for RepositoryTraitGenerator {
             contained_adds,
             restore_state,
             gathers,
+            batch,
         };
 
         // Issue #268 (namespace_layout): namespaced repositories emit
