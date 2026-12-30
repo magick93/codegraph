@@ -1901,6 +1901,50 @@ fn fixture_compensation_repository() -> codegraph_core::types::DddRepositoryNode
     repository
 }
 
+/// Issue #1091 Phase 3: a decision op whose DMN input reads a checked-SQL read
+/// model — gathered with the record in one statement-function call.
+fn fixture_grade_operation() -> codegraph_core::types::DddServiceOperation {
+    codegraph_core::types::DddServiceOperation {
+        name: "grade".to_string(),
+        return_type: None,
+        return_multiplicity: None,
+        params: Vec::new(),
+        delegation_target: Some("PayRunRepository".to_string()),
+        delegation_operation: Some("save".to_string()),
+        capabilities: vec!["ApprovePayRun".to_string()],
+        is_protected: false,
+        condition: None,
+        emits: Vec::new(),
+        invokes: vec!["PeerNote".to_string()],
+        decision_refs: vec![codegraph_core::types::DddDecisionRef {
+            service: "PeerNote".to_string(),
+            contract: Some("peers.dmn".to_string()),
+            version: None,
+        }],
+        throws: Vec::new(),
+        bodies: Default::default(),
+        body_receiver: None,
+        transition: None,
+        child_scope: None,
+        condition_paths: Vec::new(),
+        steps: Vec::new(),
+        emitted_refs: Vec::new(),
+        ordinal: 2,
+    }
+}
+
+/// Issue #1138: the same decision previewed, nothing saved.
+fn fixture_preview_operation() -> codegraph_core::types::DddServiceOperation {
+    codegraph_core::types::DddServiceOperation {
+        name: "previewGrade".to_string(),
+        return_type: Some(serde_json::json!({"dto": "PayRunGrade"})),
+        delegation_target: None,
+        delegation_operation: None,
+        ordinal: 3,
+        ..fixture_grade_operation()
+    }
+}
+
 fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
     vec![
         codegraph_core::types::DddServiceNode {
@@ -2043,36 +2087,8 @@ fn fixture_services() -> Vec<codegraph_core::types::DddServiceNode> {
                     emitted_refs: Vec::new(),
                     ordinal: 1,
                 },
-                // Issue #1091 Phase 3: a decision op whose DMN input reads a
-                // checked-SQL read model — gathered with the record in one
-                // statement-function call.
-                codegraph_core::types::DddServiceOperation {
-                    name: "grade".to_string(),
-                    return_type: None,
-                    return_multiplicity: None,
-                    params: Vec::new(),
-                    delegation_target: Some("PayRunRepository".to_string()),
-                    delegation_operation: Some("save".to_string()),
-                    capabilities: vec!["ApprovePayRun".to_string()],
-                    is_protected: false,
-                    condition: None,
-                    emits: Vec::new(),
-                    invokes: vec!["PeerNote".to_string()],
-                    decision_refs: vec![codegraph_core::types::DddDecisionRef {
-                        service: "PeerNote".to_string(),
-                        contract: Some("peers.dmn".to_string()),
-                        version: None,
-                    }],
-                    throws: Vec::new(),
-                    bodies: Default::default(),
-                    body_receiver: None,
-                    transition: None,
-                    child_scope: None,
-                    condition_paths: Vec::new(),
-                    steps: Vec::new(),
-                    emitted_refs: Vec::new(),
-                    ordinal: 2,
-                },
+                fixture_grade_operation(),
+                fixture_preview_operation(),
                 codegraph_core::types::DddServiceOperation {
                     name: "approve".to_string(),
                     return_type: None,
@@ -2370,6 +2386,32 @@ fn fixture_ddd_graph() -> codegraph_core::types::DddModelGraph {
                     expression: None,
                 }],
                 ordinal: 0,
+            },
+            codegraph_core::types::DddDtoShapeNode {
+                application: "Compilecheck".to_string(),
+                module: "compensation".to_string(),
+                name: "PayRunGrade".to_string(),
+                source_json: None,
+                direction: "output".to_string(),
+                members: vec![
+                    codegraph_core::types::DddDtoMember {
+                        name: "name".to_string(),
+                        kind: "declared".to_string(),
+                        type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                        multiplicity_json: None,
+                        path: Vec::new(),
+                        expression: None,
+                    },
+                    codegraph_core::types::DddDtoMember {
+                        name: "notes".to_string(),
+                        kind: "declared".to_string(),
+                        type_json: serde_json::json!({"type": "primitive", "value": "string"}),
+                        multiplicity_json: None,
+                        path: Vec::new(),
+                        expression: None,
+                    },
+                ],
+                ordinal: 2,
             },
             codegraph_core::types::DddDtoShapeNode {
                 application: "Compilecheck".to_string(),
@@ -3293,6 +3335,26 @@ export async function save(): Promise<string | undefined> {
   return data?.data.name;
 }
 
+type Overrides = NonNullable<
+  NonNullable<paths["{preview}"]["post"]["requestBody"]>["content"]["application/json"]
+>;
+// Every override has a type: a member typed `unknown` wants `never` here.
+export const typed: {
+  [K in keyof Overrides]-?: unknown extends Overrides[K] ? never : true;
+} = { name: true };
+
+export async function preview(): Promise<string | undefined> {
+  const { data } = await api.POST("{preview}", {
+    params: { path: { pay_run_id: id } },
+    body: { name: "March" },
+  });
+  // @ts-expect-error a name is text
+  await api.POST("{preview}", { params: { path: { pay_run_id: id } }, body: { name: 5 } });
+  // @ts-expect-error the read model's parameter is never null
+  await api.POST("{preview}", { params: { path: { pay_run_id: id } }, body: { name: null } });
+  return data?.data.notes;
+}
+
 export async function checkedSql(): Promise<string[]> {
   const { data } = await api.POST("{sql}", { body: { prefix: "M%" } });
   // @ts-expect-error `prefix` is required
@@ -3362,6 +3424,7 @@ fn assert_openapi_document(output_dir: &Path) {
         ("{list}", "compensation_pay_run_list"),
         ("{save}", "compensation_pay_run_action_annotate"),
         ("{sql}", "compensation_pay_run_action_labels"),
+        ("{preview}", "compensation_pay_run_action_preview_grade"),
     ]
     .into_iter()
     .fold(CLIENT_TS.to_string(), |client, (slot, id)| {
@@ -4297,8 +4360,8 @@ async fn generated_worker_with_statement_functions_checks() {
         .iter()
         .filter_map(|name| name.strip_prefix("cg_delete_").map(str::to_string))
         .collect();
-    // Issue #1091 Phase 3: the `grade` decision op gathers its record and
-    // its `peersFor` read model in one statement-function call.
+    // Issue #1091 Phase 3: the `grade` decision op and its preview gather
+    // their record and the `peersFor` read model in one call.
     let gathers: Vec<(String, String)> = emitted
         .iter()
         .filter_map(|name| name.strip_prefix(&format!("cg_gather_{TABLE}_")))
@@ -4306,7 +4369,7 @@ async fn generated_worker_with_statement_functions_checks() {
         .collect();
     assert_eq!(
         gathers,
-        vec![(TABLE.to_string(), "grade".to_string())],
+        ["grade", "preview_grade"].map(|op| (TABLE.to_string(), op.to_string())),
         "the decision op over a read model must be gathered: {emitted:?}"
     );
     assert!(

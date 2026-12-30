@@ -31,7 +31,7 @@ fn pay_run_routes() -> Router<AppState> {
 
 
         .route(
-            "/{pay_run_id}",
+            "/{id}",
             axum::routing::get(pay_run_handler::get_by_id).guard("compensation:pay-runs", "read")
                 .merge(axum::routing::put(pay_run_handler::update).guard("compensation:pay-runs", "update"))
                 .merge(axum::routing::delete(pay_run_handler::delete).guard("compensation:pay-runs", "delete")),

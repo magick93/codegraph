@@ -1,27 +1,45 @@
 {% if has_read %}
-
+{% if has_include or is_auditable %}
+/// What a single read takes from the query string. Anything else in it, a
+/// list's `page` for example, is ignored.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ReadParams {
+{% if has_include %}
+    /// Related records to return with it, comma-separated:
+    /// {% for path in include_paths %}`{{ path.alias }}`{% if not loop.last %}, {% endif %}{% endfor %}.
+    #[serde(default)]
+    pub include: Option<String>,
+{% endif %}{% if is_auditable %}
+    /// Return the record even if it is soft-deleted. Requires a
+    /// `manager`-or-better role; under-privileged requests answer 403.
+    #[serde(default)]
+    pub include_deleted: Option<bool>,
+{% endif %}
+}
+{% endif %}
 /// Get {{ entity_name }} by ID.
 #[utoipa::path(
     get,
     operation_id = "{{ domain }}_{{ module_name }}_get_by_id",
 {% if role == "child" %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- path_params.own -}} }",
     params(
-        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
+        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
 {% if has_include or is_auditable %}
-        ListParams,
+        ReadParams,
 {% endif %}
     ),
 {% else %}
-    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }",
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- path_params.own -}} }",
 {% if has_include or is_auditable %}
     params(
-        ("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID"),
-        ListParams,
+        ("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}"),
+        ReadParams,
     ),
 {% else %}
-    params(("{{ param_name }}" = Uuid, Path, description = "{{ entity_name }} ID")),
+    params(("{{ path_params.own }}" = Uuid, Path, description = "{{ path_params.own_description }}")),
 {% endif %}
 {% endif %}
     tag = "{{ tag }}",
@@ -38,7 +56,7 @@ pub async fn get_by_id(
     headers: HeaderMap,
 {{ path_extractor_item }}
 {% if has_include or is_auditable %}
-    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ListParams>,
+    crate::qs_query::QsQuery(params): crate::qs_query::QsQuery<ReadParams>,
 {% endif %}
 ) -> Result<{% if optimistic_lock %}axum::response::Response{% else %}Json<{% if has_include %}{{ entity_name }}WithIncludeResponse{% else %}serde_json::Value{% endif %}>{% endif %}, AppError> {
     let correlation_id = extract_correlation_id(&headers);{{ include_deleted_guard_block }}

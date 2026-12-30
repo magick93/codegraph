@@ -183,9 +183,11 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         lifecycle_traits: ctx.plan_has_entity("lifecycle_trait"),
         hooks_base: ctx.hooks_base,
     };
+    let api_order = crate::plain_enum::with_api(ctx.db(), order).await?;
     clean_generated_output(
         ctx.output_dir,
         order,
+        &api_order,
         &ctx.config.defaults.type_suffix,
         ctx.workers_topology,
         &stale_surfaces,
@@ -244,7 +246,14 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
     // Per-entity generators — run entities sequentially so this run's type
     // registry is populated for earlier entities before later entities
     // reference their types.
-    let entity_results = run_entity_phase(&ctx, &mut entity_gens, &parent_candidates, order).await;
+    let entity_results = run_entity_phase(
+        &ctx,
+        &mut entity_gens,
+        &parent_candidates,
+        order,
+        &api_order,
+    )
+    .await;
 
     // Issue #460: the cross-plane consistency sweep — every table the
     // repository plane writes or reads must be created by the DDL plane.
@@ -608,7 +617,12 @@ async fn run_entity_phase(
     entity_gens: &mut Vec<Box<dyn EntityGenerator>>,
     parent_candidates: &[codegraph_core::types::ParentCandidate],
     order: &[GenerationEntry],
+    api_order: &[GenerationEntry],
 ) -> Vec<(Vec<GeneratedFile>, Vec<report::GenerationError>)> {
+    let with_api: std::collections::HashSet<(&str, &str)> = api_order
+        .iter()
+        .map(|entry| (entry.domain.as_str(), entry.schema_title.as_str()))
+        .collect();
     let mut entity_results: Vec<(Vec<GeneratedFile>, Vec<report::GenerationError>)> = Vec::new();
     let mut current_worker_domain: Option<String> = None;
 
@@ -652,10 +666,12 @@ async fn run_entity_phase(
             continue;
         }
 
+        let without_api = generation_mode == "ddd_only"
+            || !with_api.contains(&(entry.domain.as_str(), entry.schema_title.as_str()));
         let mut entity_files = Vec::new();
         let mut errors = Vec::new();
         for generator in entity_gens.iter() {
-            if generation_mode == "ddd_only" && is_api_entity_generator(generator.name()) {
+            if without_api && is_api_entity_generator(generator.name()) {
                 continue;
             }
             match generator

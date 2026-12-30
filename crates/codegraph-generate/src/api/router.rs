@@ -117,8 +117,12 @@ pub struct RouterEntity {
     /// REST surface for full-text search: "query_param", "dedicated", or "both".
     pub fts_rest_mode: String,
     pub role: String,
-    /// Named path parameter for this entity's ID (e.g. `"worker_id"`).
+    /// The entity's path parameter in its children's routes (e.g.
+    /// `"worker_id"`).
     pub param_name: String,
+    /// The parameter in the entity's own item routes: the same name, or `id`
+    /// (see [`crate::route_topology::PathParams`]).
+    pub path_param: String,
     pub parent: Option<ParentInfo>,
     pub children: Vec<ChildInfo>,
     pub cross_refs: Vec<CrossRefInfo>,
@@ -381,6 +385,7 @@ async fn router_context(
 
         if let Some(entity) = ResolvedEntity::find(db, config, domain, title).await?
             && !entity.schema.pg_table_name().is_empty()
+            && !crate::plain_enum::is_plain_enum(db, domain, &entity.schema).await?
         {
             let schema = &entity.schema;
             // Dedup by module name to prevent duplicate route functions
@@ -524,6 +529,10 @@ async fn router_entity(
             codegraph_core::error::Error::Config(format!("service ops: entity '{title}': {e}"))
         })?;
 
+    let param_name = param_name_from_path_segment(&entity.path_segment);
+    let path_param =
+        crate::route_topology::own_path_param(&param_name, &db.get_properties(title).await?);
+
     Ok(RouterEntity {
         mox_ops: crate::api::handler::routable_mox_ops(db, title, entity_name).await,
         service_ops,
@@ -544,7 +553,8 @@ async fn router_entity(
         has_fts,
         fts_rest_mode,
         role,
-        param_name: param_name_from_path_segment(&entity.path_segment),
+        param_name,
+        path_param,
         parent: None,
         children: vec![],
         cross_refs: vec![],
@@ -903,6 +913,7 @@ mod tests {
                 fts_rest_mode: "dedicated".to_string(),
                 role: "root".to_string(),
                 param_name: "public_event_id".to_string(),
+                path_param: "public_event_id".to_string(),
                 parent: None,
                 children: vec![],
                 cross_refs: vec![],

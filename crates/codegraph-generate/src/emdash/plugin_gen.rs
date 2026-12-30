@@ -136,6 +136,7 @@ impl EmdashPluginGenerator {
         entity_titles: &[String],
         config: &DomainConfig,
     ) -> Result<Vec<crate::emdash::context::EntityCtx>> {
+        let entity_titles = &crate::plain_enum::titles_with_api(db, domain, entity_titles).await?;
         let plugin_cfg = self.plugins.plugins.get(domain).ok_or_else(|| {
             crate::error::Error::Config(format!(
                 "emdash_plugin: no plugins.toml entry for domain \"{domain}\""
@@ -148,7 +149,7 @@ impl EmdashPluginGenerator {
                 tracing::warn!(
                     domain = %domain,
                     entity = %entity_key,
-                    "emdash_plugin: entity not in generation order for this domain — skipping"
+                    "emdash_plugin: the domain serves no API for this entity — skipping"
                 );
                 continue;
             };

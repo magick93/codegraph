@@ -249,7 +249,7 @@ fn full_base_path(
 ///
 /// Every branch here must track the router template: same conditions, same
 /// path shapes (including the literal `{id}` media route and the
-/// `{param_name}` id route). The unit tests below pin both against the
+/// `{path_param}` id route). The unit tests below pin both against the
 /// template's rendered output.
 fn entity_routes(entity: &RouterEntity, base_path: &str) -> Vec<ApiContractRoute> {
     let mut routes = Vec::new();
@@ -261,7 +261,7 @@ fn entity_routes(entity: &RouterEntity, base_path: &str) -> Vec<ApiContractRoute
     }
 
     // Item route: GET read always; PUT/DELETE when enabled.
-    let id_path = format!("{}/{{{}}}", base_path, entity.param_name);
+    let id_path = format!("{}/{{{}}}", base_path, entity.path_param);
     routes.push(route("GET", &id_path, "read"));
     if entity.has_update {
         routes.push(route("PUT", &id_path, "update"));
@@ -390,6 +390,7 @@ mod tests {
             fts_rest_mode: "query_param".into(),
             role: "root".into(),
             param_name: param_name_from_path_segment(path_segment),
+            path_param: param_name_from_path_segment(path_segment),
             parent: None,
             children: vec![],
             cross_refs: vec![],

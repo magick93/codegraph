@@ -12,15 +12,15 @@ pub struct TreeParams {
 #[utoipa::path(
     get,
 {% if role == "child" %}
-    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- param_name -}} }/tree",
+    path = "/api/{{ project.api_version }}/{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{ {{- grandparent_param_name -}} }/{% endif %}{{ parent_path_segment }}/{ {{- parent_param_name -}} }/{{ path_segment }}/{ {{- path_params.own -}} }/tree",
 {% else %}
-    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- param_name -}} }/tree",
+    path = "/api/{{ project.api_version }}/{{ domain }}/{{ path_segment }}/{ {{- path_params.own -}} }/tree",
 {% endif %}
     tag = "{{ tag }}",
     operation_id = "{{ domain }}_{{ module_name }}_tree",
     params(
-{% if role == "child" %}        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "Grandparent ID"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ parent_entity }} ID"),
-{% endif %}        ("{{ param_name }}" = Uuid, Path, description = "Root {{ entity_name }} ID"),
+{% if role == "child" %}        {% if ancestor_path_params >= 2 %}("{{ grandparent_param_name }}" = Uuid, Path, description = "{{ path_params.grandparent_description }}"), {% endif %}("{{ parent_param_name }}" = Uuid, Path, description = "{{ path_params.parent_description }}"),
+{% endif %}        ("{{ path_params.own }}" = Uuid, Path, description = "Root {{ path_params.own_description }}"),
         TreeParams,
     ),
     responses(

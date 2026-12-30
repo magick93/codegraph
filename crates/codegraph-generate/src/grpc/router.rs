@@ -56,6 +56,7 @@ impl DomainGenerator for GrpcRouterGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let entity_titles = &crate::plain_enum::titles_with_api(db, domain, entity_titles).await?;
         let mut entities = Vec::new();
 
         for title in entity_titles {

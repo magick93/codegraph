@@ -98,6 +98,7 @@ impl GlobalGenerator for UiTypeGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         let mut entities = Vec::new();
 
         for entry in generation_order {

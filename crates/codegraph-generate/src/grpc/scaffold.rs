@@ -42,12 +42,13 @@ impl GlobalGenerator for GrpcScaffoldGenerator {
 
     async fn generate(
         &self,
-        _db: &dyn GraphQuerier,
+        db: &dyn GraphQuerier,
         _config: &DomainConfig,
         generation_order: &[GenerationEntry],
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
         // Collect unique domains from generation_order
         let domain_names: BTreeSet<String> =
             generation_order.iter().map(|e| e.domain.clone()).collect();

@@ -6966,6 +6966,14 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   - **Every operation has a unique `operation_id`**:
     `{domain}_{module}_action_{op}` for service ops,
     `{domain}_{module}_workflow_{transition|approve|…}`, `…_machine`.
+  - **A decision preview** (`ExecutionKind::Evaluate`) lists 422 and the plain
+    text 400/413/415 its body extractor answers. Each override field has the type
+    it is read as: the read model's parameter, or the decision input
+    (`DecisionCall.input_types`). A body member without a type fails
+    `openapi_rules` (issue #1138).
+  - **A single read takes `ReadParams`** (`include`, `include_deleted`, only
+    where they apply), never the list's `ListParams`. Unknown query parameters
+    are ignored, so an old `?page=1` still answers 200.
   - **Ops suites** (`codegraph-ops/src/suites/openapi.rs`): `api`, `workers`
     and `smoke` check the document's contents (every domain, the smoke entity,
     unique ids) and call each listed path without credentials: one no router
@@ -12045,6 +12053,12 @@ and the FK column to each parent.
   workflow actions, machine read model, service ops, hurl, media, UI pages,
   stores and e2e specs, the IFML child-add form). Never re-derive a parent,
   its segment or the number of path ids from config or `parent_candidates`.
+- `PathParams` names the record's own path parameter in the document: the
+  conventional `{module}_id`, or `id` when the record has another field of that
+  name (`PayRun.payRunId`, issue #1138). A parent's parameter keeps its name,
+  because the child has an `id` of its own; its description says when the child
+  has a field of that name too. Item routes use `RouterEntity.path_param`,
+  `.nest(` prefixes keep `param_name`.
 - A sibling's segment comes from `resolve_path_segment_with_config`; passing
   `None` to `resolve_path_segment` ignores a configured `path_segment`.
 - It replaced `aggregate::apply_authored_nesting`,
@@ -12052,6 +12066,22 @@ and the FK column to each parent.
   that older sections name.
 - Gates: `cargo test -p codegraph --test route_topology_tests` and the
   `route_topology::tests` unit tests.
+
+### Enums without fields have no API (issue #1138)
+
+`ordering.rs` lists every schema that has a table name and never reads
+`is_codelist`, so a `.mox` enum of the domain `people` gets a table
+`people.{enum}` beside the seeded `common.{enum}`. Databases have that table, so
+it and its migrations stay. No API is generated over it.
+
+- `plain_enum::is_plain_enum` is the rule: a codelist with no properties. A
+  codelist with fields, and any codelist of the `common` domain (its table is the
+  seeded one), keeps its API. `operations` does not matter.
+- The pipeline skips the `EntityGeneratorKind::is_api` generators for them. A
+  generator that walks entities for the API's sake (router, OpenAPI, CLI, gRPC,
+  navigation, test ids) filters with `with_api` / `titles_with_api`.
+- `exclude` in `domains.toml` removes the table and its migrations as well.
+- Gate: `cargo test -p codegraph --test api_surface_tests`.
 
 ### UI template variants
 

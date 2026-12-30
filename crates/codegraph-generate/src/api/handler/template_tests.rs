@@ -14,7 +14,7 @@ mod ux_sort_handler_template_tests {
     /// bindings are the root shapes (see [`path_extractors`]).
     fn base_ctx(ux_sort_fields: Vec<&str>) -> serde_json::Value {
         let extractors = path_extractors("root", 0, "task_id");
-        json!({
+        let mut ctx = json!({
             "entity_name": "Task",
             "module_name": "task",
             "domain": "common",
@@ -59,7 +59,9 @@ mod ux_sort_handler_template_tests {
             "include_deleted_default": "false",
             "include_deleted_helper_fn": "",
             "include_deleted_guard_block": "",
-        })
+        });
+        ctx["path_params"] = json!({ "own": "task_id", "own_description": "Task ID" });
+        ctx
     }
 
     fn render(ctx: &serde_json::Value) -> String {

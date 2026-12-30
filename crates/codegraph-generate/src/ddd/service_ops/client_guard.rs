@@ -197,6 +197,7 @@ mod tests {
                     rust_name: rust.to_string(),
                     kind,
                     optional,
+                    scalar_type: None,
                 },
             );
         }

@@ -195,9 +195,14 @@ pub(crate) fn prefix_migration_path(mut file: GeneratedFile, seq: usize) -> Gene
 /// the corresponding generator, stale files outside the expected module
 /// set are removed; the `mod.rs` glue files are always preserved. Whole
 /// domain directories the config no longer declares are removed wholesale.
+///
+/// `api_order` is the part of the order an API is generated for: the handlers,
+/// UI routes, API tests and CLI commands of any other entity are stale too
+/// (issue #1138), while its domain modules and queries stay.
 pub(crate) fn clean_generated_output(
     output_dir: &Path,
     generation_order: &[GenerationEntry],
+    api_order: &[GenerationEntry],
     suffix: &str,
     workers_topology: bool,
     stale_surfaces: &StaleSurfaceGates,
@@ -205,19 +210,24 @@ pub(crate) fn clean_generated_output(
 ) {
     // Build the set of (domain, module_name) pairs that SHOULD exist after
     // this run.
-    let mut expected: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
-    for entry in generation_order {
-        let stripped = codegraph_naming::strip_suffix(&entry.schema_title, suffix);
-        let module_name = codegraph_naming::to_snake_case(&stripped);
-        expected.insert((entry.domain.clone(), module_name));
-    }
+    let modules = |entries: &[GenerationEntry]| -> std::collections::HashSet<(String, String)> {
+        entries
+            .iter()
+            .map(|entry| {
+                let stripped = codegraph_naming::strip_suffix(&entry.schema_title, suffix);
+                let module_name = codegraph_naming::to_snake_case(&stripped);
+                (entry.domain.clone(), module_name)
+            })
+            .collect()
+    };
+    let expected = modules(generation_order);
+    let expected_api = modules(api_order);
 
     // Build the set of (domain, path_segment) pairs for UI route/test directories.
     // path_segment is kebab-case of the stripped title.
     let mut expected_paths: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
-    for entry in generation_order {
+    for entry in api_order {
         let stripped = codegraph_naming::strip_suffix(&entry.schema_title, suffix);
         let path_segment = codegraph_naming::to_kebab_case(&stripped);
         expected_paths.insert((entry.domain.clone(), path_segment));
@@ -242,13 +252,20 @@ pub(crate) fn clean_generated_output(
         }
 
         sweep_entity_modules(domain, &domain_dir, &expected);
-        sweep_api_handlers(domain, &backend_base, &expected);
+        sweep_api_handlers(domain, &backend_base, &expected_api);
         sweep_ui_routes(domain, output_dir, &expected_paths);
         sweep_ui_tests(domain, output_dir, &expected_paths);
     }
 
-    sweep_entity_tests(output_dir, &domains, &expected);
-    sweep_artifact_families(output_dir, &domains, stale_surfaces, expected_modules);
+    sweep_entity_tests(output_dir, &domains, &expected_api);
+    let without_api = expected.difference(&expected_api).cloned().collect();
+    sweep_artifact_families(
+        output_dir,
+        &domains,
+        stale_surfaces,
+        expected_modules,
+        &without_api,
+    );
 }
 
 /// Walk the immediate children of src/domain/{domain}/.
@@ -502,6 +519,7 @@ fn sweep_artifact_families(
     domains: &std::collections::HashSet<&str>,
     stale_surfaces: &StaleSurfaceGates,
     expected_modules: &std::collections::HashSet<(String, String)>,
+    without_api: &std::collections::HashSet<(String, String)>,
 ) {
     if stale_surfaces.any() {
         for family in stale_surfaces.families() {
@@ -546,7 +564,9 @@ fn sweep_artifact_families(
                                 continue;
                             };
                             let key = (domain.clone(), module.to_string());
-                            if !expected_modules.contains(&key) {
+                            let stale = !expected_modules.contains(&key)
+                                || (family.name == "cli" && without_api.contains(&key));
+                            if stale {
                                 tracing::debug!(
                                     domain = %domain,
                                     file = %name,

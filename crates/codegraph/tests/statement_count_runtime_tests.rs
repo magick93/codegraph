@@ -77,6 +77,7 @@ class ProjectType {
 
 class TimecardType {
     String label
+    String[0..1] timecardId
     String[0..1] memo
     refers ProjectType[0..*] projects
     contains TimecardItemType[0..*] items
@@ -180,13 +181,50 @@ const WORKER_DESIGN_MEMBERS: &str = r#"        entity TaskType repository TaskRe
             double peers;
         }
 
+        dto TaskGrade {
+            String title;
+            String grade;
+        }
+
         service TaskService {
             inject TaskRepository;
             inject decision grade_service;
             grade => TaskRepository.save invokes grade_service;
+            TaskGrade previewGrade(TaskType task) invokes grade_service;
             facts => TaskRepository.facts;
         }
 "#;
+
+/// The decision both providers preview without saving: how large a run is.
+const BAND_DMN: &str = r#"
+decision_model Band {
+    inputs { total: double; }
+    decisions {
+        decision band {
+            output string;
+            logic table "./tables/band.md"
+        }
+    }
+    requirements {
+        information { band requires total; }
+    }
+    services {
+        service band_service {
+            inputs { total }
+            outputs { band }
+            encapsulates { band }
+        }
+    }
+}
+"#;
+
+const BAND_TABLE: &str = "\
+| U | total  | band |
+|:-:|:------:|:----:|
+|   |  `i`   | `o`  |
+| 1 | >= 100 | \"large\" |
+| 2 | < 100  | \"small\" |
+";
 
 const GRADE_DMN: &str = r#"
 decision_model Grade {
@@ -228,6 +266,7 @@ const FACTS_SQL: &str =
 /// A versioned entity (issue #1091): `optimisticLocking` is the `.ddd`
 /// entity-design default, so `DocumentType` carries `lock_version`.
 const DESIGN_DDD: &str = r#"import "time.mox";
+import "rules/band.dmn";
 
 application Time {
     base time
@@ -249,6 +288,14 @@ application Time {
             prepare => RunRepository.save transition Calculate;
             calculate => RunRepository.save transition Calculate;
             finish => RunRepository.save transition Finish;
+        }
+        dto RunBand {
+            String title;
+            String band;
+        }
+        service RunBandService {
+            inject decision band_service;
+            RunBand previewBand(RunType run) invokes band_service;
         }
         entity RunType repository RunRepository {
             findById;
@@ -533,6 +580,10 @@ async fn generate(leg: Leg) -> PathBuf {
     fs::create_dir_all(scratch.path().join("model")).unwrap();
     fs::write(&mox, MODEL_MOX).unwrap();
     let ddd = scratch.path().join("model/time.ddd");
+    let rules = scratch.path().join("model/rules");
+    fs::create_dir_all(rules.join("tables")).unwrap();
+    fs::write(rules.join("band.dmn"), BAND_DMN).unwrap();
+    fs::write(rules.join("tables/band.md"), BAND_TABLE).unwrap();
     if leg.is_worker() {
         let design = DESIGN_DDD
             .replacen(
@@ -547,8 +598,6 @@ async fn generate(leg: Leg) -> PathBuf {
             );
         assert_ne!(design, DESIGN_DDD, "the design anchors moved");
         fs::write(&ddd, design).unwrap();
-        let rules = scratch.path().join("model/rules");
-        fs::create_dir_all(rules.join("tables")).unwrap();
         fs::write(rules.join("grade.dmn"), GRADE_DMN).unwrap();
         fs::write(rules.join("tables/grade.md"), GRADE_TABLE).unwrap();
         fs::create_dir_all(scratch.path().join("model/queries")).unwrap();
@@ -1916,6 +1965,69 @@ async fn drive_checked_sql(base: &str, api_key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Decision previews, for the document check: each documented refusal and the
+/// answer to a good override. The first sends one value of the wrong type.
+async fn drive_previews(leg: Leg, base: &str, api_key: &str) -> Result<(), String> {
+    let mut previews = vec![(
+        "run",
+        r#"{"title":"march","run_status":"Draft","total":5}"#,
+        "preview_band",
+        vec![
+            (r#"{"total":"many"}"#, 422),
+            ("[]", 422),
+            ("{", 400),
+            (r#"{"total":250}"#, 200),
+            ("{}", 200),
+        ],
+    )];
+    if leg.is_worker() {
+        previews.push((
+            "task",
+            r#"{"title":"alpha","points":3}"#,
+            "preview_grade",
+            vec![
+                // The read model's parameter is text and never null.
+                (r#"{"title":5}"#, 422),
+                (r#"{"title":null}"#, 422),
+                (r#"{"title":"solo"}"#, 200),
+            ],
+        ));
+    }
+    // An enum serves no routes (issue #1138), so the document has none to
+    // compare this answer with.
+    let (status, body) = http("POST", &format!("{base}/run-status"), api_key, Some("{}")).await;
+    EXCHANGES.lock().unwrap().pop();
+    if status != 404 {
+        return Err(format!("POST /run-status answered {status}: {body}"));
+    }
+    for (segment, record, op, requests) in previews {
+        let (status, body) =
+            http("POST", &format!("{base}/{segment}"), api_key, Some(record)).await;
+        if status != 201 {
+            return Err(format!("create {segment} answered {status}: {body}"));
+        }
+        let item = format!("{base}/{segment}/{}", data_id(&body));
+        // A single read ignores a list's parameters (issue #1138).
+        let url = format!("{item}?page=1&page_size=5&sort=title&filter[title]=x");
+        let (status, body) = http("GET", &url, api_key, None).await;
+        if status != 200 {
+            return Err(format!("GET {url} answered {status}: {body}"));
+        }
+        for (request, wanted) in requests {
+            for method in ["POST", "QUERY"] {
+                let url = format!("{item}/actions/{op}");
+                let (status, answer) = http(method, &url, api_key, Some(request)).await;
+                if status != wanted {
+                    return Err(format!(
+                        "{method} {op} {request} answered {status}: {answer}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The document the leg's app serves: the monolith's own, or the one the
 /// workers' gateway embeds, which the generated dump crate writes.
 async fn served_document(
@@ -1981,6 +2093,9 @@ fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
         ("time_timecard_update", 200),
         ("time_document_action_rename", 200),
         ("time_run_action_calculate", 202),
+        ("time_run_action_preview_band", 200),
+        ("time_run_action_preview_band", 422),
+        ("time_run_action_preview_band", 400),
         ("time_leave_workflow_transition", 200),
         ("time_leave_workflow_transition", 202),
         ("time_leave_workflow_transition", 409),
@@ -1995,6 +2110,8 @@ fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
     if leg.is_worker() {
         wanted.push(("time_task_action_facts", 200));
         wanted.push(("time_task_action_grade", 200));
+        wanted.push(("time_task_action_preview_grade", 200));
+        wanted.push(("time_task_action_preview_grade", 422));
     }
     for (id, status) in wanted {
         if !conformance.checked.contains(&(id.to_string(), status)) {
@@ -2140,6 +2257,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
             if leg.is_worker() {
                 drive_checked_sql(&base, &api_key).await?;
             }
+            drive_previews(leg, &base, &api_key).await?;
             let document = served_document(leg, &output, &base, &api_key, &db_url).await?;
             check_answers(leg, document)?;
             Ok::<_, String>((reports, bodies))

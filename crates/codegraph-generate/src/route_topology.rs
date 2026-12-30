@@ -14,12 +14,14 @@ use std::collections::{HashMap, HashSet};
 
 use codegraph_config::{DomainConfig, EntityConfig};
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{ParentCandidate, SchemaNode};
+use codegraph_core::types::{ParentCandidate, PropertyNode, SchemaNode};
+use codegraph_type_contracts::RefClassificationKind;
 
 use crate::api::api_model::resolve_path_segment_with_config;
 use crate::api::router::{param_name_from_path_segment, strip_suffix};
 use crate::ddd::aggregate::AuthoredBoundaryIndex;
 use crate::error::Result;
+use crate::project_config::DtoKeyCasing;
 
 /// The role of an entity mounted at the domain level.
 pub const ROOT: &str = "root";
@@ -357,6 +359,85 @@ impl NestingRules<'_> {
     }
 }
 
+/// How the OpenAPI document names an item route's path parameters.
+///
+/// A parameter is named after the entity (`/pay-run/{pay_run_id}`) and takes
+/// the record's `id`. A record with a field of that name would then have two
+/// different values called `pay_run_id`, so its own parameter is `id` instead.
+/// An ancestor's parameter keeps its name (`id` would be read as the child's),
+/// and says so when the child has another field called that.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PathParams {
+    /// The record's own parameter.
+    pub own: String,
+    pub own_description: String,
+    pub parent_description: String,
+    pub grandparent_description: String,
+}
+
+impl PathParams {
+    /// `param_name` is the name after the entity, `props` the record's.
+    #[must_use]
+    pub fn new(
+        entity_name: &str,
+        param_name: &str,
+        props: &[PropertyNode],
+        route: &RouteTopology,
+        casing: DtoKeyCasing,
+    ) -> Self {
+        let field = |name: &str| {
+            has_field(props, name).then(|| crate::ddd::service_ops::dto_wire_key(name, casing))
+        };
+        let own_description = match field(param_name) {
+            Some(field) => format!("{entity_name} ID: the record's `id`, not its `{field}` field"),
+            None => format!("{entity_name} ID"),
+        };
+        let ancestor = |ancestor: Option<&RouteAncestor>, relation: &str| {
+            let Some(ancestor) = ancestor else {
+                return String::new();
+            };
+            let name = &ancestor.entity_name;
+            match field(&ancestor.param_name) {
+                // The record's own column for its parent holds that very `id`.
+                Some(field)
+                    if relation != "parent" || ancestor.fk_column != ancestor.param_name =>
+                {
+                    format!("{name} ID: the {relation}'s `id`, not this record's `{field}` field")
+                }
+                _ => format!("{name} ID"),
+            }
+        };
+        Self {
+            own: own_path_param(param_name, props),
+            own_description,
+            parent_description: ancestor(route.named_parent(), "parent"),
+            grandparent_description: ancestor(route.grandparent(), "grandparent"),
+        }
+    }
+}
+
+/// See [`PathParams::own`].
+#[must_use]
+pub(crate) fn own_path_param(param_name: &str, props: &[PropertyNode]) -> String {
+    if has_field(props, param_name) {
+        "id".to_string()
+    } else {
+        param_name.to_string()
+    }
+}
+
+/// Whether the record of `props` has a field called `name` in its JSON.
+fn has_field(props: &[PropertyNode], name: &str) -> bool {
+    props.iter().any(|prop| {
+        let field = codegraph_core::types::resolve_field(prop).rust_field_name;
+        field == name
+            // A value object that is an entity is stored as its id.
+            || (!prop.is_array
+                && prop.effective_kind() == Some(RefClassificationKind::ValueObject)
+                && format!("{field}_id") == name)
+    })
+}
+
 /// The schema of `title` when the router of `domain` mounts it: a generated
 /// entity of the domain (see `ordering::compute_generation_order`) whose
 /// generation mode emits routes.
@@ -384,14 +465,20 @@ async fn mounted_schema(
     if left_out {
         return Ok(None);
     }
-    Ok(db
+    let schema = db
         .get_schema_in_domain(title, domain)
         .await?
         .filter(|schema| {
             !schema.pg_table_name().is_empty()
                 && schema.parent_schema.is_none()
                 && !schema.is_register_class()
-        }))
+        });
+    if let Some(schema) = &schema
+        && crate::plain_enum::is_plain_enum(db, domain, schema).await?
+    {
+        return Ok(None);
+    }
+    Ok(schema)
 }
 
 #[cfg(test)]
@@ -406,6 +493,81 @@ mod tests {
              schema_dir = \"hr\"\npostgres_schema = \"hr\"\n\n{entities}"
         ))
         .unwrap()
+    }
+
+    fn text(name: &str) -> PropertyNode {
+        let mut props = Vec::new();
+        codegraph_core::types::inject_codelist_properties(&mut props, true, "common");
+        let mut prop = props.swap_remove(0);
+        prop.name = name.to_string();
+        prop
+    }
+
+    #[test]
+    fn a_path_parameter_never_borrows_another_fields_name() {
+        let ancestor = |fk_column: &str| RouteAncestor {
+            title: "PayRunType".into(),
+            is_entity: true,
+            entity_name: "PayRun".into(),
+            module_name: "pay_run".into(),
+            path_segment: "pay-run".into(),
+            param_name: "pay_run_id".into(),
+            fk_column: fk_column.into(),
+        };
+        let route = |ancestors: Vec<RouteAncestor>| RouteTopology {
+            role: if ancestors.is_empty() { ROOT } else { CHILD }.into(),
+            ancestors,
+            end: ChainEnd::Mounted,
+            stand_in: None,
+        };
+        let names = |entity: &str, param: &str, fields: &[&str], route: &RouteTopology| {
+            let props: Vec<_> = fields.iter().map(|name| text(name)).collect();
+            PathParams::new(entity, param, &props, route, DtoKeyCasing::Camel)
+        };
+
+        let plain = names("Worker", "worker_id", &["name"], &route(vec![]));
+        assert_eq!(
+            (&*plain.own, &*plain.own_description),
+            ("worker_id", "Worker ID")
+        );
+
+        let clash = names("PayRun", "pay_run_id", &["payRunId"], &route(vec![]));
+        assert_eq!(clash.own, "id");
+        assert_eq!(
+            clash.own_description,
+            "PayRun ID: the record's `id`, not its `payRunId` field"
+        );
+
+        // A child's own parameter follows the same rule; its parent's keeps
+        // its name, since the child has an `id` too.
+        let line = |fk: &str, fields: &[&str]| {
+            names("Line", "line_id", fields, &route(vec![ancestor(fk)]))
+        };
+        let child = line("pay_run_id", &["lineId", "payRunId"]);
+        assert_eq!(child.own, "id");
+        assert_eq!(child.parent_description, "PayRun ID", "the same value");
+        assert_eq!(
+            line("run_id", &["payRunId"]).parent_description,
+            "PayRun ID: the parent's `id`, not this record's `payRunId` field"
+        );
+        let grandchild = names(
+            "Note",
+            "note_id",
+            &["payRunId"],
+            &route(vec![
+                RouteAncestor {
+                    param_name: "line_id".into(),
+                    ..ancestor("line_id")
+                },
+                ancestor("pay_run_id"),
+            ]),
+        );
+        assert!(
+            grandchild
+                .grandparent_description
+                .contains("not this record's"),
+            "{grandchild:?}"
+        );
     }
 
     fn engine() -> MockEngine {

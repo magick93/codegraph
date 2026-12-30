@@ -203,8 +203,10 @@ pub struct HandlerContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_domain: Option<String>,
     pub role: String,
-    /// Named path parameter for this entity's ID (e.g. `"worker_id"`).
+    /// The name the handlers bind this entity's ID to (e.g. `"worker_id"`).
     pub param_name: String,
+    /// What the document calls the path parameters.
+    pub path_params: crate::route_topology::PathParams,
     /// Named path parameter for the parent's ID (e.g. `"worker_id"` when this entity is a child of Worker).
     pub parent_param_name: Option<String>,
     /// Named path parameter for the grandparent's ID (depth-2 children only).
@@ -607,6 +609,13 @@ impl EntityGenerator for HandlerGenerator {
         .await?;
 
         let param_name = super::router::param_name_from_path_segment(&path_segment);
+        let path_params = crate::route_topology::PathParams::new(
+            &entity_name,
+            &param_name,
+            &db.get_properties(schema_title).await?,
+            &route,
+            project.codegen.dto_key_casing,
+        );
         let ancestor_path_params = route.path_params();
         let parent = route.named_parent().cloned();
         let grandparent = route.grandparent().cloned();
@@ -892,6 +901,7 @@ impl EntityGenerator for HandlerGenerator {
             parent_module_name: parent.map(|p| p.module_name),
             role: route.role,
             param_name,
+            path_params,
             grandparent_param_name: grandparent.as_ref().map(|g| g.param_name.clone()),
             grandparent_domain: grandparent.as_ref().map(|_| domain.clone()),
             grandparent_path_segment: grandparent.map(|g| g.path_segment),
@@ -1168,7 +1178,9 @@ async fn detect_cross_refs(
 
         // Only include refs that are entities in any domain
         if let Ok(Some(ref_schema)) = db.get_schema_in_domain(ref_title, domain).await {
-            if ref_schema.pg_table_name().is_empty() {
+            if ref_schema.pg_table_name().is_empty()
+                || crate::plain_enum::is_plain_enum(db, domain, &ref_schema).await?
+            {
                 continue;
             }
             // Find domain of referenced entity

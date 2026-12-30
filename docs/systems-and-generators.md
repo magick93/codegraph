@@ -521,7 +521,7 @@ Top-level tables:
 | `exclude_entities` | string[] | `[]` | Force-exclude from auto-discovery (treated as value objects). |
 | `force_entities` | string[] | `[]` | Override graph classification → entity. |
 | `force_value_objects` | string[] | `[]` | Override graph classification → value object. |
-| `exclude` | string[] | `[]` | Skip these types entirely. |
+| `exclude` | string[] | `[]` | Skip these types entirely, their table and migrations included. An enum with no fields needs no entry: it gets no API either way (issue #1138). |
 | `auditable` | bool | `true` for entity domains | Soft delete + audit columns. |
 | `tier` | string | `"extended"` | Progressive disclosure tier: `core` \| `extended`. |
 | `custom_routes` | bool | `false` | Entity-less domain delegating to a hand-written `handwritten_routes.rs` (router/worker scaffold only). |

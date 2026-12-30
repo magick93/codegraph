@@ -248,6 +248,8 @@ impl GlobalGenerator for OpenApiGenerator {
             return Ok(Vec::new());
         }
 
+        let generation_order = &crate::plain_enum::with_api(db, generation_order).await?;
+
         // Build a per-domain set of entities from the generation order.
         // An entity listed in domains.toml for domain X is only included if the
         // generation order also places it in domain X (the graph may assign it to
