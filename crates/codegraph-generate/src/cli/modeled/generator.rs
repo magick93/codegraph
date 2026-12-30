@@ -135,11 +135,11 @@ impl Modeled {
                     inputs.insert(name.to_string(), text);
                 }
             }
-            if let Some(name) = call.id_source.as_ref().and_then(|s| s.input_name()) {
-                if let Some(schema) = &schema {
-                    let words = codegraph_naming::to_words(&schema.rust_type_name());
-                    inputs.insert(name.to_string(), format!("The {words}'s ID"));
-                }
+            if let Some(name) = call.id_source.as_ref().and_then(|s| s.input_name())
+                && let Some(schema) = &schema
+            {
+                let words = codegraph_naming::to_words(&schema.rust_type_name());
+                inputs.insert(name.to_string(), format!("The {words}'s ID"));
             }
         }
         self.plan.for_each_mut(|node| {

@@ -4,9 +4,9 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 
-use crate::client::ApiClient;
+use crate::client::{ApiClient, ApiError};
 use crate::listing::{print_list, ListOptions, ListShape};
-use crate::output::OutputFormat;
+use crate::output::{print_rows, OutputFormat};
 use crate::session::UsageError;
 use crate::util::{create_body, parse_key_value, read_json, update_body, Field};
 
@@ -110,7 +110,7 @@ pub struct CandidateCreateArgs {
     #[arg(long = "candidate-id", value_name = "TEXT", required_unless_present_any = ["from_file", "json"])]
     field_candidate_id: Option<String>,
 
-    /// Compensation expectation
+    /// Expected compensation (composite wrapper)
     #[arg(long = "compensation-expectation", value_name = "NUMBER", allow_negative_numbers = true)]
     field_compensation_expectation: Option<String>,
 
@@ -272,29 +272,28 @@ pub async fn execute(
                 ),
             ];
             let json = read_json(args.from_file, args.json)?;
-            let body = create_body(json, &flags, &[])?;
+            let body = create_body(json, &flags, &[], None)?;
             let response = client.post(PATH, &body).await?;
             format.print_response(&response)?;
         }
         CandidateCommand::BulkCreate(args) => {
             let body = read_json(args.from_file, args.json)?
                 .ok_or_else(|| UsageError("give the items with --json or --from-file".to_string()))?;
-            let response = client.post_raw(PATH, &body).await?;
-            match response.status().as_u16() {
-                207 => {
-                    let result: serde_json::Value = response.json().await?;
-                    let count = |key: &str| result[key].as_array().map_or(0, Vec::len);
-                    eprintln!("Created {}, failed {}", count("success"), count("failed"));
-                    for failure in result["failed"].as_array().into_iter().flatten() {
-                        eprintln!("  [{}] {}", failure["index"], failure["error"]);
-                    }
-                    format.print(&result)?;
+            if !body.is_array() {
+                return Err(UsageError("bulk-create takes a JSON array".to_string()).into());
+            }
+            let result = client.post(PATH, &body).await?;
+            if let OutputFormat::Table = format {
+                let created = result["success"].as_array().map_or(&[][..], Vec::as_slice);
+                if !created.is_empty() {
+                    print_rows(created, &SHAPE.columns(&[])?);
                 }
-                201 => format.print_response(&response.json().await?)?,
-                status => {
-                    let body = response.text().await?;
-                    anyhow::bail!("Bulk create failed with status {status}: {body}");
-                }
+                println!("Created {}", created.len());
+            } else {
+                format.print(&result)?;
+            }
+            if let Some(refused) = ApiError::refused_items(&result) {
+                return Err(refused.into());
             }
         }
         CandidateCommand::Update { id, args } => {

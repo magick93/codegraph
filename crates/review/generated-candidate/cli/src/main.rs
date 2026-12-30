@@ -32,6 +32,9 @@ Exit codes:
   5  not found (HTTP 404)
   6  rejected: validation or conflict (other HTTP 4xx)
   7  server error or the API is unreachable
+  8  some items of a bulk create were refused; the others are created
+
+With a JSON --output, stderr holds the error as JSON too.
 
 Credentials: --api-key / APP_API_KEY, else the profile's stored key
 (OS keychain, or credentials.toml with --insecure-storage / APP_NO_KEYRING).
@@ -183,10 +186,14 @@ enum ConfigCommand {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let format = cli.output;
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            match format {
+                OutputFormat::Table => eprintln!("error: {err:#}"),
+                _ => eprintln!("{}", error_json(&err)),
+            }
             ExitCode::from(exit_code(&err))
         }
     }
@@ -223,6 +230,19 @@ fn exit_code(err: &anyhow::Error) -> u8 {
         return 2;
     }
     1
+}
+
+/// The error as JSON: the API's own body, else one of the same shape.
+fn error_json(err: &anyhow::Error) -> serde_json::Value {
+    if let Some(api) = err.downcast_ref::<client::ApiError>() {
+        return api.to_json();
+    }
+    let code = if err.downcast_ref::<session::UsageError>().is_some() {
+        "USAGE"
+    } else {
+        "ERROR"
+    };
+    serde_json::json!({ "error": { "code": code, "message": format!("{err:#}") } })
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -294,11 +314,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
         }
-        Commands::Logout => session::logout(&mut cfg, &credentials, &profile),
+        Commands::Logout => session::logout(&mut cfg, &credentials, &profile, cli.output),
         Commands::Whoami => session::whoami(&client()?, cli.output).await,
         Commands::Profile { command } => match command {
             ProfileCommand::List => session::profile_list(&cfg, cli.output),
-            ProfileCommand::Use { name } => session::profile_use(&mut cfg, &name),
+            ProfileCommand::Use { name } => session::profile_use(&mut cfg, &name, cli.output),
             ProfileCommand::Show { name } => session::profile_show(
                 &cfg,
                 &credentials,
@@ -306,7 +326,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 cli.output,
             ),
             ProfileCommand::Remove { name } => {
-                session::profile_remove(&mut cfg, &credentials, &name)
+                session::profile_remove(&mut cfg, &credentials, &name, cli.output)
             }
         },
         Commands::Keys { command } => match command {
@@ -319,7 +339,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 session::keys_create(&client()?, &name, &scopes, expires.as_deref(), cli.output)
                     .await
             }
-            KeysCommand::Revoke { id } => session::keys_revoke(&client()?, &id).await,
+            KeysCommand::Revoke { id } => session::keys_revoke(&client()?, &id, cli.output).await,
         },
         Commands::Completions { shell } => {
             let mut command = Cli::command();
@@ -327,8 +347,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Version => {
-            println!(
-                "Client Version: {} {} ({} {} {}-{})",
+            let configured = explicit_url.is_some()
+                || cfg.profiles.get(&profile).is_some_and(|p| p.api_url.is_some());
+            let mut server = serde_json::Value::Null;
+            let status = if configured {
+                let url = base_url.trim_end_matches('/');
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()?;
+                match client.get(format!("{url}/version")).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        server = resp.json().await?;
+                        server_version(&server)
+                    }
+                    Ok(resp) => format!("error (HTTP {})", resp.status()),
+                    Err(_) => format!("unreachable at {url}"),
+                }
+            } else {
+                "not configured (use --url, APP_API_URL or `app login`)".to_string()
+            };
+            let words = format!(
+                "Client Version: {} {} ({} {} {}-{})\nServer Version: {status}",
                 env!("CARGO_PKG_NAME"),
                 build::PKG_VERSION,
                 build::SHORT_COMMIT,
@@ -336,41 +375,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 build::RUST_CHANNEL,
                 build::RUST_VERSION,
             );
-            let configured = explicit_url.is_some()
-                || cfg.profiles.get(&profile).is_some_and(|p| p.api_url.is_some());
-            if !configured {
-                println!(
-                    "Server Version: not configured (use --url, APP_API_URL or `app login`)"
-                );
-                return Ok(());
-            }
-            let url = base_url.trim_end_matches('/');
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(3))
-                .build()?;
-            match client.get(format!("{url}/version")).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    let info: serde_json::Value = resp.json().await?;
-                    println!("Server Version: {}", server_version(&info));
-                }
-                Ok(resp) => {
-                    println!("Server Version: error (HTTP {})", resp.status());
-                }
-                Err(_) => {
-                    println!("Server Version: unreachable at {url}");
-                }
-            }
-            Ok(())
+            let client = serde_json::json!({
+                "name": env!("CARGO_PKG_NAME"),
+                "version": build::PKG_VERSION,
+                "git_commit": build::SHORT_COMMIT,
+                "build_time": build::BUILD_TIME_3339,
+            });
+            cli.output.done(
+                &words,
+                serde_json::json!({ "client": client, "server": server, "server_status": status }),
+            )
         }
         Commands::Config { command } => {
             match command {
                 ConfigCommand::SetUrl { url } => {
-                    cfg.profiles.entry(profile.clone()).or_default().api_url = Some(url);
+                    cfg.profiles.entry(profile.clone()).or_default().api_url = Some(url.clone());
                     if cfg.current_profile.is_none() {
                         cfg.current_profile = Some(profile.clone());
                     }
                     cfg.save()?;
-                    println!("API URL updated for profile `{profile}`.");
+                    cli.output.done(
+                        &format!("API URL updated for profile `{profile}`."),
+                        serde_json::json!({ "profile": profile, "api_url": url }),
+                    )
                 }
                 ConfigCommand::SetToken { token } => {
                     let token = Zeroizing::new(token);
@@ -381,21 +408,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         cfg.current_profile = Some(profile.clone());
                     }
                     cfg.save()?;
-                    println!("API key stored for profile `{profile}` ({}).", storage.as_str());
+                    cli.output.done(
+                        &format!("API key stored for profile `{profile}` ({}).", storage.as_str()),
+                        serde_json::json!({ "profile": profile, "storage": storage.as_str() }),
+                    )
                 }
                 ConfigCommand::Show => {
-                    println!("Profile:   {profile}");
-                    println!("API URL:   {base_url}");
                     let stored = credentials.get(&profile)?;
                     let shown = match (&explicit_key, &stored) {
                         (Some(_), _) => "**** (from --api-key / environment)".to_string(),
                         (None, Some((_, storage))) => format!("**** ({})", storage.as_str()),
                         (None, None) => "(not set)".to_string(),
                     };
-                    println!("API Key:   {shown}");
+                    cli.output.done(
+                        &format!("Profile:   {profile}\nAPI URL:   {base_url}\nAPI Key:   {shown}"),
+                        serde_json::json!({ "profile": profile, "api_url": base_url, "api_key": shown }),
+                    )
                 }
             }
-            Ok(())
         }
     }
 }
