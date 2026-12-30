@@ -49,7 +49,7 @@ pub struct ApplicationListArgs {
     filter_application_id: Option<String>,
 
     /// Only those with this candidate id
-    #[arg(long = "candidate-id", value_name = "TEXT")]
+    #[arg(long = "candidate-id", value_name = "UUID")]
     filter_candidate_id: Option<String>,
 
     /// Only those with this status

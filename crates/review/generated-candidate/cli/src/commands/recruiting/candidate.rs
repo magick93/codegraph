@@ -74,7 +74,7 @@ pub struct CandidateListArgs {
     filter_gender: Option<String>,
 
     /// Only those with this referred by application id
-    #[arg(long = "referred-by-application-id", value_name = "TEXT")]
+    #[arg(long = "referred-by-application-id", value_name = "UUID")]
     filter_referred_by_application_id: Option<String>,
 
     /// Only those with this status
