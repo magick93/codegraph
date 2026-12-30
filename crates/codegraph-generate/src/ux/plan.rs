@@ -593,6 +593,9 @@ pub(crate) struct ColumnResolution {
     pub rule_tone: Option<ToneMap>,
     /// Rule-pinned sortability.
     pub rule_sortable: Option<bool>,
+    /// The field holds one value. A list or a nested record has no order of
+    /// its own, whatever a rule says.
+    pub single_value: bool,
     /// Hints collected during inference (money keyword guesses).
     pub hints: DimensionHints,
     /// A matching rule PINNED the dimension — cancels the money hint for
@@ -620,7 +623,7 @@ impl ColumnResolution {
                 .clone()
                 .unwrap_or_else(|| default_tone(display)),
             truncate_tooltip: truncate_default,
-            sortable: self.rule_sortable.unwrap_or(sortable_base),
+            sortable: self.single_value && self.rule_sortable.unwrap_or(sortable_base),
         }
     }
 }
@@ -644,6 +647,9 @@ pub(crate) fn resolve_column(
         rule_align: rule.and_then(|r| r.align),
         rule_tone: rule.and_then(|r| r.tone.clone()),
         rule_sortable: rule.and_then(|r| r.sortable),
+        single_value: !field.is_array
+            && field.nested_type_name.is_none()
+            && field.structured_sub_fields.is_empty(),
         hints,
         // A genuine override — the rule's dimension differs from the
         // inference — cancels the money hint. A rule that CONFIRMS the

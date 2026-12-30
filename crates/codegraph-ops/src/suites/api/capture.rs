@@ -151,6 +151,14 @@ pub(crate) fn hurl_error_excerpt(output: &str) -> Vec<String> {
     excerpt
 }
 
+/// The smoke entity's create body for one request: every `{{uuid}}` in the
+/// manifest's text becomes the same new UUID, so a record with a unique
+/// business id can be created again.
+pub(crate) fn smoke_body(smoke: &codegraph_config::ops_manifest::OpsSmoke) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    smoke.create_body.replace("{{uuid}}", &id)
+}
+
 /// The smoke entity's `{domain}/{segment}` route: the manifest's resolved
 /// one, else the pluralized entity.
 pub(crate) fn smoke_route(smoke: &codegraph_config::ops_manifest::OpsSmoke) -> String {

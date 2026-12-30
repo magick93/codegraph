@@ -34,7 +34,7 @@ use report::{count_files_with_suffix, find_file, print_log_tail, write_api_repor
 
 pub(crate) use capture::{
     http_get_body, http_post_body, http_status, hurl_error_excerpt, hurl_log_path,
-    hurl_suite_passed, parse_requests, smoke_route, write_hurl_log,
+    hurl_suite_passed, parse_requests, smoke_body, smoke_route, write_hurl_log,
 };
 #[cfg(test)]
 use capture::{pluralize_entity_route, split_status_body};
@@ -1049,7 +1049,7 @@ async fn stage_curl_smoke(
             auth_headers.push((k, v.trim_start()));
         }
         // POST create
-        let resp = http_post_body(&api_base, &smoke.create_body, &headers_all).await;
+        let resp = http_post_body(&api_base, &smoke_body(smoke), &headers_all).await;
         let (status, body) = match resp {
             Ok((s, b)) => (s, b),
             Err(e) => {

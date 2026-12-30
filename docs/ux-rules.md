@@ -287,7 +287,7 @@ align = "right"       # left|right
 [column.tone]         # status keyword → badge variant
 active = "default"    #   default|secondary|destructive|outline
 pending = "secondary"
-sortable = true       # opt in/out of the ?sort= allow-list
+sortable = true       # opt in/out of the ?sort= allow-list (a list or nested record never is)
 
 [[collection]]
 entity_pattern = "refund*"   # glob on the entity title; "*" is legal here

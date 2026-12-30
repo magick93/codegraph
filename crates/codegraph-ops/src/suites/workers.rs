@@ -22,8 +22,8 @@ use crate::output;
 use crate::proc::{ManagedProcess, Supervisor};
 use crate::suites::api::{
     TestCounters, http_get_body, http_post_body, http_status, hurl_error_excerpt, hurl_log_path,
-    hurl_suite_passed, parse_requests, provision_api_key, provision_read_only_api_key, smoke_route,
-    write_hurl_log,
+    hurl_suite_passed, parse_requests, provision_api_key, provision_read_only_api_key, smoke_body,
+    smoke_route, write_hurl_log,
 };
 use crate::wait::wait_for_url;
 
@@ -826,7 +826,7 @@ async fn smoke_entity_routes(
         ("Authorization", bearer.as_str()),
         ("Content-Type", "application/json"),
     ];
-    match http_post_body(&format!("{base}/{route}"), &smoke.create_body, &headers).await {
+    match http_post_body(&format!("{base}/{route}"), &smoke_body(smoke), &headers).await {
         Ok((status, _)) if status == "201" => {
             counters.pass(format!("POST /{route} -> 201"));
         }
@@ -841,30 +841,23 @@ async fn smoke_entity_routes(
     // probe key answered 500 "db error" on some calls, 201 on others —
     // codegraph#828), so one create proves nothing. Loop and fail on ANY
     // 5xx or transport error; a duplicate (409) is tolerated because a
-    // consumer's smoke body may carry a unique value.
+    // consumer's smoke body may carry a unique value without `{{uuid}}`.
     const REPEAT_CREATES: usize = 50;
-    match repeat_create_failure(
-        &format!("{base}/{route}"),
-        &smoke.create_body,
-        &headers,
-        REPEAT_CREATES,
-    )
-    .await
-    {
+    match repeat_create_failure(&format!("{base}/{route}"), smoke, &headers, REPEAT_CREATES).await {
         Some(failure) => counters.fail_test(failure),
         None => counters.pass(format!("repeat create x{REPEAT_CREATES} -> no 5xx")),
     }
 }
 
-/// The first 5xx or transport error over `attempts` identical creates.
+/// The first 5xx or transport error over `attempts` creates.
 async fn repeat_create_failure(
     url: &str,
-    body: &str,
+    smoke: &codegraph_config::ops_manifest::OpsSmoke,
     headers: &[(&str, &str)],
     attempts: usize,
 ) -> Option<String> {
     for attempt in 1..=attempts {
-        match http_post_body(url, body, headers).await {
+        match http_post_body(url, &smoke_body(smoke), headers).await {
             Ok((status, response)) => {
                 let code: u16 = status.parse().unwrap_or(0);
                 if code >= 500 || code == 0 {

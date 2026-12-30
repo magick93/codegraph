@@ -1,4 +1,4 @@
-//! The generated CLI's entity commands (issues #1147–#1150, #1153–#1155),
+//! The generated CLI's entity commands (issues #1147–#1160),
 //! over a real ingested model: flags from the request fields, columns from
 //! the `.ifml`, menus without empty groups, nested routes, lists that read
 //! every page.
@@ -39,7 +39,8 @@ class Ticket {
     boolean internal
     /// Refund agreed so far, in cents
     int refundCents
-    /// The customer's phone number, digits only
+    /// The customer's phone number, digits
+    /// only. Agents call it back.
     String[0..1] phone
     String[0..1] url
     TicketState state
@@ -60,6 +61,15 @@ class TicketNote {
 
 class Address {
     String street
+    String[] lines
+}
+
+type Identifier wraps String
+
+/// Someone who bought from us.
+class Customer {
+    id readonly Identifier customerId
+    String name
 }
 "#;
 
@@ -80,6 +90,7 @@ application Support {
         value Attachment
         entity TicketNote repository TicketNoteRepository { findById; findAll; save; delete; }
         entity Address repository AddressRepository { findAll; }
+        entity Customer repository CustomerRepository { findById; findAll; save; delete; }
         search TicketSearch {
             entity Ticket
             text { title }
@@ -99,6 +110,12 @@ view "Tickets" {
         type: list;
         data: Ticket;
         fields: [title, state, refundCents];
+    }
+
+    component "customers" {
+        type: list;
+        data: Customer;
+        fields: [customerId, name];
     }
 }
 "#;
@@ -211,12 +228,32 @@ async fn commands_follow_the_model() {
     assert_has(
         &ticket,
         &[
-            r#"columns: &["title", "state", "refund_cents"]"#,
+            r#"columns: &["id", "title", "state", "refund_cents"]"#,
             "max_page_size: 40",
             r#"value_name = "FIELD", value_parser = ["title"]"#,
             r#"#[arg(long = "state", value_name = "STATE", value_parser = ["#,
         ],
     );
+
+    // #1159: the record's own business id is optional, and beside `id`.
+    let customer = read(&output, "commands/support/customer.rs");
+    assert_has(
+        &customer,
+        &[
+            "/// Customer id (default: a new one)\n    #[arg(long = \"customer-id\", value_name = \"UUID\")]",
+            r#"&[], Some("customer_id"))"#,
+            r#"columns: &["id", "customer_id", "name"]"#,
+        ],
+    );
+    // #1160: a list has no order; the API refuses it too.
+    let address = read(&output, "commands/support/address.rs");
+    assert_has(
+        &address,
+        &[r#"value_name = "FIELD", value_parser = ["street"]"#],
+    );
+    let handler = fs::read_to_string(output.join("src/api/support/address_handler.rs")).unwrap();
+    assert!(handler.contains("    \"street\",\n"), "{handler}");
+    assert!(!handler.contains("    \"lines\",\n"), "{handler}");
 
     // A nested record is addressed through its parent, whose id also fills
     // the reference in the body.
@@ -333,9 +370,25 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
             "state": "Open",
             "refund_cents": n,
             "attachments": [],
+            "_links": { "self": { "href": "/api/v1/support/ticket" } },
         })
     };
-    let reply = if request == "GET /version" {
+    let mut status = "200 OK";
+    let reply = if let Some(items) = body.as_array() {
+        // The API makes the first item and refuses the others.
+        status = "207 Multi-Status";
+        let failed: Vec<Value> = (1..items.len())
+            .map(|index| json!({ "index": index, "error": "Failed to create Ticket: Conflict" }))
+            .collect();
+        json!({ "success": [ticket(1)], "failed": failed, "correlation_id": "c" })
+    } else if body["title"] == "refused" {
+        status = "422 Unprocessable Entity";
+        json!({ "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "Invalid JSON body",
+            "details": [{ "field": "state", "message": "unknown variant" }],
+        } })
+    } else if request == "GET /version" {
         json!({ "name": "app-gateway", "version": "0.1.0", "git_commit": null, "upstreams": [] })
     } else if let (Some(page), Some(size)) = (query("page"), query("page_size")) {
         let rows: Vec<Value> = (1..=TICKETS)
@@ -350,7 +403,7 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
     let reply = reply.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
         reply.len()
     );
 }
@@ -441,11 +494,25 @@ async fn the_built_cli_reads_and_writes_records() {
     creates_with_flags(&cli, &with);
     updates_by_type(&cli, &with);
     lists_every_page(&cli, &with);
+    failures_name_what_is_wrong(&cli, &with);
+    json_output_is_json(&cli, &with);
+
+    // #1159: a new business id unless one is given.
+    let customer = ["support", "customer", "create", "--name", "Ana"];
+    let (_, seen) = cli.ok(&customer);
+    let made = seen[0].1["customer_id"].as_str().unwrap_or_default();
+    assert_eq!(made.len(), 36, "{seen:?}");
+    let (_, seen) = cli.ok(&[&customer[..], &["--customer-id", TICKET_ID]].concat());
+    assert_eq!(
+        seen[0].1,
+        json!({ "customer_id": TICKET_ID, "name": "Ana" })
+    );
 
     // A record: one line per field, none of the envelope.
     let (out, _) = cli.ok(&with(&["get", TICKET_ID]));
     assert!(out.contains("title") && out.contains("Ticket 1"), "{out}");
     assert!(!out.contains("data") && !out.contains("meta"), "{out}");
+    assert!(!out.contains("_links"), "{out}");
     let (out, _) = cli.ok(&[&["--output", "json"][..], &with(&["get", TICKET_ID])].concat());
     let envelope: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(envelope["data"]["title"], "Ticket 1");
@@ -517,6 +584,69 @@ fn creates_with_flags(cli: &Cli, with: With<'_>) {
     }
 }
 
+fn failures_name_what_is_wrong(cli: &Cli, with: With<'_>) {
+    let refused = with(&["create", "--json", r#"{"title":"refused"}"#]);
+    let (code, _, err) = cli.run(&refused);
+    assert_eq!(code, 6);
+    assert_eq!(
+        err,
+        "error: rejected (422): Invalid JSON body\n  state: unknown variant\n"
+    );
+    let (code, out, err) = cli.run(&[&["--output", "json"][..], &refused].concat());
+    assert_eq!((code, out.as_str()), (6, ""));
+    let error: Value = serde_json::from_str(&err).expect("an error in JSON");
+    assert_eq!(error["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(error["error"]["details"][0]["field"], "state");
+
+    // One of two rows refused: the created one is shown, the exit code says so.
+    let bulk = with(&["bulk-create", "--json", r#"[{"title":"a"},{"title":"b"}]"#]);
+    let (code, out, err) = cli.run(&bulk);
+    assert_eq!(code, 8, "{err}");
+    assert!(
+        out.starts_with("ID ") && out.ends_with("Created 1\n"),
+        "{out}"
+    );
+    assert_eq!(
+        err,
+        "error: 1 of 2 items refused\n  [1]: Failed to create Ticket: Conflict\n"
+    );
+    let (code, out, err) = cli.run(&[&["--output", "json"][..], &bulk].concat());
+    assert_eq!(code, 8);
+    let result: Value = serde_json::from_str(&out).expect("the result in JSON");
+    assert_eq!(result["failed"][0]["index"], 1);
+    let error: Value = serde_json::from_str(&err).expect("an error in JSON");
+    assert_eq!(error["error"]["code"], "ITEMS_REFUSED");
+    cli.ok(&with(&["bulk-create", "--json", r#"[{"title":"a"}]"#]));
+    cli.refused(&with(&["bulk-create", "--json", "{}"]), "a JSON array");
+    let (help, _) = cli.ok(&["--help"]);
+    assert!(help.contains("  8  some items"), "{help}");
+}
+
+fn json_output_is_json(cli: &Cli, with: With<'_>) {
+    let json = |args: &[&'static str]| -> Value {
+        let (out, _) = cli.ok(&[&["--output", "json"][..], args].concat());
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}"))
+    };
+    let deleted = json(&with(&["delete", TICKET_ID]));
+    assert_eq!(deleted, json!({ "deleted": TICKET_ID }));
+    assert_eq!(json(&["version"])["server"]["version"], "0.1.0");
+    assert_eq!(
+        json(&["config", "set-url", "http://localhost:1"])["profile"],
+        "default"
+    );
+    assert_eq!(json(&["config", "show"])["profile"], "default");
+    assert_eq!(
+        json(&["profile", "use", "default"])["current_profile"],
+        "default"
+    );
+    assert_eq!(json(&["keys", "revoke", "k1"])["revoked"], "k1");
+    assert_eq!(json(&["logout"])["signed_out"], false);
+    assert_eq!(
+        json(&["profile", "remove", "default"])["removed"],
+        "default"
+    );
+}
+
 fn updates_by_type(cli: &Cli, with: With<'_>) {
     let args = [
         "update",
@@ -555,11 +685,14 @@ fn lists_every_page(cli: &Cli, with: With<'_>) {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
         lines[0].split_whitespace().collect::<Vec<_>>(),
-        ["TITLE", "STATE", "REFUND", "CENTS"]
+        ["ID", "TITLE", "STATE", "REFUND", "CENTS"]
     );
-    assert!(lines[1].starts_with("Ticket 1 "), "{out}");
     assert!(
-        lines[2].starts_with("Kāore i tae mai te pūhera, kua ngaro pe…"),
+        lines[1].starts_with(&format!("{TICKET_ID}  Ticket 1 ")),
+        "{out}"
+    );
+    assert!(
+        lines[2].contains("  Kāore i tae mai te pūhera, kua ngaro pe…"),
         "{out}"
     );
     assert_eq!(lines[21], "1–20 of 91, use --all for the rest");

@@ -727,6 +727,11 @@ pub(super) async fn bridge_data_schemas(
     type_suffix: &str,
     state: &mut RosettaBridgeState,
 ) -> Result<()> {
+    let data_by_name: HashMap<&str, &phero_rune_model::Data> = universe
+        .data_index
+        .iter()
+        .map(|(d, _, _, _)| (d.name.as_str(), *d))
+        .collect();
     for (data, domain, id, namespace) in &universe.data_index {
         if universe.known_titles.contains(&data.name) || state.bridged.contains(&data.name) {
             continue;
@@ -735,7 +740,12 @@ pub(super) async fn bridge_data_schemas(
             .wire
             .data(data)
             .ok_or_else(|| missing_wire("type", &data.name))?;
-        let node = data_schema_node(data, wire, domain, id, namespace, type_suffix);
+        let node = data_schema_node(data, wire, domain, id, namespace, type_suffix)
+            .with_field_summaries(
+                ordered_bridge_attributes(data, &data_by_name)
+                    .into_iter()
+                    .map(|a| (a.name.as_str(), a.definition.as_deref())),
+            );
         ingestor.ingest_schema(&node).await.map_err(Error::Graph)?;
         state.bridged.insert(data.name.clone());
         state

@@ -105,7 +105,9 @@ testkit cli
 Starts the API itself (`api --keep`) when `/health` does not answer, then
 exercises the generated CLI in an isolated home (`HOME`/`XDG_CONFIG_HOME`
 under the temp dir, `{APP}_NO_KEYRING=1`, the CLI's own env variables
-removed), so it never touches your profiles or keychain:
+removed), so it never touches your profiles or keychain. Commands run with
+`--output json` wherever they have a result: stdout must parse, and stderr
+too when a command fails.
 
 - Help & version: `--help`, `--version` (names the binary), `version`.
 - Connect lifecycle: `login --with-key-stdin` with the provisioned key →
@@ -113,7 +115,9 @@ removed), so it never touches your profiles or keychain:
   (JSON: id + plaintext) → `keys list` (the id, never the plaintext) → the
   minted key's `whoami` → `keys revoke` → the revoked key exits 3.
 - CRUD on the stored key (the manifest smoke entity): create, get,
-  `list --page-size 10`, delete, and exit 5 for a missing or deleted id.
+  `list --page-size 10`, delete, and exit 5 for a missing or deleted id. A
+  body with an unknown field exits 6. `bulk-create` with the body twice exits
+  8 when the API refuses one of them, else 0; its records are deleted again.
 - Modeled commands, read from `cli/docs/help.txt`: every command answers
   `--help`, and the first command with a prompt without a default refuses
   `--no-input` with exit 2 naming the flag.

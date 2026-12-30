@@ -123,24 +123,23 @@ impl Modeled {
             let props = db
                 .get_properties_in_domain(&entity.title, &entity.domain)
                 .await?;
+            let schema = db
+                .get_schema_in_domain(&entity.title, &entity.domain)
+                .await?;
             for field in &call.body {
                 let text = props
                     .iter()
                     .find(|p| p.name == field.wire)
-                    .and_then(|p| p.description.clone())
-                    .filter(|text| !text.trim().is_empty());
+                    .and_then(|p| schema.as_ref()?.field_summary(p));
                 if let (Some(name), Some(text)) = (field.source.input_name(), text) {
                     inputs.insert(name.to_string(), text);
                 }
             }
-            if let Some(name) = call.id_source.as_ref().and_then(|s| s.input_name()) {
-                let schema = db
-                    .get_schema_in_domain(&entity.title, &entity.domain)
-                    .await?;
-                if let Some(schema) = schema {
-                    let words = codegraph_naming::to_words(&schema.rust_type_name());
-                    inputs.insert(name.to_string(), format!("The {words}'s ID"));
-                }
+            if let Some(name) = call.id_source.as_ref().and_then(|s| s.input_name())
+                && let Some(schema) = &schema
+            {
+                let words = codegraph_naming::to_words(&schema.rust_type_name());
+                inputs.insert(name.to_string(), format!("The {words}'s ID"));
             }
         }
         self.plan.for_each_mut(|node| {
