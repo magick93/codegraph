@@ -203,6 +203,7 @@ fastrand = "2"
 fn harness_main() -> String {
     r#"
 mod events;
+mod jobs;
 mod webhook_dispatch;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -470,6 +471,38 @@ async fn poison_messages_dead_letter_and_delivered_events_replay() {
     result.expect("runtime scenarios");
 }
 
+/// The generated events plane and dispatcher, verbatim, with the job rules the
+/// dispatcher uses.
+fn write_generated_sources(
+    src: &std::path::Path,
+    files: &BTreeMap<String, String>,
+    tera: &tera::Tera,
+) -> anyhow::Result<()> {
+    for file in ["contracts.rs", "emit.rs", "consumers.rs", "mod.rs"] {
+        std::fs::write(
+            src.join("events").join(file),
+            files
+                .get(&format!("src/events/{file}"))
+                .ok_or_else(|| anyhow::anyhow!("missing src/events/{file}"))?,
+        )
+        .unwrap();
+    }
+    let context = serde_json::json!({ "project": { "generator_name": "codegraph" } });
+    let jobs = tera.render(
+        "scaffold/jobs.tera",
+        &tera::Context::from_serialize(&context).unwrap(),
+    );
+    std::fs::write(src.join("jobs.rs"), jobs.unwrap()).unwrap();
+    std::fs::write(
+        src.join("webhook_dispatch.rs"),
+        files
+            .get("src/webhook_dispatch.rs")
+            .ok_or_else(|| anyhow::anyhow!("missing src/webhook_dispatch.rs"))?,
+    )
+    .unwrap();
+    Ok(())
+}
+
 async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
     // ── 1. Generate the plane (flags ON) ──
     let engine = codegraph_core::mock::MockEngine::builder()
@@ -635,22 +668,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
     std::fs::create_dir_all(src.join("events")).unwrap();
     std::fs::write(crate_dir.as_path().join("Cargo.toml"), scratch_cargo_toml()).unwrap();
     std::fs::write(src.join("main.rs"), harness_main()).unwrap();
-    for file in ["contracts.rs", "emit.rs", "consumers.rs", "mod.rs"] {
-        std::fs::write(
-            src.join("events").join(file),
-            files
-                .get(&format!("src/events/{file}"))
-                .ok_or_else(|| anyhow::anyhow!("missing src/events/{file}"))?,
-        )
-        .unwrap();
-    }
-    std::fs::write(
-        src.join("webhook_dispatch.rs"),
-        files
-            .get("src/webhook_dispatch.rs")
-            .ok_or_else(|| anyhow::anyhow!("missing src/webhook_dispatch.rs"))?,
-    )
-    .unwrap();
+    write_generated_sources(&src, &files, &tera)?;
 
     // The replay SQL the harness executes once the archive row lands
     // (the ops-harness verb's own builder — fresh msg_id + replayed_from

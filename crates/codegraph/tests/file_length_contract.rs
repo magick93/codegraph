@@ -45,10 +45,6 @@ const ALLOWED_OVER_LIMIT: &[(&str, &str)] = &[
         "crates/codegraph-generate/src/ddd/body_lower.rs",
         "#662 statement-body lowering; split stmt/expr lowering",
     ),
-    (
-        "crates/codegraph-generate/src/scaffold/worker.rs",
-        "workers-topology scaffold; split scaffold/deploy-derivation",
-    ),
 ];
 
 /// Templates over [`MAX_TEMPLATE_LINES`] when the template half of the

@@ -297,6 +297,11 @@ async fn cloudevents_envelope_flows_through_the_whole_plane() {
         "the webhook POST must speak CE under the cloudevents variant:\n{dispatch}"
     );
     assert!(!dispatch.contains("\"application/json\""), "{dispatch}");
+    // Subscriptions are looked up for the organization the envelope names.
+    assert!(
+        dispatch.contains("EventRef::of(&message)") && dispatch.contains("\"tenantid\""),
+        "{dispatch}"
+    );
 
     let consumers = read(&files, "src/events/consumers.rs");
     assert!(

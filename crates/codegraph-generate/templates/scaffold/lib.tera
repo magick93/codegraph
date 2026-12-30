@@ -11,6 +11,8 @@ pub mod error;
 pub mod uow;
 {% if has_operation_jobs %}/// Background service operations (issue #1115).
 pub mod operation_jobs;
+{% endif %}{% if has_jobs %}/// What every background job has in common.
+pub mod jobs;
 {% endif %}pub mod integrations;
 {% if project.has_extension_points %}pub mod integration_dispatch;
 pub mod integration_catalog;

@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use crate::app_state::AppState;
 use crate::middleware::ApiKeyInfo;
-use crate::middleware::AuthMode;
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateWebhookEndpoint {
@@ -144,43 +143,14 @@ fn forbidden(message: String) -> ApiError {
     (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": message})))
 }
 
-/// Org roles that may administer webhooks: `[rbac] roles_hierarchy` down to
-/// `admin` (or the top role when the hierarchy declares no `admin`).
-const ADMIN_ROLES: &[&str] = &["owner"];
-
 /// Whether the session may perform `action` (`read` or `write`) on webhooks:
-/// a JWT session whose org role is in [`ADMIN_ROLES`], or an API key holding
+/// a JWT session whose org role is in the administrators' floor, or an API key holding
 /// `*`, `platform.webhooks.*` or `platform.webhooks.{action}`. A webhook
 /// receives every event of its subscription, so registering one is an
 /// administrative act, not an entity write.
 fn authorize(info: &ApiKeyInfo, action: &str) -> Result<(), ApiError> {
-    match info.auth_mode {
-        AuthMode::ApiKey { .. } => {
-            let specific = format!("platform.webhooks.{action}");
-            let held = info
-                .scopes
-                .iter()
-                .any(|scope| scope == "*" || scope == "platform.webhooks.*" || *scope == specific);
-            if held {
-                Ok(())
-            } else {
-                Err(forbidden(format!(
-                    "the API key lacks the scope `{specific}` (or `platform.webhooks.*`)"
-                )))
-            }
-        }
-        AuthMode::Jwt { .. } => {
-            if ADMIN_ROLES.contains(&info.role.as_str()) {
-                Ok(())
-            } else {
-                Err(forbidden(format!(
-                    "the role `{}` may not administer webhooks (requires one of: {})",
-                    info.role,
-                    ADMIN_ROLES.join(", ")
-                )))
-            }
-        }
-    }
+    info.may_administer("webhooks", "webhooks", action)
+        .map_err(forbidden)
 }
 
 /// Begin the handler's transaction scoped to the caller's organization and
@@ -809,7 +779,7 @@ pub async fn retry_delivery(
             DatabaseBackend::Postgres,
             r#"
             UPDATE platform.webhook_delivery
-            SET next_retry_at = now(), response_status = NULL, response_body = NULL
+            SET attempt = 1, next_retry_at = now(), response_status = NULL, response_body = NULL
             WHERE id = $1 AND endpoint_id = $2 AND tenant_id = $3 AND delivered_at IS NULL
             "#,
             [delivery_id.into(), endpoint_id.into(), api_key_info.organization_id.into()],

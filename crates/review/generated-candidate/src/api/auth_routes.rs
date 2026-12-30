@@ -27,10 +27,6 @@ use crate::app_state::AppState;
 use crate::error::{AppError, DbErrorClass};
 use crate::middleware::{AuthInfo, AuthMode};
 
-/// Org roles that may administer API keys: `[rbac] roles_hierarchy` down to
-/// `admin` (or the top role when the hierarchy declares no `admin`).
-const ADMIN_ROLES: &[&str] = &["owner"];
-
 /// The routes, nested inside the authenticated `/api/v1` stack.
 pub fn auth_routes() -> axum::Router<AppState> {
     axum::Router::new()
@@ -355,32 +351,8 @@ pub async fn revoke_api_key(
 
 /// Whether the session may perform `action` on API keys.
 fn authorize(info: &AuthInfo, action: &str) -> Result<(), AppError> {
-    match info.auth_mode {
-        AuthMode::ApiKey { .. } => {
-            let specific = format!("platform.api_keys.{action}");
-            let held = info.scopes.iter().any(|scope| {
-                scope == "*" || scope == "platform.api_keys.*" || *scope == specific
-            });
-            if held {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the API key lacks the scope `{specific}` (or `platform.api_keys.*`)"
-                )))
-            }
-        }
-        AuthMode::Jwt { .. } => {
-            if ADMIN_ROLES.contains(&info.role.as_str()) {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the role `{}` may not administer API keys (requires one of: {})",
-                    info.role,
-                    ADMIN_ROLES.join(", ")
-                )))
-            }
-        }
-    }
+    info.may_administer("api_keys", "API keys", action)
+        .map_err(AppError::forbidden)
 }
 
 /// A transaction carrying the request's session bundle, so the SQL

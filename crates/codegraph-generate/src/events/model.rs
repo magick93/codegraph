@@ -301,8 +301,7 @@ pub struct DeliveryPolicy {
     pub guarantee: DeliveryGuarantee,
     pub max_retries: u32,
     /// Exponential-backoff base in seconds (attempt N waits
-    /// `initial_backoff_secs * 2^(N-1)` — today's `dispatch.tera`
-    /// `delay_for_attempt`).
+    /// `initial_backoff_secs * 2^(N-1)`).
     pub initial_backoff_secs: u64,
     pub timeout_secs: u64,
 }

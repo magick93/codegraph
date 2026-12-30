@@ -26,7 +26,7 @@
 use postgres::Transaction;
 use uuid::Uuid;
 
-use super::dispatch::{DispatchRow, DispatchStatus, STALE_CLAIM_SECS, backoff_secs};
+use super::dispatch::{DispatchRow, DispatchStatus, RETRY, STALE_CLAIM_SECS};
 use super::executor::{PendingDispatch, TaskLauncher, TaskOutcome};
 use super::pool::CasePool;
 use cmmn_engine::RepoError;
@@ -263,7 +263,7 @@ pub fn finish(pool: &CasePool, row: &DispatchRow, status: &DispatchStatus) -> Re
         }
         DispatchStatus::Abandoned(_) => return Ok(false),
     };
-    let delay = backoff_secs(row.attempts) as f64;
+    let delay = RETRY.delay_secs(row.attempts) as f64;
     let updated = scoped_update(
         pool,
         row,

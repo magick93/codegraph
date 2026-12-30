@@ -398,6 +398,27 @@ async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() 
     let migration = read(&out.path().join("migrations/026000_operation_jobs.sql"));
     assert!(migration.contains("ENABLE ROW LEVEL SECURITY"));
 
+    // A caller may cancel it: a run asks before it commits, and nothing of
+    // the body is kept.
+    assert!(router.contains(r#".route("/operations/{id}/cancel", axum::routing::post("#));
+    assert!(status.contains(r#"path = "/api/v1/payroll/operations/{id}/cancel""#));
+    let run = &jobs[jobs.find("async fn attempt(").expect("the run")..];
+    let asked = run
+        .find("operation_cancel_requested(")
+        .expect("the question");
+    assert!(
+        run.find("service_op_submit_job(").unwrap() < asked
+            && asked < run.find(r#"settle(&unit, job, "succeeded""#).unwrap(),
+        "body → cancelled? → success mark:\n{jobs}"
+    );
+    // The event is queued by the statement that finishes the job.
+    let events = read(&out.path().join("migrations/028000_operation_events.sql"));
+    assert!(
+        events.contains("AFTER UPDATE OF status ON platform.operation_job")
+            && events.contains("'tenant_id', NEW.organization_id"),
+        "{events}"
+    );
+
     // Nothing of it without a background operation.
     let plain = with_config(MANUAL);
     let out = tempdir();
@@ -408,6 +429,11 @@ async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() 
     assert!(
         !out.path()
             .join("migrations/026000_operation_jobs.sql")
+            .exists()
+    );
+    assert!(
+        !out.path()
+            .join("migrations/028000_operation_events.sql")
             .exists()
     );
 }

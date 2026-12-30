@@ -52,7 +52,10 @@ fn render(template: &str, extra: serde_json::Value) -> String {
 }
 
 fn worker_middleware() -> String {
-    render("scaffold/worker_middleware.tera", serde_json::json!({}))
+    render(
+        "scaffold/worker_middleware.tera",
+        serde_json::json!({ "admin_roles": ["owner"] }),
+    )
 }
 
 fn code_only(rendered: &str) -> String {

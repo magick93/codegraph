@@ -9,7 +9,9 @@
 //!   record. Two organizations at once stay apart; a job whose lease runs
 //!   out under a live run is not run twice; a refusal, a crash on every attempt, an interrupted
 //!   run and a revoked key each end on the record with a reason; a logged-in
-//!   member's job runs, and stops running once their role changes.
+//!   member's job runs, and stops running once their role changes. A waiting
+//!   job is cancelled at once and a running one before it commits; every
+//!   finished job tells the webhook that subscribed to it.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -147,7 +149,19 @@ impl ManualCtx<'_> {
     }
 
     async fn expect_failed(&self, run: &str, job: &str, reason: &str) -> Result<(), String> {
-        self.wait_job(job, "status", "failed").await?;
+        self.expect_closed(run, job, "failed", reason).await
+    }
+
+    /// The job ended as `status`, its record took the failure transition with
+    /// the reason, and the body left nothing.
+    async fn expect_closed(
+        &self,
+        run: &str,
+        job: &str,
+        status: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        self.wait_job(job, "status", status).await?;
         let record = self.run(self.api_key, run).await?;
         expect(
             "the failed run's state",
@@ -155,7 +169,11 @@ impl ManualCtx<'_> {
             &"Failed".into(),
         )?;
         let operation = self.operation(self.api_key, job).await?;
-        expect("the failed status", &operation["status"], &"failed".into())?;
+        expect(
+            "the operation's status",
+            &operation["status"],
+            &status.into(),
+        )?;
         expect(
             "the operation's reason is the record's",
             &operation["error"],
@@ -173,6 +191,112 @@ impl ManualCtx<'_> {
         )
     }
 
+    /// Ask to cancel `job`; its status is the answer's.
+    async fn cancel(&self, key: &str, job: &str, wanted: u16) -> Result<serde_json::Value, String> {
+        let url = format!("{}/operations/{job}/cancel", self.base);
+        let (status, body) = http("POST", &url, key, None).await;
+        if status != wanted {
+            return Err(format!("cancel answered {status}, not {wanted}: {body}"));
+        }
+        json(&body)
+    }
+
+    async fn cancelling(&self) -> Result<(), String> {
+        // Waiting for its next try: cancelled at once, and never tried again.
+        let run = self.new_run(self.api_key).await?;
+        let job = self
+            .start(self.api_key, &run, r#"{"mode":"crash"}"#)
+            .await?;
+        self.wait_job(&job, "attempts || status", "1pending")
+            .await?;
+        let answer = self.cancel(self.api_key, &job, 200).await?;
+        expect(
+            "a waiting job's cancel",
+            &answer["data"]["status"],
+            &"cancelled".into(),
+        )?;
+        self.expect_closed(&run, &job, "cancelled", "was cancelled")
+            .await?;
+        self.make_due(&job).await?;
+        self.cancel(self.api_key, &job, 200).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        expect(
+            "a cancelled job stays cancelled",
+            &self.job(&job, "attempts || status").await?.into(),
+            &"1cancelled".into(),
+        )?;
+
+        // Running: only its own session or an administrator may stop it, and
+        // what it wrote is rolled back.
+        let run = self.new_run(self.api_key).await?;
+        let job = self.start(self.api_key, &run, r#"{"mode":"slow"}"#).await?;
+        self.wait_job(&job, "status", "running").await?;
+        self.cancel(self.other_org_key, &job, 404).await?;
+        self.cancel(self.member_jwt, &job, 403).await?;
+        let answer = self.cancel(self.api_key, &job, 202).await?;
+        expect(
+            "a running job's cancel",
+            &answer["data"]["status"],
+            &"running".into(),
+        )?;
+        if answer["data"]["cancel_requested_at"].is_null() {
+            return Err(format!("the request is not recorded: {answer}"));
+        }
+        self.expect_closed(&run, &job, "cancelled", "was cancelled")
+            .await?;
+
+        // Too late.
+        let run = self.new_run(self.api_key).await?;
+        let job = self.start(self.api_key, &run, "{}").await?;
+        self.wait_job(&job, "status", "succeeded").await?;
+        self.cancel(self.api_key, &job, 409).await.map(|_| ())
+    }
+
+    /// Subscribe a webhook that nobody answers to the finished operations.
+    async fn subscribe(&self) -> Result<(), String> {
+        sql(
+            self.db,
+            "INSERT INTO platform.webhook_endpoint (id, tenant_id, url, hmac_secret) VALUES \
+             ('00000000-0000-4000-8000-0000000000e1', '00000000-0000-0000-0000-000000000001', \
+              'http://127.0.0.1:9/', 'secret'); \
+             INSERT INTO platform.event_subscription \
+             (id, tenant_id, subscriber_type, subscriber_id, event_domain, event_entity) VALUES \
+             ('00000000-0000-4000-8000-0000000000e2', '00000000-0000-0000-0000-000000000001', \
+              'webhook', '00000000-0000-4000-8000-0000000000e1', 'time', 'background_operation');",
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// One event per finished job of the subscribed organization, whether the
+    /// app has taken it off the queue (the monolith) or not (a worker without
+    /// webhooks), and none of the other organization's.
+    async fn expect_events(&self) -> Result<(), String> {
+        let wanted = "SELECT string_agg(j.id || ' operation_' || j.status, ',' ORDER BY j.id) \
+             FROM platform.operation_job j \
+             WHERE j.organization_id = '00000000-0000-0000-0000-000000000001' \
+               AND j.finished_at IS NOT NULL;";
+        let found = "WITH sent AS ( \
+                 SELECT message AS event FROM pgmq.q_events_time \
+                  WHERE message->>'entity_table' = 'background_operation' \
+                 UNION \
+                 SELECT event_payload FROM platform.webhook_delivery \
+                  WHERE event_payload->>'entity_table' = 'background_operation') \
+             SELECT string_agg((event->'payload'->>'id') || ' ' || (event->>'event_type'), ',' \
+                               ORDER BY (event->'payload'->>'id')::uuid) FROM sent;";
+        let wanted = sql(self.db, wanted).await?;
+        for kind in ["succeeded", "failed", "cancelled"] {
+            if !wanted.contains(kind) {
+                return Err(format!("no operation {kind}: {wanted}"));
+            }
+        }
+        expect(
+            "one event per finished operation",
+            &sql(self.db, found).await?.into(),
+            &wanted.into(),
+        )
+    }
+
     /// Every leg; the measured requests land in `reports`.
     pub async fn drive(
         &self,
@@ -180,7 +304,9 @@ impl ManualCtx<'_> {
         bodies: &mut BTreeMap<String, String>,
     ) -> Result<(), String> {
         self.in_request(reports, bodies).await?;
-        self.in_background(bodies).await
+        self.subscribe().await?;
+        self.in_background(bodies).await?;
+        self.expect_events().await
     }
 
     async fn in_request(
@@ -438,6 +564,8 @@ impl ManualCtx<'_> {
         if record.to_string().contains("secret detail") {
             return Err(format!("the internal error leaked: {record}"));
         }
+
+        self.cancelling().await?;
 
         // The last attempt's process died: its lease ran out, so the job is
         // recorded as failed and the body does not run a fourth time.

@@ -380,15 +380,14 @@ pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
                 Err(error) => tracing::warn!("case timers: backfill failed: {error}"),
             }
         }
-        let mut interval = tokio::time::interval(poll_interval());
-        loop {
-            interval.tick().await;
+        crate::jobs::poll(poll_interval(), None, || async {
             if let Err(error) = fire_once(&state).await {
                 if should_warn(format!("poll:{error}")) {
                     tracing::warn!("case timers: {error}");
                 }
             }
-        }
+        })
+        .await;
     }))
 }
 
