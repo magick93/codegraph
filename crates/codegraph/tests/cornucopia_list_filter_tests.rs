@@ -223,6 +223,10 @@ async fn list_and_count_carry_every_filter() {
             assert!(count.contains(&null_arm), "{param} in the count:\n{count}");
         }
         assert!(
+            list.contains("ORDER BY \"created_at\" DESC, \"id\" DESC\nLIMIT"),
+            "the page order ends with the unique id (issue #1144):\n{list}"
+        );
+        assert!(
             list.contains("EXISTS (SELECT 1 FROM \"roster\".\"shift_breaks\" _c"),
             "the nested filter is an EXISTS on the child table:\n{list}"
         );
@@ -478,6 +482,9 @@ async fn filtered_pages_partition_the_filtered_set() {
             .expect("seed worker");
     }
     let mut shifts = Vec::new();
+    // One transaction, so every shift shares one `created_at` and only the
+    // `id` tiebreaker keeps the pages disjoint (issue #1144).
+    client.batch_execute("BEGIN").await.unwrap();
     for (w, worker) in workers.iter().enumerate() {
         for s in 0..SHIFTS_PER_WORKER {
             let shift = Shift {
@@ -511,6 +518,16 @@ async fn filtered_pages_partition_the_filtered_set() {
             shifts.push(shift);
         }
     }
+    client.batch_execute("COMMIT").await.unwrap();
+    let stamps: i64 = client
+        .query_one(
+            "SELECT COUNT(DISTINCT created_at) FROM \"roster\".\"shift\"",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stamps, 1, "the seeded shifts must tie on created_at");
 
     // ── Every combination of: no filter / a value per equality filter ×
     // a range window (issue #1001) ──

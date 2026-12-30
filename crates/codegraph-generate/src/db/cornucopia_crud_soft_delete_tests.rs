@@ -137,7 +137,7 @@ fn list_and_count_sql_filters_soft_deleted_rows_when_auditable() {
 
     let list = statement_block(&sql, "list_customer");
     assert!(
-        list.contains("FROM \"shop\".\"customer\"\n  WHERE \"deleted_at\" IS NULL\nORDER BY \"created_at\" DESC"),
+        list.contains("FROM \"shop\".\"customer\"\n  WHERE \"deleted_at\" IS NULL\nORDER BY \"created_at\" DESC, \"id\" DESC\n"),
         "the default list must exclude soft-deleted rows:\n{list}"
     );
     let count = statement_block(&sql, "count_customer");
@@ -219,6 +219,13 @@ fn search_sql_filters_when_auditable() {
         !search_all.contains("deleted_at"),
         "`search_customer_including_deleted` must stay unfiltered:\n{search_all}"
     );
+    // Tied ranks page by `id` (issue #1144).
+    for statement in [&search, &search_all] {
+        assert!(
+            statement.contains(")) DESC, \"id\"\nLIMIT :page_size OFFSET :offset;"),
+            "the search order must end with the unique id:\n{statement}"
+        );
+    }
 }
 
 /// DELETE on an auditable table is a SOFT delete (issue #788 defect 2 — the

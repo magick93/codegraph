@@ -779,6 +779,8 @@ pub(crate) fn write_list_queries(
         format!(" ({})", annotations.join(", "))
     };
 
+    // Rows of one transaction share `created_at`, so `id` ends the order:
+    // without it tied rows repeat on or vanish from pages (issue #1144).
     for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
         let marker = if include_deleted {
             None
@@ -791,7 +793,7 @@ pub(crate) fn write_list_queries(
              --- List {entity_name} records.\n\
              SELECT {cols}\n\
              FROM {table}{where_clause}\n\
-             ORDER BY \"created_at\" DESC\n\
+             ORDER BY \"created_at\" DESC, \"id\" DESC\n\
              LIMIT :page_size OFFSET :offset;\n\n",
         ));
         sql.push_str(&format!(
@@ -1789,7 +1791,7 @@ fn write_search_queries(
              SELECT \"id\"\n\
              FROM {table}\n\
              WHERE search_tsv @@ websearch_to_tsquery('{fts_language}', :q){extra}\n\
-             ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{fts_language}', :q)) DESC\n\
+             ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{fts_language}', :q)) DESC, \"id\"\n\
              LIMIT :page_size OFFSET :offset;\n\n",
         ));
         sql.push_str(&format!(
@@ -1802,6 +1804,8 @@ fn write_search_queries(
     }
 }
 
+/// The order has no `id` tiebreaker: the query takes a limit but no page, and
+/// before PostgreSQL 17 a second sort key keeps the HNSW index from being used.
 fn write_embedding_queries(
     sql: &mut String,
     table: &str,
@@ -1865,7 +1869,7 @@ fn write_tree_query(
          \x20 SELECT {prefixed}, t._tree_depth + 1 AS _tree_depth FROM {table} c JOIN tree t ON c.\"{hierarchy_field}\" = t.\"id\"\n\
          \x20 WHERE (:max_depth::int4 IS NULL OR t._tree_depth < :max_depth::int4)\n\
          )\n\
-         SELECT {cols} FROM tree ORDER BY _tree_depth, \"created_at\";\n\n",
+         SELECT {cols} FROM tree ORDER BY _tree_depth, \"created_at\", \"id\";\n\n",
         prefixed = prefixed.join(", "),
     ));
 }

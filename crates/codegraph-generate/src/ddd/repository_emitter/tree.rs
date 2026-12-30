@@ -41,7 +41,7 @@ impl RepositoryImplEmitter {
         wln!(code, "        let sql = if let Some(_depth) = max_depth {{");
         wln!(
             code,
-            "            format!(\"WITH RECURSIVE tree AS (SELECT *, 0 AS _tree_depth FROM {schema}.{table} WHERE id = $1 UNION ALL SELECT c.*, t._tree_depth + 1 AS _tree_depth FROM {schema}.{table} c JOIN tree t ON c.{hf} = t.id WHERE t._tree_depth < $2) SELECT * FROM tree ORDER BY _tree_depth, created_at\",)",
+            "            format!(\"WITH RECURSIVE tree AS (SELECT *, 0 AS _tree_depth FROM {schema}.{table} WHERE id = $1 UNION ALL SELECT c.*, t._tree_depth + 1 AS _tree_depth FROM {schema}.{table} c JOIN tree t ON c.{hf} = t.id WHERE t._tree_depth < $2) SELECT * FROM tree ORDER BY _tree_depth, created_at, id\",)",
             schema = tree.schema_name,
             table = q(&tree.table_name),
             hf = hf
@@ -49,7 +49,7 @@ impl RepositoryImplEmitter {
         wln!(code, "        }} else {{");
         wln!(
             code,
-            "            format!(\"WITH RECURSIVE tree AS (SELECT *, 0 AS _tree_depth FROM {schema}.{table} WHERE id = $1 UNION ALL SELECT c.*, t._tree_depth + 1 AS _tree_depth FROM {schema}.{table} c JOIN tree t ON c.{hf} = t.id) SELECT * FROM tree ORDER BY _tree_depth, created_at\",)",
+            "            format!(\"WITH RECURSIVE tree AS (SELECT *, 0 AS _tree_depth FROM {schema}.{table} WHERE id = $1 UNION ALL SELECT c.*, t._tree_depth + 1 AS _tree_depth FROM {schema}.{table} c JOIN tree t ON c.{hf} = t.id) SELECT * FROM tree ORDER BY _tree_depth, created_at, id\",)",
             schema = tree.schema_name,
             table = q(&tree.table_name),
             hf = hf
