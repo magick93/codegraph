@@ -131,7 +131,7 @@ impl PositionScheduleTypeCodeListRepository<sea_orm::DatabaseTransaction> for Po
         if !include_deleted {
             query = query.filter(crate::entity::common_position_schedule_type_code_list::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_position_schedule_type_code_list::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_position_schedule_type_code_list::Column::CreatedAt).order_by_desc(crate::entity::common_position_schedule_type_code_list::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

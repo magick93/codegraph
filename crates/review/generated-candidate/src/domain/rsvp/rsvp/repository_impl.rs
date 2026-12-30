@@ -186,7 +186,7 @@ impl RsvpRepository<sea_orm::DatabaseTransaction> for RsvpRepositoryImpl {
         if !include_deleted {
             query = query.filter(crate::entity::rsvp_rsvp::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::rsvp_rsvp::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::rsvp_rsvp::Column::CreatedAt).order_by_desc(crate::entity::rsvp_rsvp::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

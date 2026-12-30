@@ -122,7 +122,7 @@ impl FormattedDateTimeRepository<sea_orm::DatabaseTransaction> for FormattedDate
         if !include_deleted {
             query = query.filter(crate::entity::common_formatted_date_time::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_formatted_date_time::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_formatted_date_time::Column::CreatedAt).order_by_desc(crate::entity::common_formatted_date_time::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

@@ -131,7 +131,7 @@ impl NameRepository<sea_orm::DatabaseTransaction> for NameRepositoryImpl {
         if !include_deleted {
             query = query.filter(crate::entity::common_name::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_name::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_name::Column::CreatedAt).order_by_desc(crate::entity::common_name::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

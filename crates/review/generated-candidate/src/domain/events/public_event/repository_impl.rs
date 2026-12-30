@@ -140,7 +140,7 @@ impl PublicEventRepository<sea_orm::DatabaseTransaction> for PublicEventReposito
         if !include_deleted {
             query = query.filter(crate::entity::events_public_event::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::events_public_event::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::events_public_event::Column::CreatedAt).order_by_desc(crate::entity::events_public_event::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

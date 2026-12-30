@@ -128,7 +128,7 @@ impl ProcessHistoryRepository<sea_orm::DatabaseTransaction> for ProcessHistoryRe
         if !include_deleted {
             query = query.filter(crate::entity::common_process_history::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_process_history::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_process_history::Column::CreatedAt).order_by_desc(crate::entity::common_process_history::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

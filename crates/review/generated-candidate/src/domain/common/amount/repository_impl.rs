@@ -132,7 +132,7 @@ impl AmountRepository<sea_orm::DatabaseTransaction> for AmountRepositoryImpl {
         if !include_deleted {
             query = query.filter(crate::entity::common_amount::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_amount::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_amount::Column::CreatedAt).order_by_desc(crate::entity::common_amount::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

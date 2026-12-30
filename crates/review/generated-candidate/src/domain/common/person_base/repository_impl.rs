@@ -131,7 +131,7 @@ impl PersonBaseRepository<sea_orm::DatabaseTransaction> for PersonBaseRepository
         if !include_deleted {
             query = query.filter(crate::entity::common_person_base::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_person_base::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_person_base::Column::CreatedAt).order_by_desc(crate::entity::common_person_base::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;
