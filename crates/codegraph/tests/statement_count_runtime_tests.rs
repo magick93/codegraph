@@ -384,7 +384,7 @@ message = "a leave needs at least one day"
 [domains.time.entity_config.LeaveType.workflow.approval_chains.manager]
 from = "Submitted"
 to = "Approved"
-steps = [{ role = "team_lead" }, { role = "manager" }]
+steps = [{ role = "team_lead" }, { role = "manager", timeout_hours = 24 }]
 
 [domains.time.entity_config.LeaveType.workflow.approval_chains.archive]
 from = "Approved"

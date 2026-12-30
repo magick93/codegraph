@@ -24,6 +24,11 @@ pub trait WorkflowService: Send + Sync {
 
     async fn delegate(&self, ctx: DelegationContext) -> Result<(), WorkflowError>;
 
+    /// Fire one due timer, unless it was cancelled or fired meanwhile. A timer
+    /// the workflow refuses is dropped; one that met a server fault is put
+    /// back for a later sweep. Both answer the error.
+    async fn fire_timer(&self, tenant_id: Uuid, timer_id: Uuid) -> Result<(), WorkflowError>;
+
     async fn get_history(
         &self,
         tenant_id: Uuid,

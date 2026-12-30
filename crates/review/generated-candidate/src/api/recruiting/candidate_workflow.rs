@@ -24,7 +24,8 @@ pub struct TransitionRequest {
     pub correlation_id: Option<Uuid>,
     #[serde(default)]
     pub comment: Option<String>,
-    /// Idempotency key to prevent duplicate transitions from retried requests.
+    /// Identifies the request: repeating it with the same key changes nothing
+    /// and answers the current state.
     #[serde(default)]
     pub idempotency_key: Option<Uuid>,
 }
@@ -149,7 +150,7 @@ fn workflow_error(e: codegraph_workflow::WorkflowError, correlation_id: Uuid) ->
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
-        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope),
+        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope, headers(("Location" = String, description = "The record's workflow, whose `pending_approval` is the step it waits for"))),
         (status = 404, description = "Not found"),
         (status = 409, description = "The current state has no such transition, a guard refused it, or the request conflicts with another one"),
         (status = 501, description = "The transition names a guard the application does not implement"),
@@ -163,7 +164,7 @@ pub async fn transition(
     Path(id): Path<Uuid>,
 
     Json(body): Json<TransitionRequest>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> {
+) -> Result<(axum::http::StatusCode, HeaderMap, Json<serde_json::Value>), AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
     // One transaction for the whole request (issue #1086): every query and
     // command below runs on `unit`; an error or early return rolls it back.
@@ -171,7 +172,7 @@ pub async fn transition(
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
     let unit = unit_db.begin(crate::uow::Session::new(api_key_info.api_key_id, api_key_info.organization_id, api_key_info.user_id, api_key_info.role.clone(), correlation_id)).await
         .map_err(|e| AppError::from_db_error(e).with_correlation_id(correlation_id))?;
-    let unit_result: Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> = async {
+    let unit_result: Result<(axum::http::StatusCode, HeaderMap, Json<serde_json::Value>), AppError> = async {
         let entity = state.recruiting_candidate_queries.find_by_id_in(&unit, id, false).await
             .map_err(|e| AppError::internal(format!("Failed to find Candidate: {e}")))?
             .ok_or_else(|| AppError::not_found(format!("Candidate {id} not found")))?;
@@ -201,6 +202,14 @@ pub async fn transition(
         } else {
             axum::http::StatusCode::ACCEPTED
         };
+        // How long people take to decide is unknown, so no `Retry-After`.
+        let mut answer = HeaderMap::new();
+        if status == axum::http::StatusCode::ACCEPTED {
+            let url = format!("/api/v1/recruiting/candidate/{id}/workflow");
+            if let Ok(url) = url.parse() {
+                answer.insert(axum::http::header::LOCATION, url);
+            }
+        }
         let response = WorkflowStateResponse {
             entity_id: ws.entity_id,
             current_state: ws.current_state,
@@ -208,7 +217,7 @@ pub async fn transition(
             is_terminal: ws.is_terminal,
             available_transitions: ws.available_transitions,
         };
-        Ok((status, Json(serde_json::json!({
+        Ok((status, answer, Json(serde_json::json!({
             "data": response,
             "meta": { "correlation_id": correlation_id.to_string() }
         }))))

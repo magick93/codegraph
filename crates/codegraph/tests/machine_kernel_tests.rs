@@ -1490,6 +1490,73 @@ async fn configured_approvals_reach_the_definition_the_engine_reads() {
     );
 }
 
+/// A `dual_status_guards` entry nothing can satisfy is named before anyone
+/// meets the status no record reaches.
+#[tokio::test]
+async fn a_required_approval_nothing_sets_is_a_warning() {
+    use codegraph::validate::{ValidationPass, WORKFLOW_APPROVAL_STATES};
+    use codegraph_workflow::engine::{APPROVED, REJECTED};
+    assert_eq!(WORKFLOW_APPROVAL_STATES, [APPROVED, REJECTED]);
+
+    let messages = |required: &'static str, chain: bool| async move {
+        let mut workflow = if chain {
+            leave_workflow_with_approvals()
+        } else {
+            leave_workflow_config()
+        };
+        workflow.dual_status_guards =
+            std::collections::HashMap::from([("Approved".to_string(), required.to_string())]);
+        let mut config: codegraph_config::DomainConfig = toml::from_str(
+            "[domains.hr]\nlabel = \"HR\"\nschema_dir = \"hr\"\npostgres_schema = \"hr\"\n\
+             [domains.hr.entity_config.LeaveType]\n",
+        )
+        .unwrap();
+        let entity = config.domains.get_mut("hr").unwrap();
+        entity.entity_config.get_mut("LeaveType").unwrap().workflow = Some(workflow);
+        ValidationPass::run(&MockEngine::builder().build(), &config)
+            .await
+            .into_iter()
+            .filter(|issue| issue.check == "required_approval")
+            .map(|issue| issue.message)
+            .collect::<Vec<_>>()
+    };
+    assert!(messages("approved", true).await.is_empty());
+    assert!(messages("Approved", false).await[0].contains("no approval chain is configured"));
+    assert!(messages("Signed off", true).await[0].contains("records only Approved and Rejected"));
+}
+
+/// Timers and repeated decisions need 0019; its bytes never depend on the
+/// model, because an applied migration cannot change.
+#[tokio::test]
+async fn the_timer_migration_comes_with_timers_or_approvals_only() {
+    let with = |change: fn(&mut codegraph_config::WorkflowConfig)| async move {
+        let mut workflow = leave_workflow_config();
+        workflow.timers.clear();
+        workflow.approval_chains.clear();
+        change(&mut workflow);
+        let dir = tempfile::tempdir().unwrap();
+        seed_workflow_into(dir.path(), workflow).await;
+        fs::read_to_string(dir.path().join("migrations/0019_workflow_timers.sql")).ok()
+    };
+    assert_eq!(with(|_| {}).await, None);
+    let approvals = with(|w| w.approval_chains = leave_workflow_with_approvals().approval_chains);
+    let timers = with(|w| {
+        w.timers = toml::from_str(
+            r#"
+[late]
+trigger_on_enter = "Submitted"
+type = "deadline"
+duration_hours = 8
+target_state = "Rejected"
+"#,
+        )
+        .unwrap();
+    });
+    let (approvals, timers) = (approvals.await, timers.await);
+    assert!(timers.is_some());
+    assert_eq!(approvals, timers);
+}
+
 /// The config keeps chains in a `HashMap`; a migration whose bytes change
 /// between runs stops the app at boot.
 #[tokio::test]

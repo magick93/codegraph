@@ -305,7 +305,7 @@ impl EntityGenerator for WorkflowActionGenerator {
                 domain: domain.clone(),
                 path_segment: resolve_path_segment(entity_cfg, &schema),
                 tag: tag.clone(),
-                has_approval_status: wf.approval_status_field.is_some(),
+                has_approval_status: wf.has_approvals(),
                 status_field: wf.status_field.clone(),
                 approval_status_field: wf.approval_status_field.clone(),
                 initial_state: wf.initial_state.clone(),

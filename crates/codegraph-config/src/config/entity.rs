@@ -50,6 +50,33 @@ pub struct WorkflowConfig {
     pub approval_chains: HashMap<String, ApprovalChainDef>,
 }
 
+impl WorkflowConfig {
+    /// Whether some transition waits for an approval step.
+    pub fn has_approval_steps(&self) -> bool {
+        self.approval_chains
+            .values()
+            .any(|chain| !chain.steps.is_empty())
+    }
+
+    /// Whether the generated API carries the approval state and the approve and
+    /// reject routes. A chain needs them even without an approval status field:
+    /// its transitions would wait forever.
+    pub fn has_approvals(&self) -> bool {
+        self.approval_status_field.is_some() || self.has_approval_steps()
+    }
+
+    /// Whether anything in the workflow starts a timer: a configured one, or an
+    /// approval step that times out.
+    pub fn has_timers(&self) -> bool {
+        !self.timers.is_empty()
+            || self
+                .approval_chains
+                .values()
+                .flat_map(|chain| &chain.steps)
+                .any(|step| step.timeout_hours.is_some())
+    }
+}
+
 /// A data guard condition evaluated by the rule engine.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DataGuard {

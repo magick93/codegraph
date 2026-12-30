@@ -250,6 +250,21 @@ impl GlobalGenerator for WorkflowSeedGenerator {
             });
         }
 
+        let uses_timers_or_approvals = config
+            .domains
+            .values()
+            .flat_map(|domain| domain.entity_config.values())
+            .filter_map(|entity| entity.workflow.as_ref())
+            .any(|workflow| workflow.has_timers() || workflow.has_approval_steps());
+        if uses_timers_or_approvals {
+            let content =
+                render_template_with_project(tera, "db/workflow_timers.tera", &ctx, project)?;
+            files.push(GeneratedFile {
+                path: crate::db::migrations_root(&self.output_dir).join("0019_workflow_timers.sql"),
+                content,
+            });
+        }
+
         Ok(files)
     }
 }

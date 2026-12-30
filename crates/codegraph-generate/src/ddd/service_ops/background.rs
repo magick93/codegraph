@@ -220,6 +220,43 @@ pub struct JobTarget {
     pub module: String,
     /// The callable stem (`service_op_calculate`).
     pub fn_name: String,
+    /// The record's table, quoted for SQL (`"payroll"."pay_run"`).
+    pub table: String,
+    /// The record's collection segment (`pay-run`).
+    pub path_segment: String,
+}
+
+/// The segment a domain mounts its background operations under:
+/// `GET /api/{v}/{domain}/operations/{id}`.
+pub const OPERATIONS_SEGMENT: &str = "operations";
+
+/// An entity mounted where its domain's background operations are read. Both
+/// would claim `/operations/{id}`, which axum refuses at boot.
+pub async fn operations_route_refusals(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+) -> crate::error::Result<Vec<String>> {
+    let domains: std::collections::BTreeSet<String> = job_targets(db, config)
+        .await
+        .into_iter()
+        .map(|target| target.domain)
+        .collect();
+    let mut refusals = Vec::new();
+    for domain in domains {
+        for schema in db.list_schemas(Some(&domain)).await? {
+            if schema.is_entity
+                && crate::api::api_model::resolve_path_segment_with_config(None, &schema, config)
+                    == OPERATIONS_SEGMENT
+            {
+                refusals.push(format!(
+                    "`{}` is served at `/{domain}/{OPERATIONS_SEGMENT}`, where the domain's \
+                     background operations are read: set another `path_segment` for it",
+                    schema.title
+                ));
+            }
+        }
+    }
+    Ok(refusals)
 }
 
 /// Every background operation of the graph, by domain then operation.
@@ -260,6 +297,15 @@ pub async fn job_targets(db: &dyn GraphQuerier, config: &DomainConfig) -> Vec<Jo
                     module: format!("crate::api::{domain}::{}_handler", schema.pg_table_name()),
                     fn_name: format!("service_op_{}", to_snake_case(&op.name)),
                     operation: config_key(&service.name, &op.name),
+                    table: format!("\"{domain}\".\"{}\"", schema.pg_table_name()),
+                    path_segment: crate::api::api_model::resolve_path_segment_with_config(
+                        config
+                            .domains
+                            .get(&domain)
+                            .and_then(|entry| entry.get_entity_config(&title)),
+                        &schema,
+                        config,
+                    ),
                     domain,
                 });
             }
@@ -288,9 +334,14 @@ pub(super) fn enqueue_block(op: &ServiceOpRoute, plan: &BackgroundPlan) -> Strin
             "    )\n",
             "    .await\n",
             "    .map_err(|e| e.with_correlation_id(correlation_id))?;\n",
-            "    Ok((axum::http::StatusCode::ACCEPTED, axum::Json(serde_json::json!({{\n",
+            "    let status_url = crate::{jobs}::status_url({domain}, job_id);\n",
+            "    let headers = [\n",
+            "        (axum::http::header::LOCATION, status_url.clone()),\n",
+            "        (axum::http::header::RETRY_AFTER, crate::{jobs}::POLL_AFTER_SECS.to_string()),\n",
+            "    ];\n",
+            "    Ok((axum::http::StatusCode::ACCEPTED, headers, axum::Json(serde_json::json!({{\n",
             "        \"data\": response,\n",
-            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string(), \"op\": \"{op}\", \"job_id\": job_id }}\n",
+            "        \"meta\": {{ \"correlation_id\": correlation_id.to_string(), \"op\": \"{op}\", \"job_id\": job_id, \"status_url\": status_url }}\n",
             "    }}))).into_response())",
         ),
         jobs = JOBS_MODULE,

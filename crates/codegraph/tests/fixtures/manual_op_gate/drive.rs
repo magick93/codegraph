@@ -100,6 +100,16 @@ impl ManualCtx<'_> {
             .ok_or_else(|| format!("no job id: {answer}"))
     }
 
+    /// The operation as the API reports it.
+    async fn operation(&self, key: &str, job: &str) -> Result<serde_json::Value, String> {
+        let url = format!("{}/operations/{job}", self.base);
+        let (status, body) = http("GET", &url, key, None).await;
+        if status != 200 {
+            return Err(format!("get operation answered {status}: {body}"));
+        }
+        Ok(json(&body)?["data"].clone())
+    }
+
     async fn job(&self, job: &str, column: &str) -> Result<String, String> {
         sql(
             self.db,
@@ -143,6 +153,13 @@ impl ManualCtx<'_> {
             "the failed run's state",
             &record["run_status"],
             &"Failed".into(),
+        )?;
+        let operation = self.operation(self.api_key, job).await?;
+        expect("the failed status", &operation["status"], &"failed".into())?;
+        expect(
+            "the operation's reason is the record's",
+            &operation["error"],
+            &record["failure_reason"],
         )?;
         let found = record["failure_reason"].as_str().unwrap_or_default();
         if !found.contains(reason) {
@@ -283,6 +300,11 @@ impl ManualCtx<'_> {
             self.start(self.other_org_key, &theirs, r#"{"count":5,"mode":"slow"}"#),
         );
         let (our_job, their_job) = (our_job?, their_job?);
+        let running = self.operation(self.api_key, &our_job).await?;
+        let state = running["status"].as_str().unwrap_or_default();
+        if !["pending", "running"].contains(&state) {
+            return Err(format!("a slow run is not finished yet: {running}"));
+        }
         self.wait_job(&our_job, "status", "succeeded").await?;
         self.wait_job(&their_job, "status", "succeeded").await?;
         for (key, run, count) in [(self.api_key, &ours, 3), (self.other_org_key, &theirs, 5)] {
@@ -315,6 +337,23 @@ impl ManualCtx<'_> {
         if status != 404 {
             return Err(format!(
                 "the other organization's run answered {status}: {body}"
+            ));
+        }
+
+        // Its status says so, points at the record, and is the
+        // organization's own.
+        let done = self.operation(self.api_key, &our_job).await?;
+        expect("the status", &done["status"], &"succeeded".into())?;
+        expect("its error", &done["error"], &serde_json::Value::Null)?;
+        let record_url = done["record_url"].as_str().unwrap_or_default();
+        if !record_url.ends_with(&format!("/run/{ours}")) || done["finished_at"].is_null() {
+            return Err(format!("the finished operation: {done}"));
+        }
+        let url = format!("{}/operations/{their_job}", self.base);
+        let (status, body) = http("GET", &url, self.api_key, None).await;
+        if status != 404 {
+            return Err(format!(
+                "the other organization's operation answered {status}: {body}"
             ));
         }
 

@@ -171,7 +171,7 @@ fn domain_has_workflow_timers(entry: &codegraph_config::DomainEntry) -> bool {
     entry
         .entity_config
         .values()
-        .any(|ec| ec.workflow.as_ref().is_some_and(|wf| !wf.timers.is_empty()))
+        .any(|ec| ec.workflow.as_ref().is_some_and(|wf| wf.has_timers()))
 }
 
 /// The folded queue-level delivery facts a worker's drain lowers (pherolang
@@ -1022,7 +1022,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             domain.has_openapi = self.openapi;
             domain.openapi_crate.clone_from(&openapi_crate);
         }
-        let openapi_omissions = super::openapi::omissions(config, &domains, cases_worker.is_some());
+        let openapi_omissions = super::openapi::omissions(config, &domains);
         let mut ctx = WorkerScaffoldContext {
             compatibility_date: config.workers.compatibility_date().to_string(),
             head_sampling_rate: config.workers.head_sampling_rate(),

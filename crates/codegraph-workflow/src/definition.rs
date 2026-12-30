@@ -144,6 +144,13 @@ impl WorkflowDefinition {
             .any(|c| c.transition_from == from && c.transition_to == to)
     }
 
+    /// Whether some transition out of `state` needs approval.
+    pub fn asks_for_approval_from(&self, state: &str) -> bool {
+        self.approval_chains
+            .iter()
+            .any(|chain| chain.transition_from == state)
+    }
+
     pub fn approval_chain_for(&self, from: &str, to: &str) -> Option<&ApprovalChainDef> {
         self.approval_chains
             .iter()

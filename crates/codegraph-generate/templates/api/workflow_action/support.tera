@@ -19,7 +19,8 @@ pub struct TransitionRequest {
     pub correlation_id: Option<Uuid>,
     #[serde(default)]
     pub comment: Option<String>,
-    /// Idempotency key to prevent duplicate transitions from retried requests.
+    /// Identifies the request: repeating it with the same key changes nothing
+    /// and answers the current state.
     #[serde(default)]
     pub idempotency_key: Option<Uuid>,
 }
@@ -32,7 +33,8 @@ pub struct ApprovalRequest {
     pub correlation_id: Option<Uuid>,
     #[serde(default)]
     pub comment: Option<String>,
-    /// Idempotency key to prevent duplicate approvals from retried requests.
+    /// Identifies the decision: repeating it with the same key changes nothing
+    /// and answers the current state.
     #[serde(default)]
     pub idempotency_key: Option<Uuid>,
 }
@@ -48,7 +50,32 @@ pub struct DelegateRequest {
     pub reason: Option<String>,
 }
 
-/// Response for workflow state queries.
+{% if has_approval_status %}/// An approval step that waits for a decision.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct PendingApprovalResponse {
+    /// Its place in the approval chain, from 1.
+    pub step: i32,
+    /// The lowest role that may decide it.
+    pub role: String,
+    /// Whether a rejection or a timeout ends the request. An optional step
+    /// that times out counts as approved.
+    pub required: bool,
+    /// When it times out; null when it does not.
+    pub deadline: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl From<codegraph_workflow::PendingApproval> for PendingApprovalResponse {
+    fn from(step: codegraph_workflow::PendingApproval) -> Self {
+        Self {
+            step: step.step_order,
+            role: step.role,
+            required: step.is_required,
+            deadline: step.deadline,
+        }
+    }
+}
+
+{% endif %}/// Response for workflow state queries.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 {% if has_approval_status %}#[schema(as = WorkflowApprovalStateResponse)]
 {% endif %}pub struct WorkflowStateResponse {
@@ -56,6 +83,8 @@ pub struct DelegateRequest {
     pub current_state: String,
 {% if has_approval_status %}
     pub approval_state: Option<String>,
+    /// The approval step the record waits for.
+    pub pending_approval: Option<PendingApprovalResponse>,
 {% endif %}
     pub is_terminal: bool,
     pub available_transitions: Vec<String>,
@@ -77,6 +106,8 @@ pub struct DelegateRequest {
     pub current_state: String,
 {% if has_approval_status %}
     pub approval_state: Option<String>,
+    /// The approval step the record waits for.
+    pub pending_approval: Option<PendingApprovalResponse>,
 {% endif %}
     pub is_terminal: bool,
     pub available_transitions: Vec<String>,

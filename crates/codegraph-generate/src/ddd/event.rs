@@ -69,9 +69,7 @@ impl EntityGenerator for EventGenerator {
         let has_workflow = workflow
             .map(|wf| wf.generate_action_endpoints)
             .unwrap_or(false);
-        let has_approval_status = workflow
-            .and_then(|wf| wf.approval_status_field.as_ref())
-            .is_some();
+        let has_approval_status = workflow.is_some_and(|wf| wf.has_approvals());
 
         let ctx = EventContext {
             entity_name,

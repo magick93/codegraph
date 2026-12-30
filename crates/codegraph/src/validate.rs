@@ -9,6 +9,10 @@ pub enum Severity {
     Warning,
 }
 
+/// The approval states the workflow engine records
+/// (`codegraph_workflow::engine::{APPROVED, REJECTED}`).
+pub const WORKFLOW_APPROVAL_STATES: [&str; 2] = ["Approved", "Rejected"];
+
 #[derive(Debug)]
 pub struct ValidationIssue {
     pub severity: Severity,
@@ -135,6 +139,7 @@ impl ValidationPass {
             Box::pin(Self::check_namespace_domain_conflicts(db, config)),
             Box::pin(Self::check_service_op_surface(db, config)),
             Box::pin(Self::check_status_bypass(db, config)),
+            Box::pin(async { Self::check_required_approvals(config) }),
             Box::pin(Self::check_repository_queries(db)),
             Box::pin(Self::check_repository_sql(
                 db,
@@ -839,9 +844,13 @@ impl ValidationPass {
         else {
             return Vec::new();
         };
+        let routes = codegraph_generate::ddd::service_ops::operations_route_refusals(db, config)
+            .await
+            .unwrap_or_else(|e| vec![e.to_string()]);
         // Issue #1115: the config half of a background operation.
         refusals
             .into_iter()
+            .chain(routes)
             .chain(
                 codegraph_generate::ddd::service_ops::background_config_refusals(config, postgres),
             )
@@ -1027,6 +1036,48 @@ impl ValidationPass {
             check: "invariant",
             message,
         }));
+        issues
+    }
+
+    /// A `dual_status_guards` entry the engine can never satisfy: it records
+    /// only `Approved` and `Rejected`, and only an approval chain sets them.
+    fn check_required_approvals(config: &DomainConfig) -> Vec<ValidationIssue> {
+        let mut issues = Vec::new();
+        for (domain, entry) in &config.domains {
+            for (entity, workflow) in entry
+                .entity_config
+                .iter()
+                .filter_map(|(entity, ec)| Some((entity, ec.workflow.as_ref()?)))
+            {
+                let mut guards: Vec<_> = workflow.dual_status_guards.iter().collect();
+                guards.sort();
+                for (status, required) in guards {
+                    let known = WORKFLOW_APPROVAL_STATES
+                        .iter()
+                        .any(|state| state.eq_ignore_ascii_case(required));
+                    let reason = if !known {
+                        format!(
+                            "the workflow records only {}",
+                            WORKFLOW_APPROVAL_STATES.join(" and ")
+                        )
+                    } else if !workflow.has_approval_steps() {
+                        "no approval chain is configured, so nothing sets it".to_string()
+                    } else {
+                        continue;
+                    };
+                    issues.push(ValidationIssue {
+                        severity: Severity::Warning,
+                        entity: format!("{domain}.{entity}"),
+                        check: "required_approval",
+                        message: format!(
+                            "status '{status}' requires approval state '{required}' \
+                             (dual_status_guards), but {reason}: no record can reach it"
+                        ),
+                    });
+                }
+            }
+        }
+        issues.sort_by(|a, b| a.entity.cmp(&b.entity));
         issues
     }
 

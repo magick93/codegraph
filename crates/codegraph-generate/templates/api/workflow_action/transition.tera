@@ -16,7 +16,7 @@
     request_body = TransitionRequest,
     responses(
         (status = 200, description = "Transitioned", body = WorkflowStateEnvelope),
-        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope),
+        (status = 202, description = "Accepted: the transition waits for approval", body = WorkflowStateEnvelope, headers(("Location" = String, description = "The record's workflow, whose `pending_approval` is the step it waits for"))),
         (status = 404, description = "Not found"),
         (status = 409, description = "The current state has no such transition, a guard refused it, or the request conflicts with another one"),
         (status = 501, description = "The transition names a guard the application does not implement"),
@@ -28,15 +28,15 @@ pub async fn transition(
     headers: HeaderMap,
 {% if role == "child" %}
 {% if ancestor_path_params >= 2 %}
-    Path((_grandparent_id, _parent_id, id)): Path<(Uuid, Uuid, Uuid)>,
+    Path((grandparent_id, parent_id, id)): Path<(Uuid, Uuid, Uuid)>,
 {% else %}
-    Path((_parent_id, id)): Path<(Uuid, Uuid)>,
+    Path((parent_id, id)): Path<(Uuid, Uuid)>,
 {% endif %}
 {% else %}
     Path(id): Path<Uuid>,
 {% endif %}
     Json(body): Json<TransitionRequest>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), AppError> {
+) -> Result<(axum::http::StatusCode, HeaderMap, Json<serde_json::Value>), AppError> {
     let correlation_id = extract_correlation_id(&headers, body.correlation_id);
     let entity = state.{{ domain }}_{{ module_name }}_queries.find_by_id_in(&unit, id{% if is_auditable %}, false{% endif %}).await
         .map_err(|e| AppError::internal(format!("Failed to find {{ entity_name }}: {e}")))?
@@ -66,8 +66,16 @@ pub async fn transition(
         axum::http::StatusCode::OK
     } else {
         axum::http::StatusCode::ACCEPTED
-    };{% if has_extension_points %}
-    if let (axum::http::StatusCode::OK, Some(dispatcher)) = (status, &state.integration_dispatcher) {
+    };
+    // How long people take to decide is unknown, so no `Retry-After`.
+    let mut answer = HeaderMap::new();
+    if status == axum::http::StatusCode::ACCEPTED {
+        let url = format!("/api/{{ project.api_version }}/{% if role == "child" %}{{ parent_domain | default(value=domain) }}/{% if ancestor_path_params >= 2 %}{{ grandparent_path_segment }}/{grandparent_id}/{% endif %}{{ parent_path_segment }}/{parent_id}/{% else %}{{ domain }}/{% endif %}{{ path_segment }}/{id}/workflow");
+        if let Ok(url) = url.parse() {
+            answer.insert(axum::http::header::LOCATION, url);
+        }
+    }{% if has_extension_points %}
+    if let (axum::http::StatusCode::OK, false, Some(dispatcher)) = (status, ws.replayed, &state.integration_dispatcher) {
         dispatcher.notify(api_key_info.organization_id, "{{ entity_ref }}", "state_changed", id, correlation_id).await;
     }
 {% endif %}

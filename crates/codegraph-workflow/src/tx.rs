@@ -241,6 +241,21 @@ impl WfRow {
         }
     }
 
+    pub fn get_opt_datetime(&self, col: &str) -> Result<Option<DateTime<Utc>>, WorkflowError> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            WfRow::SeaOrm(r) => r
+                .try_get("", col)
+                .map_err(|e| WorkflowError::Internal(Box::new(e))),
+            WfRow::Postgres(r) => {
+                let idx = self.pg_col(col)?;
+                r.try_get::<_, Option<DateTime<Utc>>>(idx)
+                    .map_err(|e| WorkflowError::Internal(Box::new(e)))
+            }
+            WfRow::Memory(_) => Ok(self.mem_col(col)?.as_datetime()),
+        }
+    }
+
     pub fn get_json(&self, col: &str) -> Result<serde_json::Value, WorkflowError> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -429,6 +444,19 @@ impl<C: WorkflowClient> WorkflowService for GenericWorkflowService<C> {
             let _ = tx.rollback().await;
         }
         result
+    }
+
+    async fn fire_timer(&self, tenant_id: Uuid, timer_id: Uuid) -> Result<(), WorkflowError> {
+        let mut tx = self.client.begin().await?;
+        let result =
+            crate::timer::fire(tx.as_mut(), tenant_id, timer_id, self.guards.as_deref()).await;
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let _ = tx.rollback().await;
+        let mut tx = self.client.begin().await?;
+        crate::timer::settle_refused(tx.as_mut(), tenant_id, timer_id, &error).await?;
+        Err(error)
     }
 
     async fn get_history(

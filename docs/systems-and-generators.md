@@ -594,8 +594,10 @@ status), `data_guards` (`{transition_to, rule, message}`), `timers`
 chain answers 202 and waits until its steps are approved. A step is decided by
 its `role` or a higher one in `[rbac] roles_hierarchy` (which must list it), or
 by a member it was delegated to. Whoever asked may withdraw the request, but
-not approve it unless `allow_own_approval` is set. The engine does not use
-`timeout_hours` or `auto_delegate` yet.
+not approve it unless `allow_own_approval` is set. A required step not decided
+within `timeout_hours` is rejected, an optional one approved. A completed chain
+sets the approval state `dual_status_guards` can require: `Approved`, or
+`Rejected`. The engine does not use `auto_delegate` yet.
 
 `permissions` (`PermissionConfig`): `scope` (prefix, ops appended
 `:create|:read|:update|:delete|:list`), `record_scoped` (bool, record-level

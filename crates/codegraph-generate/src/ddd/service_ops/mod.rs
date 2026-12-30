@@ -108,7 +108,9 @@ mod predicate_tests;
 #[cfg(test)]
 mod tests;
 
-pub use background::{BackgroundPlan, JobTarget, background_config_refusals, job_targets};
+pub use background::{
+    BackgroundPlan, JobTarget, background_config_refusals, job_targets, operations_route_refusals,
+};
 pub use doc::{OperationDoc, operation_doc};
 pub use execution::RouteShape;
 pub use projection::projection_shape_candidate_public;

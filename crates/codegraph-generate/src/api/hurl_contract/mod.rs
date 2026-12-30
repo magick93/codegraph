@@ -461,12 +461,13 @@ impl DomainGenerator for HurlContractGenerator {
             .await
             .map_err(codegraph_core::error::Error::Config)?;
             if !ops.is_empty() {
-                let legs = actions::state_aware_legs(
+                let mut legs = actions::state_aware_legs(
                     &ops,
                     (&contract.create_body, &contract.update_body),
                     &contract.item_url_base,
                     &contract.capture_ref,
                 );
+                legs.extend(actions::unknown_operation_leg(&ops, api_version, domain));
                 let served = project.auth_api_routes_served();
                 let legs = separation::apply(
                     &ops,

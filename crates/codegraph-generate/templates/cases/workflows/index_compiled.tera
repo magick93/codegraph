@@ -21,7 +21,7 @@ import type { Env } from "./env";
 import { gateView, taskIndexFor, type InstanceRow, type TaskRow } from "./index/index";
 import { CASES, caseVersion } from "./registry";
 import { completeEvent, planEvent } from "./runtime/compiled";
-import type { CaseParams } from "./runtime/compiled_case";
+import { recordStart, type CaseParams } from "./runtime/compiled_case";
 {% endraw %}{% if has_triggers %}import { drainCaseEvents } from "./runtime/drain";
 {% endif %}{% raw %}
 
@@ -34,6 +34,19 @@ function json(status: number, body: unknown, headers: HeadersInit = {}): Respons
 
 function failure(status: number, code: string, message: string): Response {
   return json(status, { error: { code, message } });
+}
+
+{% endraw %}/** The public path below `/api/{{ api_version }}/cases`: the gateway strips it off the request. */
+function casePath(...segments: string[]): string {
+  return ["/api/{{ api_version }}/cases", ...segments.map(encodeURIComponent)].join("/");
+}
+{% raw %}
+/** Seconds a client waits before it reads a command's result. */
+const POLL_AFTER_SECS = 2;
+
+/** 202: the case takes the command in its own time, and `location` shows it. */
+function accepted(data: Record<string, unknown>, location: string): Response {
+  return json(202, { data: { ...data, status: "accepted" } }, { location, "retry-after": String(POLL_AFTER_SECS) });
 }
 
 /** Run a core call on the request path; a core that cannot load answers 501. */
@@ -99,7 +112,16 @@ async function startCase(request: Request, env: Env, principal: Principal, caseN
   const instanceId = crypto.randomUUID();
   const params: CaseParams = { instanceId, principal, seed };
   await version.workflow(env).create({ id: instanceId, params });
-  return json(201, { data: { id: instanceId, case: caseName, version: registered.latest } });
+  // The instance records itself in its first step. Doing it here too lets the
+  // client read the case at once; whichever comes second changes nothing.
+  await recordStart(env, version.definition, params).catch((error: unknown) =>
+    console.error(`case ${caseName} ${instanceId}: not indexed yet: ${String(error)}`),
+  );
+  return json(
+    201,
+    { data: { id: instanceId, case: caseName, version: registered.latest } },
+    { location: casePath(caseName, instanceId) },
+  );
 }
 
 /** One instance and its tasks, or the 404. */
@@ -206,7 +228,7 @@ async function itemAction(
     case "complete": {
       const instanceHandle = await version.workflow(env).get(id);
       await instanceHandle.sendEvent({ type: completeEvent(task.path), payload: { actor: principal.actor } });
-      return json(202, { data: { item, path: task.path, status: "accepted" } });
+      return accepted({ item, path: task.path }, casePath(caseName, id));
     }
     case "terminate":
       return failure(409, "CONFLICT", `the compiled case runtime does not terminate ${item}: an exit criterion does`);
@@ -237,7 +259,7 @@ async function planItem(env: Env, principal: Principal, caseName: string, id: st
   }
   const instance = await version.workflow(env).get(id);
   await instance.sendEvent({ type: planEvent(planning.stage), payload: { item, actor: principal.actor } });
-  return json(202, { data: { item, stage: planning.stage, status: "accepted" } });
+  return accepted({ item, stage: planning.stage }, casePath(caseName, id));
 }
 
 async function worklist(env: Env, principal: Principal): Promise<Response> {

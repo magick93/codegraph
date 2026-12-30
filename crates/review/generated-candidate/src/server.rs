@@ -551,9 +551,14 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         shutdown_token.cancel();
     };
 
-    // CORS configuration
+    // CORS configuration. A browser hides every response header not named here.
+    let exposed = [
+        axum::http::header::LOCATION,
+        axum::http::header::RETRY_AFTER,
+        axum::http::header::ETAG,
+    ];
     let cors = match std::env::var("CORS_ALLOWED_ORIGINS").as_deref() {
-        Ok("*") => CorsLayer::very_permissive(),
+        Ok("*") => CorsLayer::very_permissive().expose_headers(exposed),
         Ok(origins) => {
             let origins: Vec<HeaderValue> = origins
                 .split(',')
@@ -563,6 +568,7 @@ pub async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 .allow_origin(origins)
                 .allow_methods(Any)
                 .allow_headers(Any)
+                .expose_headers(exposed)
         }
         Err(_) => {
             tracing::warn!("CORS_ORIGINS not set — CORS disabled (no cross-origin requests allowed). Set CORS_ORIGINS=* to allow all.");

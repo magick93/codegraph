@@ -26,6 +26,8 @@ pub struct JobMeta {
     pub op: String,
     /// The job's ID.
     pub job_id: uuid::Uuid,
+    /// Where to read the job's status; also sent as `Location`.
+    pub status_url: String,
 }
 
 /// The answer of an operation that leaves no record to return.

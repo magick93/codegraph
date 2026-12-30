@@ -112,6 +112,23 @@ impl<'a> Leave<'a> {
             .ok_or_else(|| format!("no actor in the history, {status}: {body}"))
     }
 
+    /// `GET …/workflow` names the awaited step and who may decide it.
+    async fn waits_for(&self, step: i32, role: &str) -> Result<(), String> {
+        let (_, body) = http("GET", &format!("{}/workflow", self.url), self.api_key, None).await;
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let pending = &value["data"]["pending_approval"];
+        // Only the manager's step times out.
+        let as_configured = pending["deadline"].is_string() == (role == "manager");
+        if pending["step"] != step
+            || pending["role"] != role
+            || pending["required"] != true
+            || !as_configured
+        {
+            return Err(format!("expected step {step} for {role}: {body}"));
+        }
+        Ok(())
+    }
+
     async fn is_in(&self, state: &str) -> Result<(), String> {
         let (status, body) =
             http("GET", &format!("{}/workflow", self.url), self.api_key, None).await;
@@ -195,6 +212,42 @@ async fn drive_delegation(base: &str) -> Result<(), String> {
     delegate.decisions_answer(403).await
 }
 
+/// A request repeated with its key changes nothing and answers as the first
+/// did. The leave is Approved before and after.
+async fn repeat_requests(leave: &Leave<'_>) -> Result<(), String> {
+    let keyed = |action: &'static str, target: Option<&'static str>, key: u8| {
+        let url = format!("{}/actions/{action}", leave.url);
+        // Unique per leave: the key names one request of the organization.
+        let id = leave.url.rsplit('/').next().unwrap_or_default();
+        let key = format!("{key:02x}{}", &id[2..]);
+        let body = serde_json::json!({ "target_state": target, "idempotency_key": key });
+        let body = match target {
+            Some(_) => body.to_string(),
+            None => serde_json::json!({ "idempotency_key": key }).to_string(),
+        };
+        async move { http("POST", &url, leave.api_key, Some(&body)).await.0 }
+    };
+    for (action, target, key, wanted) in [
+        ("transition", Some("Submitted"), 1, 200),
+        ("transition", Some("Submitted"), 1, 200),
+        ("transition", Some("Rejected"), 1, 409),
+        ("transition", Some("Approved"), 2, 202),
+        ("transition", Some("Approved"), 2, 202),
+        ("approve", None, 3, 200),
+        ("approve", None, 3, 200),
+    ] {
+        let status = keyed(action, target, key).await;
+        if status != wanted {
+            return Err(format!(
+                "{action} {target:?} with key {key}: expected {wanted}, got {status}"
+            ));
+        }
+    }
+    leave.waits_for(2, "manager").await?;
+    leave.act("approve", None, 200).await?;
+    leave.is_in("Approved").await
+}
+
 async fn drive_api_key(base: &str, api_key: &str) -> Result<(), String> {
     // A refused guard, on a record that never entered its workflow.
     let empty = Leave::create(base, api_key, 0).await?;
@@ -209,6 +262,7 @@ async fn drive_api_key(base: &str, api_key: &str) -> Result<(), String> {
     leave.ask_for_approval().await?;
     leave.is_in(PENDING).await?;
     leave.act("transition", Some("Approved"), 409).await?;
+    leave.waits_for(1, "team_lead").await?;
     leave.act("delegate", None, 200).await?;
 
     // The manager rejects what the team lead approved. The record may ask
@@ -225,6 +279,8 @@ async fn drive_api_key(base: &str, api_key: &str) -> Result<(), String> {
     leave.act("transition", Some("Submitted"), 200).await?;
     leave.ask_for_approval().await?;
     leave.approve_twice().await?;
+
+    repeat_requests(&leave).await?;
 
     leave.act("transition", Some("Submitted"), 200).await?;
     leave.act("transition", Some("Rejected"), 200).await?;

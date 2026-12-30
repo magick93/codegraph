@@ -39,6 +39,9 @@ const LEASE_SECS: i32 = 16 * 60;
 /// Jobs re-sent or claimed per sweep.
 const SWEEP_LIMIT: i32 = 50;
 
+/// Seconds a client waits before it reads the status (again).
+pub const POLL_AFTER_SECS: i32 = 5;
+
 type JobError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A claimed job: the operation, its input, and the session to run it under.
@@ -140,6 +143,19 @@ async fn execute(
         .map_err(AppError::from_db_error)
 }
 
+/// Read one text value on the unit's transaction; `None` without a row.
+async fn query_text(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+) -> Result<Option<String>, AppError> {
+    crate::db_client::TypedClient::query_typed_opt(unit.conn(), sql, params)
+        .await
+        .map_err(AppError::from_db_error)?
+        .map(|row| row.try_get(0).map_err(AppError::from_db_error))
+        .transpose()
+}
+
 /// The statement parameters, each with its explicit type (issue #964).
 macro_rules! params {
     ($($value:expr => $ty:ident),* $(,)?) => {
@@ -180,6 +196,24 @@ async fn execute(
     .await
     .map(|result| result.rows_affected())
     .map_err(AppError::from_db_error)
+}
+
+/// Read one text value on the unit's transaction; `None` without a row.
+async fn query_text(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<Option<String>, AppError> {
+{% if project.db_statement_functions %}    let conn = unit.conn().await.map_err(AppError::from_db_error)?;
+{% else %}    let conn = unit.conn();
+{% endif %}    sea_orm::ConnectionTrait::query_one_raw(
+        conn,
+        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
+    )
+    .await
+    .map_err(AppError::from_db_error)?
+    .map(|row| row.try_get_by_index(0).map_err(AppError::from_db_error))
+    .transpose()
 }
 
 /// The statement parameters.
@@ -226,7 +260,7 @@ pub async fn enqueue(
     Ok(id)
 }
 
-/// Run job `id` if it is due. `Ok` once the job is settled or put back (its
+{% include "scaffold/operation_jobs/status.tera" %}/// Run job `id` if it is due. `Ok` once the job is settled or put back (its
 /// own row holds what happened); `Err` only when the job table could not be
 /// reached, and the caller tries again.
 pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {

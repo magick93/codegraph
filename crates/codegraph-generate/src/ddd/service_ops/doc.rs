@@ -32,6 +32,8 @@ pub struct OperationDoc {
 #[derive(Default)]
 struct Responses {
     success: Option<(u16, String, String)>,
+    /// The success response's rendered `headers(…)` argument.
+    success_headers: String,
     errors: BTreeMap<u16, Vec<String>>,
     /// Refusals of the body extractor, sent as plain text.
     text_errors: Vec<(u16, &'static str)>,
@@ -55,8 +57,9 @@ impl Responses {
         let mut out = String::new();
         if let Some((status, description, body)) = &self.success {
             out.push_str(&format!(
-                "        (status = {status}, description = {}, body = {body}),\n",
-                rust_literal::string(description)
+                "        (status = {status}, description = {}, body = {body}{}),\n",
+                rust_literal::string(description),
+                self.success_headers
             ));
         }
         for (status, descriptions) in &self.errors {
@@ -301,6 +304,10 @@ pub fn operation_doc(op: &ServiceOpRoute) -> OperationDoc {
                      the record",
                     name,
                 );
+                responses.success_headers = ", headers((\"Location\" = String, description = \
+                     \"Where to read the operation's status\"), (\"Retry-After\" = u32, description \
+                     = \"Seconds to wait before reading it\"))"
+                    .to_string();
             } else {
                 responses.success(200, "The record after the operation", name);
                 responses.hand_written = true;

@@ -368,6 +368,29 @@ async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() 
             && jobs.contains("crate::api::payroll::pay_run_handler::service_op_submit_job("),
         "{jobs}"
     );
+    // The 202 says where its status is read, and that route is mounted,
+    // documented, and asks the record's table who may read it.
+    assert!(
+        exec.contains(r#"crate::operation_jobs::status_url("payroll", job_id)"#)
+            && exec.contains("header::LOCATION")
+            && exec.contains("header::RETRY_AFTER"),
+        "{exec}"
+    );
+    assert!(handler.contains(r#"headers(("Location" = String"#));
+    let router = read(&out.path().join("src/api/payroll/router.rs"));
+    assert!(
+        router.contains(r#".route("/operations/{id}", axum::routing::get("#),
+        "{router}"
+    );
+    let status = read(&out.path().join("src/api/payroll/operations.rs"));
+    assert!(
+        status.contains(r#"path = "/api/v1/payroll/operations/{id}""#),
+        "{status}"
+    );
+    assert!(
+        jobs.contains(r#"FROM "payroll"."pay_run" WHERE "id" = $1"#),
+        "{jobs}"
+    );
     assert!(
         read(&out.path().join("src/server.rs")).contains("crate::operation_jobs::spawn(state"),
         "the monolith polls"
@@ -380,6 +403,8 @@ async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() 
     let out = tempdir();
     generate(&plain, out.path()).await;
     assert!(!out.path().join("src/operation_jobs.rs").exists());
+    assert!(!out.path().join("src/api/payroll/operations.rs").exists());
+    assert!(!read(&out.path().join("src/api/payroll/router.rs")).contains("/operations"));
     assert!(
         !out.path()
             .join("migrations/026000_operation_jobs.sql")

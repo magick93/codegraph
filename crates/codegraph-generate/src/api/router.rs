@@ -77,7 +77,13 @@ pub struct RouterContext {
     /// the rendered router merges `functions_api::functions_routes()` so the
     /// modeled-function endpoints mount under `/api/{version}/{domain}`.
     pub has_functions_http: bool,
+    /// True when some operation of the domain runs in the background: the
+    /// router serves `GET /operations/{id}` from the sibling `operations.rs`.
+    pub has_operations: bool,
 }
+
+/// The status route of a domain's background operations, beside its router.
+const OPERATIONS_FILE: &str = "operations.rs";
 
 #[derive(Debug, Serialize)]
 pub struct RouterEntity {
@@ -302,6 +308,19 @@ impl DomainGenerator for RouterGenerator {
                 )?,
             });
         }
+        let operations = api_dir.join(OPERATIONS_FILE);
+        if ctx.has_operations {
+            files.push(GeneratedFile {
+                path: operations,
+                content: render_template_with_project(tera, "api/operations.tera", &ctx, project)?,
+            });
+        } else if std::fs::read_to_string(&operations)
+            .is_ok_and(|text| text.starts_with("//! Status of the background operations"))
+        {
+            // `mod.rs` declares every file it finds, and this one names a
+            // module that is no longer emitted.
+            std::fs::remove_file(&operations)?;
+        }
         // Issue #671: the domain's embedded decision models, which its
         // service-op handlers call. Emitted beside the router (both serve
         // the same domain's handlers, in the same crate) so every plan that
@@ -443,6 +462,10 @@ async fn router_context(
             .await?
             .iter()
             .any(|d| d == domain),
+        has_operations: crate::ddd::service_ops::job_targets(db, config)
+            .await
+            .iter()
+            .any(|target| target.domain == domain),
     })
 }
 
@@ -466,9 +489,7 @@ async fn router_entity(
     let has_workflow = workflow
         .map(|wf| wf.generate_action_endpoints)
         .unwrap_or(false);
-    let has_approval_status = workflow
-        .and_then(|wf| wf.approval_status_field.as_ref())
-        .is_some();
+    let has_approval_status = workflow.is_some_and(|wf| wf.has_approvals());
 
     // The machine read-model route (issue #817): monolith-only (the
     // #703 posture: workers compile no root `src/` tree), and only
@@ -933,6 +954,7 @@ mod tests {
             has_permission_middleware: true,
             has_custom_routes: false,
             has_functions_http: false,
+            has_operations: false,
         }
     }
 

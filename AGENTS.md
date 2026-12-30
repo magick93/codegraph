@@ -2803,6 +2803,20 @@ parse error).
     `on_failure`, a failure transition that does not leave the entered state,
     a reason that is not a writable optional `String`, a nested child entity,
     a SQLite target.
+- **Status of a background run**: `GET /api/{v}/{domain}/operations/{job_id}`
+  answers `status` (`pending`, `running`, `succeeded`, `failed`), `error`,
+  `record_url` and the timestamps.
+  - The starting 202 sends it as `Location` and `meta.status_url`, with
+    `Retry-After`.
+  - It is per domain because a worker serves only its own domain. The route file
+    is `src/api/{domain}/operations.rs` (`api/operations.tera`); the read is
+    `operation_jobs::status`.
+  - The organization's row-level security applies. Within it, the session that
+    started the run may read it, and so may one that can read the record.
+  - An entity mounted at `/operations` in such a domain is a named refusal.
+  - A workflow transition's 202 sends `Location` too: the record's `/workflow`.
+    It has no `Retry-After`, because people decide.
+  - Both CORS layers expose `Location`, `Retry-After` and `ETag`.
 - **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
   refusal above) + `service_ops_compile_gate -- --ignored
   generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
@@ -2814,9 +2828,8 @@ parse error).
   run, a revoked key, a changed role. The function legs write 2 or 10 records in the same number of
   statements. The worker legs also check the crate for wasm32.
 - **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
-  compile-checked). **Deferred**: background ops on nested child entities, a
-  job-status route, retention of finished job rows (each keeps its request
-  body), a Workflow transport, `.ddd` syntax for these settings.
+  compile-checked). **Deferred**: background ops on nested child entities,
+  retention of finished job rows (each keeps its request body), a Workflow transport, `.ddd` syntax for these settings.
 
 ### The collection add loads the parent first (issue #692)
 
@@ -6928,9 +6941,14 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     prefixed schema or tag name that is already taken.
   - **Undeployed domains.** At request time the gateway drops the paths of the
     domains this deployment does not bind (`scaffold/openapi/select.rs`).
-  - **Left out, and named in `info.description`**: `/cases` (a TypeScript
-    worker) and the hand-written routes of a `custom_routes` domain. Also not
-    listed: health and version probes, the webhook `/_dispatch` test pump, and
+  - **`/cases`**: that worker is TypeScript, so `cases/openapi.rs` writes its
+    document as JSON (`openapi-dump/cases.json`) and the dump merges it. Change a
+    route or an answer in `cases/workflows/index*.tera` and change it there too.
+    Every 202 of the worker goes through `accepted()`, which sends `Location`
+    and `Retry-After`. The compiled runtime points at the case, the interpreted
+    one at the command's outcome.
+  - **Left out, and named in `info.description`**: the hand-written routes of a
+    `custom_routes` domain. Also not listed: health and version probes, the webhook `/_dispatch` test pump, and
     the `/api/{v}/{domain}/webhook-*` aliases of `/api/{v}/webhooks/*`.
   - **A route is documented or a test fails.** `openapi_mounted_routes_tests`
     compares each document with the routes read out of the emitted routers, on
@@ -11940,7 +11958,48 @@ it into the shared error body with the correlation id.
   `DelegationContext` carry an `Approver` instead of an actor id.
 - Gates: `tx_tests` (`the_approval_rules`) and the `drive_roles` /
   `drive_delegation` legs of `statement_count_runtime_tests -- --ignored`.
-- **Recorded, not fixed**: a step's `timeout_hours` starts no timer.
+
+### Timers, repeated requests and approval states
+
+- **Each timer fires in one transaction of its own** (`timer::fire`), which
+  locks the instance first, the order every transition takes. The sweep only
+  lists timers. It used to hold a timer row while a second transaction made the
+  transition, which cancels that row: the first due deadline hung the sweep, and
+  every request for that record behind it.
+- `timer::enter_state` runs on every way into a state (a transition, a
+  completed approval): it cancels the old state's timers and starts the new
+  one's. Do not write `workflow_timer` anywhere else.
+- **`timeout_hours`** starts a timer when its step starts to wait
+  (`timer::STEP_TIMEOUT`). A required step that times out is rejected, an
+  optional one approved.
+- A record waiting for approval is still in its old state, so that state's
+  deadline runs on and ends the request when it fires.
+- A timer the workflow refuses is dropped; one that met a server fault is tried
+  again after 5 minutes.
+- **`idempotency_key`** repeats an answer instead of failing: the current state,
+  with `WorkflowState.replayed`. The same key for something else is 409. A
+  repeated approve no longer decides the next step.
+- **`dual_status_guards`**: a completed chain sets the instance's approval state
+  to `Approved`, a rejection to `Rejected` unless it is already approved. It is
+  cleared when the record returns to a state that asks for approval. A guard
+  nothing can satisfy is the run-path warning `required_approval`.
+- `GET …/workflow` shows the awaited step in `pending_approval` (`step`, `role`,
+  `required`, `deadline`).
+- A chain now brings the approve and reject routes even without an
+  `approval_status_field` (`WorkflowConfig::has_approvals`).
+- **`0019_workflow_timers.sql`** comes with timers or approval steps. A worker
+  serving as `app_user` lists its due timers through
+  `platform.due_workflow_timers`; before, row-level security hid them all.
+- **Consumer migration**: regenerate and migrate together, because the engine
+  writes the column 0019 adds. Deadlines that never fired are due at once on the
+  first sweep. `WorkflowService` gains `fire_timer`, `WorkflowState` gains
+  `replayed`.
+- Gates: `cargo test -p codegraph-workflow --test timer_tests -- --ignored`
+  (`just ops-workflow`; as the owner and as `app_user`) and the workflow legs
+  above.
+- **Recorded, not fixed**: timers of the initial state do not start, because a
+  record gets its workflow instance with its first transition. The entity's own
+  `approval_status_field` column is not written. A `reminder` only logs.
 
 ## Branch & PR Workflow
 

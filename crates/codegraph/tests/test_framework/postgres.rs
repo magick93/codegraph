@@ -535,7 +535,13 @@ BEGIN
                                    'supabase_auth_admin', 'supabase_storage_admin',
                                    'supabase_realtime_admin', 'supabase_read_only_user'] LOOP
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = role_name) THEN
-      EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+      -- Roles belong to the cluster, so a test running beside this one may
+      -- create it first.
+      BEGIN
+        EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+      EXCEPTION WHEN duplicate_object OR unique_violation THEN
+        NULL;
+      END;
     END IF;
   END LOOP;
 END $$;
