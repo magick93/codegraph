@@ -7,137 +7,104 @@ use crate::client::ApiClient;
 use crate::output::OutputFormat;
 
 pub mod code;
-
 pub mod currency_code_list;
-
 pub mod date;
-
 pub mod distribution_base;
-
 pub mod effective_date;
-
 pub mod event_base;
-
 pub mod formatted_date_time;
-
 pub mod gender_code_list;
-
 pub mod identifier;
-
 pub mod name;
-
 pub mod person_base;
-
 pub mod position_schedule_type_code_list;
-
 pub mod string_type_array;
-
 pub mod amount;
-
 pub mod process_history_item;
-
 pub mod process_history;
-
 
 #[derive(Subcommand)]
 pub enum CommonCommand {
-
-    /// Manage codes
+    /// A code value
     Code {
         #[command(subcommand)]
         command: code::CodeCommand,
     },
-
-    /// Manage currency_code_lists
+    /// Manage currency code lists
     CurrencyCodeList {
         #[command(subcommand)]
         command: currency_code_list::CurrencyCodeListCommand,
     },
-
-    /// Manage dates
+    /// A date value
     Date {
         #[command(subcommand)]
         command: date::DateCommand,
     },
-
-    /// Manage distribution_bases
+    /// Base type for distribution-related types
     DistributionBase {
         #[command(subcommand)]
         command: distribution_base::DistributionBaseCommand,
     },
-
-    /// Manage effective_dates
+    /// Manage effective dates
     EffectiveDate {
         #[command(subcommand)]
         command: effective_date::EffectiveDateCommand,
     },
-
-    /// Manage event_bases
+    /// Base type for events (value object)
     EventBase {
         #[command(subcommand)]
         command: event_base::EventBaseCommand,
     },
-
-    /// Manage formatted_date_times
+    /// A formatted date-time value
     FormattedDateTime {
         #[command(subcommand)]
         command: formatted_date_time::FormattedDateTimeCommand,
     },
-
-    /// Manage gender_code_lists
+    /// Manage gender code lists
     GenderCodeList {
         #[command(subcommand)]
         command: gender_code_list::GenderCodeListCommand,
     },
-
-    /// Manage identifiers
+    /// A character string used to uniquely identify an instance of an object
     Identifier {
         #[command(subcommand)]
         command: identifier::IdentifierCommand,
     },
-
-    /// Manage names
+    /// A person's name
     Name {
         #[command(subcommand)]
         command: name::NameCommand,
     },
-
-    /// Manage person_bases
+    /// Base type for person-related entities
     PersonBase {
         #[command(subcommand)]
         command: person_base::PersonBaseCommand,
     },
-
-    /// Manage position_schedule_type_code_lists
+    /// Values that classify the working schedule of a position
     PositionScheduleTypeCodeList {
         #[command(subcommand)]
         command: position_schedule_type_code_list::PositionScheduleTypeCodeListCommand,
     },
-
-    /// Manage string_type_arrays
+    /// An array of string values
     StringTypeArray {
         #[command(subcommand)]
         command: string_type_array::StringTypeArrayCommand,
     },
-
     /// Manage amounts
     Amount {
         #[command(subcommand)]
         command: amount::AmountCommand,
     },
-
-    /// Manage process_history_items
+    /// Describes a single workflow process history step
     ProcessHistoryItem {
         #[command(subcommand)]
         command: process_history_item::ProcessHistoryItemCommand,
     },
-
-    /// Manage process_historys
+    /// Describes a workflow process history
     ProcessHistory {
         #[command(subcommand)]
         command: process_history::ProcessHistoryCommand,
     },
-
 }
 
 pub async fn execute(
@@ -146,70 +113,53 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-
         CommonCommand::Code { command } => {
             code::execute(command, client, format).await
         }
-
         CommonCommand::CurrencyCodeList { command } => {
             currency_code_list::execute(command, client, format).await
         }
-
         CommonCommand::Date { command } => {
             date::execute(command, client, format).await
         }
-
         CommonCommand::DistributionBase { command } => {
             distribution_base::execute(command, client, format).await
         }
-
         CommonCommand::EffectiveDate { command } => {
             effective_date::execute(command, client, format).await
         }
-
         CommonCommand::EventBase { command } => {
             event_base::execute(command, client, format).await
         }
-
         CommonCommand::FormattedDateTime { command } => {
             formatted_date_time::execute(command, client, format).await
         }
-
         CommonCommand::GenderCodeList { command } => {
             gender_code_list::execute(command, client, format).await
         }
-
         CommonCommand::Identifier { command } => {
             identifier::execute(command, client, format).await
         }
-
         CommonCommand::Name { command } => {
             name::execute(command, client, format).await
         }
-
         CommonCommand::PersonBase { command } => {
             person_base::execute(command, client, format).await
         }
-
         CommonCommand::PositionScheduleTypeCodeList { command } => {
             position_schedule_type_code_list::execute(command, client, format).await
         }
-
         CommonCommand::StringTypeArray { command } => {
             string_type_array::execute(command, client, format).await
         }
-
         CommonCommand::Amount { command } => {
             amount::execute(command, client, format).await
         }
-
         CommonCommand::ProcessHistoryItem { command } => {
             process_history_item::execute(command, client, format).await
         }
-
         CommonCommand::ProcessHistory { command } => {
             process_history::execute(command, client, format).await
         }
-
     }
 }

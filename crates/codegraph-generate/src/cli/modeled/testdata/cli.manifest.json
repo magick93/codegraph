@@ -148,7 +148,8 @@
           "default": {
             "type": "number",
             "value": 20.0
-          }
+          },
+          "description": "The most tickets to list"
         }
       ],
       "requires": [
@@ -200,7 +201,8 @@
       "arguments": [
         {
           "name": "ticketNo",
-          "typeRef": "String"
+          "typeRef": "String",
+          "description": "The number in the customer's email"
         }
       ],
       "prompts": [
@@ -209,7 +211,8 @@
           "kind": {
             "type": "number"
           },
-          "default": null
+          "default": null,
+          "description": "How much to give back, in cents"
         },
         {
           "name": "confirm",

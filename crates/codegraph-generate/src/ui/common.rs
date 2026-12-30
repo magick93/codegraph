@@ -666,7 +666,8 @@ pub async fn collect_child_sections(
     Ok(sections)
 }
 
-async fn resolve_codelist_values(
+/// The wire values of a codelist property.
+pub(crate) async fn resolve_codelist_values(
     db: &dyn GraphQuerier,
     prop: &PropertyNode,
     is_codelist: bool,

@@ -11,7 +11,7 @@ fn adapter() -> String {
         &tree,
         "common",
         &ProjectConfig::default(),
-        false,
+        ListSort::default(),
         &[],
         &Default::default(),
     )
@@ -81,7 +81,7 @@ fn update_binds_value_then_clear_flag() {
         &tree,
         "common",
         &ProjectConfig::default(),
-        false,
+        ListSort::default(),
         &[],
         &Default::default(),
     );

@@ -3,6 +3,10 @@
 
 use clap::ValueEnum;
 use serde_json::Value;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// The widest a table cell gets, in terminal columns.
+const MAX_CELL: usize = 40;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
@@ -12,119 +16,171 @@ pub enum OutputFormat {
     Json,
     /// Pretty-printed JSON
     JsonPretty,
+    /// One JSON record per line
+    Jsonl,
 }
 
 impl OutputFormat {
+    /// Print a value: a list as a table, a record as one line per field.
     pub fn print(&self, value: &Value) -> anyhow::Result<()> {
         match self {
-            OutputFormat::Json => {
-                println!("{}", serde_json::to_string(value)?);
-            }
-            OutputFormat::JsonPretty => {
-                println!("{}", serde_json::to_string_pretty(value)?);
-            }
-            OutputFormat::Table => {
-                print_table(value);
-            }
+            OutputFormat::Json => println!("{}", serde_json::to_string(value)?),
+            OutputFormat::JsonPretty => println!("{}", serde_json::to_string_pretty(value)?),
+            OutputFormat::Jsonl => match value {
+                Value::Array(items) => {
+                    for item in items {
+                        println!("{}", serde_json::to_string(item)?);
+                    }
+                }
+                one => println!("{}", serde_json::to_string(one)?),
+            },
+            OutputFormat::Table => print_value(value),
         }
         Ok(())
     }
-}
+{% if uses.entities %}
+    /// Print an API response `{ "data": …, "meta": … }`. The JSON formats
+    /// keep the envelope; a table and `jsonl` show the data.
+    pub fn print_response(&self, response: &Value) -> anyhow::Result<()> {
+        match (self, response.get("data")) {
+            (OutputFormat::Table | OutputFormat::Jsonl, Some(data)) => self.print(data),
+            _ => self.print(response),
+        }
+    }
+{% endif %}}
 
-fn print_table(value: &Value) {
+fn print_value(value: &Value) {
     match value {
-        Value::Array(items) => {
-            if items.is_empty() {
-                println!("No results.");
-                return;
-            }
-            // Collect column headers from first object
-            let headers: Vec<String> = if let Some(Value::Object(first)) = items.first() {
-                first.keys().cloned().collect()
-            } else {
-                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
-                return;
-            };
-
-            // Compute column widths
-            let mut widths: Vec<usize> = headers.iter().map(|h| h.len()).collect();
-            let rows: Vec<Vec<String>> = items
-                .iter()
-                .map(|item| {
-                    headers
-                        .iter()
-                        .enumerate()
-                        .map(|(i, h)| {
-                            let cell = format_cell(item.get(h));
-                            if cell.len() > widths[i] {
-                                widths[i] = cell.len();
-                            }
-                            cell
-                        })
-                        .collect()
-                })
-                .collect();
-
-            // Cap column widths for readability
-            for w in &mut widths {
-                if *w > 40 {
-                    *w = 40;
+        Value::Array(items) if items.iter().all(Value::is_object) => {
+            let mut columns: Vec<String> = Vec::new();
+            for key in items.iter().filter_map(Value::as_object).flat_map(|o| o.keys()) {
+                if !columns.contains(key) {
+                    columns.push(key.clone());
                 }
             }
-
-            // Print header
-            let header_line: Vec<String> = headers
-                .iter()
-                .enumerate()
-                .map(|(i, h)| format!("{:<width$}", h, width = widths[i]))
-                .collect();
-            println!("{}", header_line.join("  "));
-            let sep: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-            println!("{}", sep.join("  "));
-
-            // Print rows
-            for row in &rows {
-                let cells: Vec<String> = row
-                    .iter()
-                    .enumerate()
-                    .map(|(i, cell)| {
-                        let truncated = if cell.len() > widths[i] {
-                            format!("{}...", &cell[..widths[i].saturating_sub(3)])
-                        } else {
-                            cell.clone()
-                        };
-                        format!("{:<width$}", truncated, width = widths[i])
-                    })
-                    .collect();
-                println!("{}", cells.join("  "));
-            }
-            println!("\n{} row(s)", rows.len());
+            print_rows(items, &columns);
         }
-        Value::Object(obj) => {
-            // Single object: print as key-value pairs
-            let max_key_len = obj.keys().map(|k| k.len()).max().unwrap_or(0);
-            for (key, val) in obj {
-                println!(
-                    "{:<width$}  {}",
-                    key,
-                    format_cell(Some(val)),
-                    width = max_key_len
-                );
+        Value::Object(record) => {
+            let width = record.keys().map(|k| k.width()).max().unwrap_or(0);
+            for (key, value) in record {
+                let text = match value {
+                    Value::Array(items) if items.is_empty() => "-".to_string(),
+                    Value::Array(_) | Value::Object(_) => value.to_string(),
+                    scalar => cell(scalar),
+                };
+                println!("{}  {text}", pad(key, width));
             }
         }
-        other => {
-            println!("{}", serde_json::to_string_pretty(other).unwrap_or_default());
-        }
+        other => println!("{}", serde_json::to_string_pretty(other).unwrap_or_default()),
     }
 }
 
-fn format_cell(value: Option<&Value>) -> String {
+/// Print `rows` as a table of `columns`.
+pub fn print_rows(rows: &[Value], columns: &[String]) {
+    if rows.is_empty() {
+        println!("No results.");
+        return;
+    }
+    print!("{}", table(rows, columns));
+}
+
+fn table(rows: &[Value], columns: &[String]) -> String {
+    let mut lines: Vec<Vec<String>> = vec![columns.iter().map(|c| heading(c)).collect()];
+    lines.extend(rows.iter().map(|row| {
+        columns
+            .iter()
+            .map(|column| shorten(&cell(&row[column.as_str()])))
+            .collect()
+    }));
+    let widths: Vec<usize> = (0..columns.len())
+        .map(|i| lines.iter().map(|line| line[i].width()).max().unwrap_or(0))
+        .collect();
+    let mut out = String::new();
+    for line in &lines {
+        let cells: Vec<String> = line.iter().zip(&widths).map(|(c, w)| pad(c, *w)).collect();
+        out.push_str(cells.join("  ").trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// `refund_cents` and `refundCents` → `REFUND CENTS`.
+fn heading(key: &str) -> String {
+    let mut out = String::new();
+    let mut after_lower = false;
+    for c in key.chars() {
+        if c.is_uppercase() && after_lower {
+            out.push(' ');
+        }
+        after_lower = c.is_lowercase() || c.is_numeric();
+        if c == '_' {
+            out.push(' ');
+        } else {
+            out.extend(c.to_uppercase());
+        }
+    }
+    out
+}
+
+fn cell(value: &Value) -> String {
     match value {
-        None | Some(Value::Null) => "-".to_string(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Array(a)) => format!("[{} items]", a.len()),
-        Some(Value::Object(_)) => "{...}".to_string(),
+        Value::Null => "-".to_string(),
+        // A line break would tear the table.
+        Value::String(s) => s.replace(['\n', '\r', '\t'], " "),
+        Value::Array(a) => format!("[{} items]", a.len()),
+        Value::Object(_) => "{...}".to_string(),
+        scalar => scalar.to_string(),
+    }
+}
+
+/// Cut a cell to [`MAX_CELL`] terminal columns, between characters.
+fn shorten(text: &str) -> String {
+    if text.width() <= MAX_CELL {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut width = 0;
+    for c in text.chars() {
+        width += c.width().unwrap_or(0);
+        if width > MAX_CELL - 1 {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+/// Pad to `width` terminal columns (`{:<width$}` counts characters).
+fn pad(text: &str, width: usize) -> String {
+    format!("{text}{}", " ".repeat(width.saturating_sub(text.width())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_multi_byte_cell_is_cut_between_characters() {
+        let columns = ["name".to_string(), "refundCents".to_string()];
+        for name in [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaāā long key name here",
+            "ĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀĀ",
+            "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字",
+        ] {
+            let out = table(
+                &[json!({ "name": name, "refundCents": 1 }), json!({ "name": "Māia" })],
+                &columns,
+            );
+            let lines: Vec<&str> = out.lines().collect();
+            assert!(lines[0].starts_with("NAME "), "{out}");
+            assert!(lines[0].ends_with("REFUND CENTS"), "{out}");
+            assert!(lines[1].contains('…'), "{out}");
+            // The second column starts at one place in every row.
+            let before = |line: &str, mark: &str| line[..line.rfind(mark).unwrap()].width();
+            assert_eq!(before(lines[0], "REFUND"), before(lines[1], "1"), "{out}");
+            assert_eq!(before(lines[0], "REFUND"), before(lines[2], "-"), "{out}");
+        }
     }
 }

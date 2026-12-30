@@ -7,14 +7,14 @@ Work the support ticket queue
 
 Options:
   --state <TicketState> (default: open)
-  --limit <Int> (default: 20)
+  --limit <Int> (default: 20)  The most tickets to list
 
 Requires: Agent
 
 Commands:
-  show
-  claim
-  refund
+  show  Show one ticket
+  claim  Claim a ticket for an agent
+  refund  Refund a ticket
 
 usage: app tickets show <ticketNo>
 
@@ -38,10 +38,10 @@ usage: app tickets refund <ticketNo> [options]
 Refund a ticket
 
 Arguments:
-  <ticketNo> String
+  <ticketNo> String  The number in the customer's email
 
 Prompts:
-  --amount <number>
+  --amount <number>  How much to give back, in cents
   --confirm <confirm> (default: false)
 
 Condition: amount > 0

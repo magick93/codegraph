@@ -5,17 +5,19 @@
 //! commands, emits nothing. Every command must resolve to a route the
 //! server mounts; otherwise generation fails once, naming every rejection.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_config::DomainConfig;
 use codegraph_core::traits::GraphQuerier;
+use phero_ir::ifml::CommandOutput;
 use phero_ir::ifml_manifest::IfmlManifest;
 
 use super::emit;
 use super::facts::ApiCatalog;
 use super::plan::CliCommandPlan;
-use super::resolve::resolve_plan;
+use super::resolve::{ResolvedCall, resolve_plan};
 use crate::GenerationEntry;
 use crate::ProjectConfig;
 use crate::ddd::service_ops::BodyRenderContext;
@@ -33,11 +35,152 @@ pub async fn load_manifest(db: &dyn GraphQuerier) -> Result<Option<IfmlManifest>
 }
 
 /// The roots `main.rs` mounts, or none without modeled commands.
-pub async fn modeled_roots(db: &dyn GraphQuerier) -> Result<Vec<emit::ModeledRoot>> {
-    Ok(match load_manifest(db).await? {
-        Some(manifest) => emit::roots(&CliCommandPlan::from_manifest(&manifest).0),
-        None => Vec::new(),
-    })
+pub async fn modeled_roots(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    generation_order: &[GenerationEntry],
+    project: &ProjectConfig,
+) -> Result<Vec<emit::ModeledRoot>> {
+    let Some(manifest) = load_manifest(db).await? else {
+        return Ok(Vec::new());
+    };
+    // Only a CLI for some of the domains has to know where a command goes.
+    let plan = if project.cli.domains.is_some() {
+        Modeled::resolve(db, config, generation_order, project, &manifest)
+            .await?
+            .plan
+    } else {
+        CliCommandPlan::from_manifest(&manifest).0
+    };
+    Ok(emit::roots(&plan))
+}
+
+/// The modeled commands the CLI offers, each bound to its route.
+struct Modeled {
+    plan: CliCommandPlan,
+    calls: Vec<ResolvedCall>,
+    catalog: ApiCatalog,
+    /// The commands left out: their domain is not in the CLI.
+    left_out: Vec<Vec<String>>,
+}
+
+impl Modeled {
+    async fn resolve(
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        generation_order: &[GenerationEntry],
+        project: &ProjectConfig,
+        manifest: &IfmlManifest,
+    ) -> Result<Self> {
+        let catalog = ApiCatalog::from_graph(
+            db,
+            config,
+            &project.identity.api_version,
+            &BodyRenderContext::from_project(project),
+        )
+        .await?;
+        let domains: Vec<String> = cli_domains(generation_order)
+            .into_iter()
+            .filter(|domain| project.cli_offers(domain))
+            .collect();
+        let (mut plan, calls) =
+            resolve_plan(manifest, &catalog, &domains).map_err(|rejections| {
+                Error::Config(format!(
+                    "the IFML commands cannot be generated ({} rejected):\n{}",
+                    rejections.len(),
+                    rejections
+                        .iter()
+                        .map(|r| format!("  - {r}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ))
+            })?;
+        let (calls, dropped): (Vec<_>, Vec<_>) = calls.into_iter().partition(|call| {
+            route_domain(&call.route).is_none_or(|domain| project.cli_offers(domain))
+        });
+        let left_out: Vec<Vec<String>> = dropped.into_iter().map(|call| call.path).collect();
+        if !left_out.is_empty() {
+            plan.retain_runs(|path| !left_out.iter().any(|p| p == path));
+        }
+        Ok(Self {
+            plan,
+            calls,
+            catalog,
+            left_out,
+        })
+    }
+
+    /// Describe each input that has no `description:` of its own by the
+    /// record field it feeds: the model's text for that field, or whose id
+    /// it is.
+    async fn describe_inputs(&mut self, db: &dyn GraphQuerier) -> Result<()> {
+        let mut help: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
+        for call in &self.calls {
+            let Some(entity) = self.catalog.entity(&call.entity) else {
+                continue;
+            };
+            let inputs = help.entry(call.path.clone()).or_default();
+            let props = db
+                .get_properties_in_domain(&entity.title, &entity.domain)
+                .await?;
+            for field in &call.body {
+                let text = props
+                    .iter()
+                    .find(|p| p.name == field.wire)
+                    .and_then(|p| p.description.clone())
+                    .filter(|text| !text.trim().is_empty());
+                if let (Some(name), Some(text)) = (field.source.input_name(), text) {
+                    inputs.insert(name.to_string(), text);
+                }
+            }
+            if let Some(name) = call.id_source.as_ref().and_then(|s| s.input_name()) {
+                let schema = db
+                    .get_schema_in_domain(&entity.title, &entity.domain)
+                    .await?;
+                if let Some(schema) = schema {
+                    let words = codegraph_naming::to_words(&schema.rust_type_name());
+                    inputs.insert(name.to_string(), format!("The {words}'s ID"));
+                }
+            }
+        }
+        self.plan.for_each_mut(|node| {
+            for (name, text) in help.remove(&node.path).unwrap_or_default() {
+                node.input_help.entry(name).or_insert(text);
+            }
+        });
+        Ok(())
+    }
+
+    /// The table columns of each `output: table;` command, by path.
+    async fn table_columns(
+        &self,
+        db: &dyn GraphQuerier,
+        config: &DomainConfig,
+        project: &ProjectConfig,
+    ) -> Result<BTreeMap<Vec<String>, Vec<String>>> {
+        let mut out = BTreeMap::new();
+        for call in &self.calls {
+            if call.output == Some(CommandOutput::Table)
+                && let Some(entity) = self.catalog.entity(&call.entity)
+            {
+                let columns = crate::cli::surface::table_columns(
+                    db,
+                    config,
+                    project,
+                    &entity.domain,
+                    &entity.title,
+                )
+                .await?;
+                out.insert(call.path.clone(), columns);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The domain of `/api/{version}/{domain}/…`.
+fn route_domain(route: &str) -> Option<&str> {
+    route.split('/').nth(3)
 }
 
 /// The CLI's domain command names: the domains with generated entities.
@@ -78,29 +221,26 @@ impl GlobalGenerator for CliModeledCommandsGenerator {
         let Some(manifest) = load_manifest(db).await? else {
             return Ok(Vec::new());
         };
-        let catalog = ApiCatalog::from_graph(
-            db,
-            config,
-            &project.identity.api_version,
-            &BodyRenderContext::from_project(project),
-        )
-        .await?;
-        let (plan, calls) = resolve_plan(&manifest, &catalog, &cli_domains(generation_order))
-            .map_err(|rejections| {
-                Error::Config(format!(
-                    "the IFML commands cannot be generated ({} rejected):\n{}",
-                    rejections.len(),
-                    rejections
-                        .iter()
-                        .map(|r| format!("  - {r}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ))
-            })?;
+        let mut modeled =
+            Modeled::resolve(db, config, generation_order, project, &manifest).await?;
+        for path in &modeled.left_out {
+            eprintln!(
+                "warning: cli: the command `{}` is left out: the profile's `[cli]` domains do not \
+                 include its domain",
+                path.join(" ")
+            );
+        }
+        if modeled.plan.roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        modeled.describe_inputs(db).await?;
+        let columns = modeled.table_columns(db, config, project).await?;
+        let Modeled { plan, calls, .. } = modeled;
 
         let dir = self.output_dir.join("cli").join("src").join("modeled");
         let roots = emit::roots(&plan);
-        let rendered = emit::render_roots(&plan, &calls, &project.identity.generator_name);
+        let rendered =
+            emit::render_roots(&plan, &calls, &columns, &project.identity.generator_name);
         // The shared module carries only the helpers the roots call (an
         // unused one is a dead-code warning in the CLI binary).
         let all: String = rendered

@@ -258,11 +258,11 @@ async fn renamed_entity_leaves_no_stale_artifacts() {
         output.join("queries/recruiting/history_entry.sql").exists(),
         "the renamed entity's query file must be emitted"
     );
+    // A value has no operations, so the CLI offers no command for it (#1154).
     assert!(
-        output
+        !output
             .join("cli/src/commands/recruiting/history_entry.rs")
-            .exists(),
-        "the renamed entity's CLI command must be emitted"
+            .exists()
     );
 }
 

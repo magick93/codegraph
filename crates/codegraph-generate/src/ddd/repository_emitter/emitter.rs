@@ -25,9 +25,10 @@ pub struct RepositoryImplEmitter;
 /// query handler and the cornucopia adapter all carry the `sort` param
 /// whenever the plan is non-empty, so the SeaORM impl must too — even
 /// when no plan field maps onto a direct column (the param is then
-/// accepted and ignored, matching the cornucopia adapter's contract).
+/// accepted and ignored). Shared with the cornucopia query and adapter
+/// generators, so both providers sort by the same columns.
 /// Mapped columns feed the emitted match arms and stay compile-clean.
-async fn sort_columns_for_tree(
+pub(crate) async fn sort_columns_for_tree(
     tree: &EntityTree,
     project: &ProjectConfig,
     db: &dyn GraphQuerier,

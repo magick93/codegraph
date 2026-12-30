@@ -7,25 +7,20 @@ use crate::client::ApiClient;
 use crate::output::OutputFormat;
 
 pub mod application;
-
 pub mod candidate;
-
 
 #[derive(Subcommand)]
 pub enum RecruitingCommand {
-
-    /// Manage applications
+    /// A job application linked to a candidate
     Application {
         #[command(subcommand)]
         command: application::ApplicationCommand,
     },
-
-    /// Manage candidates
+    /// A candidate in the recruiting process
     Candidate {
         #[command(subcommand)]
         command: candidate::CandidateCommand,
     },
-
 }
 
 pub async fn execute(
@@ -34,14 +29,11 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-
         RecruitingCommand::Application { command } => {
             application::execute(command, client, format).await
         }
-
         RecruitingCommand::Candidate { command } => {
             candidate::execute(command, client, format).await
         }
-
     }
 }

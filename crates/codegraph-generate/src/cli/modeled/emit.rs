@@ -62,10 +62,16 @@ fn has_prompts(node: &CliCommandNode) -> bool {
 pub fn render_roots(
     plan: &CliCommandPlan,
     calls: &[ResolvedCall],
+    columns: &BTreeMap<Vec<String>, Vec<String>>,
     generator_name: &str,
 ) -> Vec<(String, String)> {
-    let by_path: BTreeMap<&[String], &ResolvedCall> =
-        calls.iter().map(|c| (c.path.as_slice(), c)).collect();
+    let by_path: BTreeMap<&[String], RunCall<'_>> = calls
+        .iter()
+        .map(|call| {
+            let columns = columns.get(&call.path).map_or(&[][..], Vec::as_slice);
+            (call.path.as_slice(), RunCall { call, columns })
+        })
+        .collect();
     plan.roots
         .iter()
         .map(|root| {
@@ -89,14 +95,18 @@ pub fn render_roots(
         .collect()
 }
 
-fn render_node(
-    out: &mut String,
-    node: &CliCommandNode,
-    calls: &BTreeMap<&[String], &ResolvedCall>,
-) {
+/// A command's call, and the columns its table shows.
+#[derive(Clone, Copy)]
+struct RunCall<'a> {
+    call: &'a ResolvedCall,
+    columns: &'a [String],
+}
+
+fn render_node(out: &mut String, node: &CliCommandNode, calls: &BTreeMap<&[String], RunCall<'_>>) {
     let stem = pascal(&node.path);
     let snake = snake_path(&node.path);
-    let call = calls.get(node.path.as_slice()).copied();
+    let run = calls.get(node.path.as_slice()).copied();
+    let call = run.map(|run| run.call);
     let has_children = !node.children.is_empty();
 
     // ── The Args struct ──
@@ -109,7 +119,7 @@ fn render_node(
             call.inputs.iter().map(|(n, t)| (n.as_str(), t)).collect();
         for argument in &node.arguments {
             let ty = types.get(argument.name.as_str()).copied();
-            doc(out, &argument.name, "    ");
+            doc(out, node.help_of(&argument.name), "    ");
             let mut attrs = vec![format!(
                 "value_name = {}",
                 rust_str(&codegraph_naming::to_snake_case(&argument.name).to_uppercase())
@@ -125,7 +135,7 @@ fn render_node(
         }
         for option in &node.options {
             let ty = types.get(option.name.as_str()).copied();
-            doc(out, &option.name, "    ");
+            doc(out, node.help_of(&option.name), "    ");
             let mut attrs = vec![format!("long = {}", rust_str(&kebab(&option.name)))];
             attrs.extend(value_attrs(ty));
             let default = option.default.as_ref().and_then(default_literal);
@@ -152,7 +162,7 @@ fn render_node(
         for prompt in &node.prompts {
             doc(
                 out,
-                &format!("{} (asked when omitted)", prompt.name),
+                &format!("{} (asked when omitted)", node.help_of(&prompt.name)),
                 "    ",
             );
             if prompt.kind == PromptKind::Confirm {
@@ -233,8 +243,8 @@ fn render_node(
             let _ = writeln!(out, "    }}");
         }
     }
-    match call {
-        Some(call) => render_run(out, node, call),
+    match run {
+        Some(run) => render_run(out, node, run),
         None if !has_children => {
             let _ = writeln!(out, "    let _ = (args, ctx);");
             let _ = writeln!(out, "    Ok(())");
@@ -249,7 +259,8 @@ fn render_node(
 }
 
 /// The body of a runnable node: collect prompts, build the request, call.
-fn render_run(out: &mut String, node: &CliCommandNode, call: &ResolvedCall) {
+fn render_run(out: &mut String, node: &CliCommandNode, run: RunCall<'_>) {
+    let RunCall { call, columns } = run;
     let types: BTreeMap<&str, &CliValueType> =
         call.inputs.iter().map(|(n, t)| (n.as_str(), t)).collect();
     let bound: Vec<&str> = call
@@ -329,10 +340,13 @@ fn render_run(out: &mut String, node: &CliCommandNode, call: &ResolvedCall) {
         fields.join(", ")
     );
     let rendering = match call.output.as_ref().unwrap_or(&CommandOutput::Json) {
-        CommandOutput::Table => "Rendering::Table",
-        CommandOutput::Details => "Rendering::Details",
-        CommandOutput::None => "Rendering::Silent",
-        CommandOutput::Json | CommandOutput::Custom(_) => "Rendering::Raw",
+        CommandOutput::Table => {
+            let columns: Vec<String> = columns.iter().map(|c| rust_str(c)).collect();
+            format!("Rendering::Table(&[{}])", columns.join(", "))
+        }
+        CommandOutput::Details => "Rendering::Details".to_string(),
+        CommandOutput::None => "Rendering::Silent".to_string(),
+        CommandOutput::Json | CommandOutput::Custom(_) => "Rendering::Raw".to_string(),
     };
     let _ = writeln!(
         out,

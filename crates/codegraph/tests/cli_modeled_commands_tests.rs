@@ -41,9 +41,9 @@ command "payrun" {
         description: "Apply a total to a pay run";
         requires: [SubmitPayRun];
 
-        argument run: PayRunType;
+        argument run: PayRunType { description: "The pay run to change"; }
         option total: Int = 100;
-        prompt note: text;
+        prompt note: text { description: "Why the total changes"; }
         prompt confirm: confirm = false;
 
         output: details;
@@ -90,6 +90,14 @@ async fn generate_in(
         }
         None => Vec::new(),
     };
+    // What the record field is, for the inputs that feed it (issue #1157).
+    let model = fs::read_to_string(&fixture.mox).unwrap();
+    let described = model.replacen(
+        "    int total\n",
+        "    /// The run's pay, in cents\n    int total\n",
+        1,
+    );
+    fs::write(&fixture.mox, described).unwrap();
     let output = root.join("generated");
     let outcome = codegraph::driver::run(codegraph::driver::RunArgs {
         config_path: &fixture.config,
@@ -133,6 +141,10 @@ async fn modeled_commands_mount_in_the_generated_cli() {
         "pub command: PayrunCommand,",
         r#"#[command(name = "apply", about = "Apply a total to a pay run", long_about = "#,
         "Apply(PayrunApplyArgs),",
+        "/// The pay run to change",
+        "/// The pay run's ID",
+        "/// Why the total changes (asked when omitted)",
+        "/// The run's pay, in cents",
         r#"#[arg(value_name = "RUN")]"#,
         "pub run: uuid::Uuid,",
         r#"#[arg(long = "total", default_value = "100")]"#,
@@ -161,15 +173,24 @@ async fn modeled_commands_mount_in_the_generated_cli() {
     let commands = read(&output, "cli/docs/commands.md");
     assert!(commands.contains("## `payrun apply`"), "{commands}");
     assert!(
-        commands.contains("| `--total` | `Int` | `100` |"),
+        commands.contains("| `--total` | `Int` | `100` | The run's pay, in cents |")
+            && commands.contains("- `payrun apply`: Apply a total to a pay run"),
         "{commands}"
     );
     assert!(
-        commands.contains("| `note` | `text` | - | `--note` |"),
+        commands.contains("| `note` | `text` | - | `--note` | Why the total changes |"),
         "{commands}"
     );
     let help = read(&output, "cli/docs/help.txt");
     assert!(help.contains("Condition: total > 0"), "{help}");
+    for needle in [
+        "  <run> PayRunType  The pay run to change\n",
+        "  <run> PayRunType  The pay run's ID\n",
+        "  --total <Int> (default: 100)  The run's pay, in cents\n",
+        "  apply  Apply a total to a pay run\n",
+    ] {
+        assert!(help.contains(needle), "{help}");
+    }
     assert!(help.contains("Requires: SubmitPayRun"), "{help}");
     let bash = read(&output, "cli/docs/completions.bash");
     assert!(bash.contains(r#""payrun apply") COMPREPLY"#), "{bash}");

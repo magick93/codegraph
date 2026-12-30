@@ -619,9 +619,8 @@ pub(crate) fn emit_adapter_list_aggregate(
         "    ) -> Result<(Vec<{entity}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
     );
     if ux_sort {
-        // As the cornucopia `list`: the function takes no dynamic ORDER BY
-        // (the SeaORM query handler calls the expanded `list` for a sorted
-        // request).
+        // The function takes no sort: the query handler calls the expanded
+        // `list` for a sorted request, on both providers.
         wln!(code, "        let _ = sort;");
     }
     wln!(

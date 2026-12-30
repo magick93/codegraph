@@ -913,6 +913,7 @@ pub(super) fn class_schema_node(
         access: None,
         annotations: None,
     }
+    .with_summary_of(class.description.as_deref())
 }
 
 /// Build the codelist `SchemaNode` for a mox enum, mirroring the JSON path's

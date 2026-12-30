@@ -197,6 +197,7 @@ pub(super) fn data_schema_node(
         access: None,
         annotations: None,
     }
+    .with_summary_of(data.definition.as_deref())
 }
 
 /// Module-level counter hop removed: condition counts are added to stats

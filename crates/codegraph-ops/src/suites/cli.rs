@@ -473,6 +473,8 @@ fn parse_help_txt(text: &str) -> Vec<DocumentedCommand> {
             "Arguments" => {
                 if let Some((name, ty)) = item.split_once(' ') {
                     let name = name.trim_start_matches('<').trim_end_matches('>');
+                    // Two spaces set the description apart.
+                    let ty = ty.split("  ").next().unwrap_or(ty);
                     command.arguments.push((name.to_string(), ty.to_string()));
                 }
             }
@@ -601,6 +603,24 @@ fn crud_cycle(
         counters.pass("list returns data array");
     } else {
         counters.fail(format!("list exits {code}: {}", out.trim()));
+    }
+
+    // The default table shows the records, not the envelope (issue #1148).
+    let table = [
+        vec![domain, entity, "get", id.as_str()],
+        vec![domain, entity, "list", "--limit", "100", "--columns", "all"],
+    ];
+    for words in table {
+        let (out, code) = cli.call(Auth::Stored, &words, false);
+        if code == 0 && out.contains(&id) {
+            counters.pass(format!("{} shows the record as a table", words[2]));
+        } else {
+            counters.fail(format!(
+                "{} exits {code}, no record {id} in: {}",
+                words[2],
+                tail(&out, 400)
+            ));
+        }
     }
 
     let (_, code) = cli.call(
@@ -789,16 +809,16 @@ Options:
   --state <TicketState> (default: open)
 
 Commands:
-  refund
+  refund  Refund a ticket
 
 usage: app tickets refund <ticketNo> [options]
 
 Arguments:
-  <ticketNo> String
+  <ticketNo> String  The number in the customer's email
 
 Prompts:
   --amount <number> (default: 0)
-  --reason <text>
+  --reason <text>  Why it is refunded
   --confirm <confirm>
 
 Condition: amount > 0

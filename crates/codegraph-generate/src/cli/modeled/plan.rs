@@ -7,6 +7,8 @@
 //! the manifest's, so the tree (and everything generated from it) is
 //! deterministic.
 
+use std::collections::BTreeMap;
+
 use phero_ir::ifml::{
     CommandArgument, CommandOption, CommandOutput, CommandPrompt, EventType, Expression,
     render_expression,
@@ -40,6 +42,10 @@ pub struct CliCommandNode {
     pub arguments: Vec<CommandArgument>,
     pub options: Vec<CommandOption>,
     pub prompts: Vec<CommandPrompt>,
+    /// What an argument, option or prompt is, by its name: its own
+    /// `description:`, else the text of the record field it feeds. An input
+    /// with neither is not listed.
+    pub input_help: BTreeMap<String, String>,
     /// `requires:` on the command, for help text.
     pub requires: Vec<String>,
     /// The command's `if` guard, rendered for help text.
@@ -53,6 +59,12 @@ pub struct CliCommandNode {
 }
 
 impl CliCommandNode {
+    /// What the input `name` is, else its name.
+    #[must_use]
+    pub fn help_of<'a>(&'a self, name: &'a str) -> &'a str {
+        self.input_help.get(name).map_or(name, String::as_str)
+    }
+
     /// The last path segment: the name a user types.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -144,12 +156,28 @@ fn node_for(
         arguments: command.arguments.clone(),
         options: command.options.clone(),
         prompts: command.prompts.clone(),
+        input_help: authored_help(command),
         requires: command.requires.clone(),
         condition: command.condition.as_ref().map(render_expression),
         output,
         run,
         children: Vec::new(),
     }
+}
+
+/// The `description:` of each input that has one, by input name.
+fn authored_help(command: &ManifestCommand) -> BTreeMap<String, String> {
+    let arguments = command.arguments.iter().map(|i| (&i.name, &i.description));
+    let options = command.options.iter().map(|i| (&i.name, &i.description));
+    let prompts = command.prompts.iter().map(|i| (&i.name, &i.description));
+    arguments
+        .chain(options)
+        .chain(prompts)
+        .filter_map(|(name, text)| {
+            let text = text.as_deref()?.trim();
+            (!text.is_empty()).then(|| (name.clone(), text.to_string()))
+        })
+        .collect()
 }
 
 /// The children list of the node at `parent_path`, if that node exists.
@@ -178,7 +206,38 @@ fn attach(roots: &mut [CliCommandNode], node: CliCommandNode) -> Option<CliComma
     }
 }
 
+impl CliCommandNode {
+    /// Drop every handler `keep` refuses, then the subcommands left with
+    /// nothing to run. `false` when the command itself is one of them.
+    fn retain_runs(&mut self, keep: &impl Fn(&[String]) -> bool) -> bool {
+        self.children.retain_mut(|child| child.retain_runs(keep));
+        if !keep(&self.path) {
+            self.run = None;
+        }
+        self.run.is_some() || !self.children.is_empty()
+    }
+
+    fn for_each_mut(&mut self, visit: &mut impl FnMut(&mut Self)) {
+        visit(self);
+        for child in &mut self.children {
+            child.for_each_mut(visit);
+        }
+    }
+}
+
 impl CliCommandPlan {
+    /// Keep only the commands whose handler `keep` accepts, and the groups
+    /// above them.
+    pub(super) fn retain_runs(&mut self, keep: impl Fn(&[String]) -> bool) {
+        self.roots.retain_mut(|root| root.retain_runs(&keep));
+    }
+
+    pub(super) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut CliCommandNode)) {
+        for root in &mut self.roots {
+            root.for_each_mut(&mut visit);
+        }
+    }
+
     /// Rebuild the command tree from the manifest. Commands whose parent
     /// path is absent become roots (upstream always lists parents first, so
     /// this only happens for a hand-built manifest). Problems that the tree

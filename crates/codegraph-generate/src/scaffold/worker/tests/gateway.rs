@@ -142,6 +142,12 @@ webhooks = true
             "{template}: {routed}"
         );
         let plain = render(None, template);
+        // Issue #1155: what `/version` was built from.
+        assert!(
+            plain.contains("option_env!(\"BUILD_GIT_COMMIT\")")
+                && plain.contains("env!(\"BUILD_TIME\")"),
+            "{template}: {plain}"
+        );
         assert!(!plain.contains("domain == \"webhooks\""), "{template}");
         assert!(
             plain.contains(

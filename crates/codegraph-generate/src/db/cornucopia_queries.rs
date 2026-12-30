@@ -10,6 +10,7 @@ use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
 use super::cornucopia_lifecycle_ops::write_lifecycle_ops_queries;
+use super::cornucopia_list_queries::{write_list_queries, write_sorted_list_query};
 use super::cornucopia_row_cols::{RowTail, needs_text_cast, row_col_list, row_hints};
 use crate::ddd::repository_emitter::{
     ChildTableInfo, EntityTree, RepositoryImplEmitter, TreeColumn, include_soft_delete_marker,
@@ -78,6 +79,21 @@ impl EntityGenerator for CornucopiaQueryGenerator {
         };
 
         let mut sql = render_entity_sql(schema_title, domain, config, &tree, &pg_types);
+
+        // `?sort=` (issue #1153): its own query, so the default list keeps
+        // its statement (and the statement function built from it).
+        if tree.has_list {
+            let (_, sort_columns) = crate::ddd::repository_emitter::sort_columns_for_tree(
+                &tree,
+                project,
+                db,
+                config,
+                schema_title,
+                domain,
+            )
+            .await?;
+            write_sorted_list_query(&mut sql, &tree, &pg_types, &sort_columns);
+        }
 
         // `?include=` hydration queries (issue #781 P1, default ON).
         // Only the shapes the plane implements reach here — every other
@@ -749,60 +765,6 @@ fn design_finder_query_name(
     entity_name: &str,
 ) -> String {
     format!("{}_{}", finder.method_name, entity_name)
-}
-
-pub(crate) fn write_list_queries(
-    sql: &mut String,
-    table: &str,
-    entity_name: &str,
-    soft_delete_col: Option<&crate::lifecycle::SoftDeleteMarker>,
-    row_cols: &[&TreeColumn],
-    pg_types: &std::collections::HashMap<String, String>,
-    tree: &EntityTree,
-) {
-    let tail = RowTail::of(tree);
-    let cols = row_col_list(row_cols, pg_types, tail);
-    let hints = row_hints(row_cols, tail);
-    // Issue #999: filters are optional parameters of the list AND the count,
-    // so paging and `total` describe the filtered set.
-    let filters = super::cornucopia_list_filters::list_filter_params(tree);
-    let annotations = super::cornucopia_list_filters::param_annotations(&filters);
-    let list_params = annotations
-        .iter()
-        .cloned()
-        .chain(["offset".to_string(), "page_size".to_string()])
-        .collect::<Vec<_>>()
-        .join(", ");
-    let count_params = if annotations.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", annotations.join(", "))
-    };
-
-    // Rows of one transaction share `created_at`, so `id` ends the order:
-    // without it tied rows repeat on or vanish from pages (issue #1144).
-    for (suffix, include_deleted) in [("", false), ("_including_deleted", true)] {
-        let marker = if include_deleted {
-            None
-        } else {
-            soft_delete_col
-        };
-        let where_clause = super::cornucopia_list_filters::list_where_clause(marker, &filters);
-        sql.push_str(&format!(
-            "--! list_{entity_name}{suffix} ({list_params}) : ({hints})\n\
-             --- List {entity_name} records.\n\
-             SELECT {cols}\n\
-             FROM {table}{where_clause}\n\
-             ORDER BY \"created_at\" DESC, \"id\" DESC\n\
-             LIMIT :page_size OFFSET :offset;\n\n",
-        ));
-        sql.push_str(&format!(
-            "--! count_{entity_name}{suffix}{count_params} : (count)\n\
-             --- Count of {entity_name} records.\n\
-             SELECT COUNT(*) AS \"count\"\n\
-             FROM {table}{where_clause};\n\n",
-        ));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

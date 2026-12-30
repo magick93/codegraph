@@ -20,6 +20,11 @@ pub const MOX_CLASS_KIND: &str = "mox_class_kind";
 /// `ClassKind::Register`, wire-contract rule 16).
 pub const MOX_CLASS_KIND_REGISTER: &str = "register";
 
+/// `custom_annotations` key of a schema's summary: the first sentence of its
+/// description, stored only when [`SchemaNode::description`] (one source
+/// line, also the SQL column comments of applied migrations) cuts it short.
+pub const SCHEMA_SUMMARY: &str = "summary";
+
 /// Per-definition visibility (issue #279, the Morphir access flag).
 /// `None` = undeclared (unchanged behavior — generation treats the
 /// definition exactly as before).
@@ -110,6 +115,28 @@ impl SchemaNode {
         self.table_name = None;
         if !stored.is_empty() && stored != self.pg_table_name() {
             self.table_name = Some(stored);
+        }
+        self
+    }
+
+    /// What the schema is, in one sentence: the text people read in help.
+    /// `None` when the model does not describe it.
+    pub fn summary(&self) -> Option<String> {
+        match self.custom_annotations.get(SCHEMA_SUMMARY) {
+            Some(serde_json::Value::String(summary)) => Some(summary.clone()),
+            _ => codegraph_naming::first_sentence(self.description.as_deref()?),
+        }
+    }
+
+    /// Record the summary of `authored`, the description as the model writes
+    /// it (see [`SCHEMA_SUMMARY`]).
+    pub fn with_summary_of(mut self, authored: Option<&str>) -> Self {
+        let summary = authored.and_then(codegraph_naming::first_sentence);
+        if let Some(summary) = summary.filter(|s| Some(s) != self.summary().as_ref()) {
+            self.custom_annotations.insert(
+                SCHEMA_SUMMARY.to_string(),
+                serde_json::Value::String(summary),
+            );
         }
         self
     }

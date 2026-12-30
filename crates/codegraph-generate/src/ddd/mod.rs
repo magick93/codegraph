@@ -13,6 +13,7 @@ mod cornucopia_repo_hydrate;
 pub mod cornucopia_repo_include;
 mod cornucopia_repo_lifecycle_ops;
 mod cornucopia_repo_lineage;
+mod cornucopia_repo_list;
 mod cornucopia_repo_sql;
 pub mod decisions;
 pub(crate) mod decisions_typed;

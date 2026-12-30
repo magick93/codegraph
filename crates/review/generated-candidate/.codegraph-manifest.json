@@ -47,6 +47,7 @@
     "cli/src/commands/rsvp/rsvp.rs",
     "cli/src/config.rs",
     "cli/src/credentials.rs",
+    "cli/src/listing.rs",
     "cli/src/main.rs",
     "cli/src/output.rs",
     "cli/src/session.rs",

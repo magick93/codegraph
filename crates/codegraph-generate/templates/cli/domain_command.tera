@@ -7,17 +7,17 @@ use crate::client::ApiClient;
 use crate::output::OutputFormat;
 {% for entity in entities %}
 pub mod {{ entity.module_name }};
-{% endfor %}
+{%- endfor %}
 
 #[derive(Subcommand)]
 pub enum {{ domain | pascal_case }}Command {
-{% for entity in entities %}
-    /// Manage {{ entity.entity_name | snake_case }}s
+{%- for entity in entities %}
+    /// {{ entity.about }}
     {{ entity.entity_name }} {
         #[command(subcommand)]
         command: {{ entity.module_name }}::{{ entity.entity_name }}Command,
     },
-{% endfor %}
+{%- endfor %}
 }
 
 pub async fn execute(
@@ -26,10 +26,10 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-{% for entity in entities %}
+{%- for entity in entities %}
         {{ domain | pascal_case }}Command::{{ entity.entity_name }} { command } => {
             {{ entity.module_name }}::execute(command, client, format).await
         }
-{% endfor %}
+{%- endfor %}
     }
 }

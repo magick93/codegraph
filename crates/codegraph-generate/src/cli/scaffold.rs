@@ -6,6 +6,7 @@ use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
 use crate::GenerationEntry;
+use crate::cli::surface::domain_surfaces;
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{GeneratedFile, GlobalGenerator, GlobalGeneratorKind};
@@ -23,19 +24,24 @@ pub struct CliScaffoldContext {
     /// domain commands. Empty without IFML commands.
     pub modeled_roots: Vec<super::modeled::ModeledRoot>,
     pub domains: Vec<CliScaffoldDomain>,
+    pub uses: CliUses,
+}
+
+/// Which helpers the entity commands call: an unused one is a dead-code
+/// warning in the CLI binary.
+#[derive(Debug, Default, Serialize)]
+pub struct CliUses {
+    pub entities: bool,
+    pub list: bool,
+    pub search: bool,
+    pub create: bool,
+    pub update: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CliScaffoldDomain {
     pub name: String,
     pub label: String,
-    pub entities: Vec<CliScaffoldEntity>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CliScaffoldEntity {
-    pub name: String,
-    pub module_name: String,
 }
 
 pub struct CliScaffoldGenerator {
@@ -74,49 +80,42 @@ impl GlobalGenerator for CliScaffoldGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let mut domain_entity_map: std::collections::HashMap<String, Vec<CliScaffoldEntity>> =
-            std::collections::HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-
-        for entry in generation_order {
-            let stripped = config.defaults.strip_suffix(&entry.schema_title);
-            let module_name = codegraph_naming::to_snake_case(&stripped);
-            if !seen.insert((entry.domain.clone(), module_name.clone())) {
+        let mut domains = Vec::new();
+        let mut uses = CliUses::default();
+        let ordered: std::collections::BTreeMap<_, _> = config.domains.iter().collect();
+        for (name, entry) in ordered {
+            let titles: Vec<String> = generation_order
+                .iter()
+                .filter(|e| &e.domain == name)
+                .map(|e| e.schema_title.clone())
+                .collect();
+            let surfaces = domain_surfaces(db, config, project, name, &titles).await?;
+            if surfaces.is_empty() {
                 continue;
             }
-            domain_entity_map
-                .entry(entry.domain.clone())
-                .or_default()
-                .push(CliScaffoldEntity {
-                    module_name,
-                    name: stripped,
-                });
+            uses.entities = true;
+            uses.list |= surfaces.iter().any(|s| s.has_list);
+            uses.search |= surfaces.iter().any(|s| s.has_fts);
+            uses.create |= surfaces.iter().any(|s| s.has_create);
+            uses.update |= surfaces.iter().any(|s| s.has_update);
+            domains.push(CliScaffoldDomain {
+                name: name.clone(),
+                label: entry.label.clone(),
+            });
         }
-
-        let mut domains: Vec<CliScaffoldDomain> = config
-            .domains
-            .iter()
-            .filter_map(|(name, entry)| {
-                let entities = domain_entity_map.remove(name.as_str())?;
-                Some(CliScaffoldDomain {
-                    name: name.clone(),
-                    label: entry.label.clone(),
-                    entities,
-                })
-            })
-            .collect();
-        domains.sort_by(|a, b| a.name.cmp(&b.name));
 
         let ctx = CliScaffoldContext {
             app_name: project.identity.app_name.clone(),
             env_prefix: env_prefix(&project.identity.app_name),
-            default_url: "http://localhost:3000".to_string(),
+            default_url: project.cli_default_url(),
             modeled_roots: if self.modeled_commands {
-                super::modeled::generator::modeled_roots(db).await?
+                super::modeled::generator::modeled_roots(db, config, generation_order, project)
+                    .await?
             } else {
                 Vec::new()
             },
             domains,
+            uses,
         };
 
         let mut files = Vec::new();
@@ -173,6 +172,13 @@ impl GlobalGenerator for CliScaffoldGenerator {
             path: self.output_dir.join("cli").join("src").join("util.rs"),
             content: util_rs,
         });
+
+        if ctx.uses.list {
+            files.push(GeneratedFile {
+                path: self.output_dir.join("cli").join("src").join("listing.rs"),
+                content: render_template_with_project(tera, "cli/listing.tera", &ctx, project)?,
+            });
+        }
 
         let commands_mod =
             render_template_with_project(tera, "cli/commands_mod.tera", &ctx, project)?;

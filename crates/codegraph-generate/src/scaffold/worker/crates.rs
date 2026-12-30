@@ -259,6 +259,7 @@ pub(super) fn gateway_crate_files(
 ) -> Result<Vec<GeneratedFile>> {
     [
         ("scaffold/gateway_cargo_toml.tera", "Cargo.toml"),
+        ("scaffold/worker_build_rs.tera", "build.rs"),
         ("scaffold/gateway_main.tera", "src/main.rs"),
         ("scaffold/gateway_lib.tera", "src/lib.rs"),
         ("scaffold/gateway_cors.tera", "src/cors.rs"),
@@ -282,6 +283,7 @@ pub(super) fn worker_crate_files(
         |template: &str, file: &str| rendered(tera, project, template, domain, base.join(file));
     let mut files = vec![
         render("scaffold/worker_cargo_toml.tera", "Cargo.toml")?,
+        render("scaffold/worker_build_rs.tera", "build.rs")?,
         render("scaffold/worker_main.tera", "src/main.rs")?,
         render("scaffold/worker_lib.tera", "src/lib.rs")?,
         render("scaffold/worker.tera", "src/worker.rs")?,
