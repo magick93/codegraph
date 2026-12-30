@@ -3760,7 +3760,7 @@ generated-code traits: consumers branch on `TransportCapabilities`.
   byte-identical. `worker_wrangler.tera` emits `[[queues.producers]]` per CF
   channel and the owner's `[[queues.consumers]]` with `max_retries` (the
   at-least-once default) and `dead_letter_queue = "{queue}-dlq"`
-  (`scaffold/worker.rs::attach_cf_event_queues`). Docs: AsyncAPI
+  (`scaffold/worker/domain.rs::attach_cf_event_queues`). Docs: AsyncAPI
   `x-cloudflare-queues {queue, binding}`, `events.md` transport column
   `cloudflare-queues`.
 - **Producer**: the transactional producer stays pgmq-only (a Cloudflare
@@ -3815,7 +3815,7 @@ component coverage — the second warns, the first is hard).
   readback deserializes + sorts by `source_path`
   (`ingestor/nodes_deploy.rs`, `querier/deploy.rs`).
 - **Derivation** (workers scaffold,
-  `codegraph-generate/src/scaffold/worker.rs`): `DeployShape` resolves the
+  `codegraph-generate/src/scaffold/worker/deploy.rs`): `DeployShape` resolves the
   first `cloudflareWorkers` profile → its first deployment → that
   application; absent/unresolvable = pure config behavior (flag-off
   identity). Component ↔ worker bridges BY NAME (a domain-named api/worker
@@ -3834,7 +3834,7 @@ component coverage — the second warns, the first is hard).
   (conversion/hard-error/cache-input semantics), the grafeo round-trip
   tests in `querier/deploy.rs`, the doctor cross-check tests in
   `init_tests.rs`, and the scaffold derivation tests in
-  `scaffold/worker.rs`.
+  `scaffold/worker/`.
 - **Workerd parity** (from the first full consumer run — hr-platform never
   exercised these): the gateway carries a CORS layer under the monolith's
   `CORS_ALLOWED_ORIGINS` contract (dependency-free `gateway/src/cors.rs`,
@@ -7665,7 +7665,7 @@ output change — THREE whole-tree canaries were re-blessed
 (`ux_rules_pre_feature_tree.sha256`, `forms_pre_feature_tree.sha256`, and
 `policy_rls_tests__flag_off_full_output_hashes.snap`), and each diff is
 exactly one `src/error.rs` hash: the monolith app, each worker, and the
-gateway crate (`scaffold/worker.rs` renders it too). No other file moves.
+gateway crate (`scaffold/worker/` renders it too). No other file moves.
 
 **The media contract is NESTING-aware (issue #713)**: the path data is
 resolved ONCE at plan-build time onto `MediaFieldPlan`
@@ -9219,7 +9219,7 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   (`query_typed`, `query_typed_one`, `query_typed_opt`, `execute_typed`) with
   an explicit `tokio_postgres::types::Type` per parameter; statements with
   none pass `&[]` (not `simple_query`, which changes row and count shapes).
-  `worker_templates_send_hand_written_sql_typed` in `scaffold/worker.rs`
+  `worker_templates_send_hand_written_sql_typed` in `scaffold/worker/`
   lints the templates.
 - **cornucopia SQL** goes typed through `generic_client.tera`
   (`typed::plan` + `PARAM_TYPES`). The table comes from the
@@ -10936,7 +10936,7 @@ native `cargo check` cannot see this class.
   `uncovered_domain_worker_has_no_dispatch_surface`
   (`profile_smoke_tests` — multi-domain fixture, one covered) +
   `integration_dispatch_flag_rides_push_covered_domains`
-  (`scaffold/worker.rs` unit tests).
+  (`scaffold/worker/` unit tests).
 - **Dispatcher legs** (`integration/dispatcher.tera`): SeaORM
   `DatabaseConnection` (monolith) vs cornucopia `ClientSource` +
   `GenericClient` raw SQL (cornucopia); reqwest native vs `worker::Fetch`
