@@ -9,7 +9,7 @@
 use codegraph_config::DomainConfig;
 use codegraph_core::class_title::names_title;
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::{PropertyNode, resolve_field};
+use codegraph_core::types::{PropertyNode, SchemaNode, resolve_field};
 use codegraph_naming::{plural, to_kebab_case, to_words};
 use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
@@ -247,6 +247,9 @@ pub struct CliEntity {
     /// `create`'s fields only JSON can give, and the required ones of them.
     pub create_json_only: Vec<String>,
     pub create_json_required: Vec<String>,
+    /// The JSON key of the record's own business id: `create` makes one up
+    /// when it is not given.
+    pub own_id_key: Option<String>,
     /// The JSON key the nearest parent's id also fills.
     pub parent_key: Option<String>,
     pub update_fields: Vec<CliField>,
@@ -279,6 +282,7 @@ impl CliEntity {
         let request = RequestFields {
             db,
             project,
+            schema: &entity.schema,
             props: &props,
             dto: &dto,
         };
@@ -290,6 +294,16 @@ impl CliEntity {
         let parent_key = parent_column.map(|column| request.wire(column));
         let parent_key = parent_key.filter(|key| create.iter().any(|f| &f.key == key));
         create.retain(|f| Some(&f.key) != parent_key.as_ref());
+        let own_id_key = own_id_field(&props)
+            .map(|field| request.wire(&field))
+            .filter(|key| create.iter().any(|f| &f.key == key && f.kind == "uuid"));
+        for field in create
+            .iter_mut()
+            .filter(|f| Some(&f.key) == own_id_key.as_ref())
+        {
+            field.required = false;
+            field.help.push_str(" (default: a new one)");
+        }
         let (create_json, create_flags): (Vec<_>, Vec<_>) =
             create.into_iter().partition(|f| f.kind == "json");
 
@@ -310,6 +324,7 @@ impl CliEntity {
                 .collect(),
             flag_count: create_flags.len() + usize::from(parent_key.is_some()),
             create_flags,
+            own_id_key,
             parent_key,
             update_fields: request.collect(&dto.immutable_fields, &[]).await,
             filters: request.filters(&filter_fields, &surface.parents).await,
@@ -331,6 +346,7 @@ impl CliEntity {
 struct RequestFields<'a> {
     db: &'a dyn GraphQuerier,
     project: &'a ProjectConfig,
+    schema: &'a SchemaNode,
     props: &'a [PropertyNode],
     dto: &'a DtoContext,
 }
@@ -396,7 +412,10 @@ impl RequestFields<'_> {
                 values,
                 list: field.is_array,
                 required: field.is_required,
-                help: help_or_words(&field.description, name),
+                help: self
+                    .property(name)
+                    .and_then(|p| self.schema.field_summary(p))
+                    .unwrap_or_else(|| help_or_words(&field.description, name)),
             });
         }
         for child in self.dto.child_dtos.iter().filter(|c| !c.is_media) {
@@ -446,6 +465,17 @@ impl RequestFields<'_> {
         }
         out
     }
+}
+
+/// The request field of the record's own business id: the class's sole `id`
+/// feature, unless it names another record.
+fn own_id_field(props: &[PropertyNode]) -> Option<String> {
+    let column = crate::db::ddl::sole_identity_column(props)?;
+    props
+        .iter()
+        .find(|p| p.is_id && p.pg_column_name() == column)
+        .filter(|p| p.effective_kind() != Some(RefClassificationKind::EntityReference))
+        .map(|p| resolve_field(p).rust_field_name)
 }
 
 fn bare(field: &str) -> &str {
@@ -542,10 +572,11 @@ impl CliColumns {
             })
             .filter(|key| all.contains(key))
             .collect();
-        let default = if modeled.is_empty() {
-            // `id` first: `get`, `update` and `delete` take it.
-            let mut columns = vec!["id".to_string()];
-            columns.extend(
+        // `id` first, whatever the list names: `get`, `update` and `delete`
+        // take it.
+        let mut default = vec!["id".to_string()];
+        if modeled.is_empty() {
+            default.extend(
                 page.ordered()
                     .into_iter()
                     .filter(|f| {
@@ -557,10 +588,9 @@ impl CliColumns {
                     .filter(|key| key != "id" && all.contains(key))
                     .take(DEFAULT_COLUMNS - 1),
             );
-            columns
         } else {
-            modeled
-        };
+            default.extend(modeled.into_iter().filter(|key| key != "id"));
+        }
         Ok(Self {
             default,
             all,
@@ -602,11 +632,16 @@ pub(crate) async fn table_columns(
     domain: &str,
     title: &str,
 ) -> Result<Vec<String>> {
+    let schema = db
+        .get_schema_in_domain(title, domain)
+        .await?
+        .ok_or_else(|| crate::error::Error::SchemaNotFound(title.to_string()))?;
     let props = db.get_properties_in_domain(title, domain).await?;
     let dto = build_dto_context(db, title, domain, config).await?;
     let request = RequestFields {
         db,
         project,
+        schema: &schema,
         props: &props,
         dto: &dto,
     };

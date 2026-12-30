@@ -9,11 +9,13 @@
 //! connect lifecycle (issue #996): `login --with-key-stdin` → `whoami` →
 //! `profile list` → `keys create/list/revoke` (the revoked key exits 3) →
 //! domain CRUD and modeled commands on the stored key → `logout` (exits 3
-//! after).
+//! after). What a command prints with `--output json` must parse.
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
+
+use serde_json::Value;
 
 use crate::config::OpsConfig;
 use crate::error::{OpsError, OpsResult};
@@ -92,6 +94,13 @@ struct CliRunner {
     url: String,
     home: ScratchHome,
     env_prefix: String,
+}
+
+/// What a command printed with `--output json`.
+struct JsonAnswer {
+    out: Value,
+    err: Value,
+    code: i32,
 }
 
 /// A home directory removed when the suite ends.
@@ -182,6 +191,35 @@ impl CliRunner {
         (out, err, code)
     }
 
+    /// Run with `--output json`. What it prints must parse: stdout always, and
+    /// stderr when it fails.
+    fn json(&self, counters: &mut CliCounters, args: &[&str], stdin: Option<&str>) -> JsonAnswer {
+        let (out, err, code) = self.run(Auth::Stored, args, true, stdin);
+        let mut parse = |stream: &str, text: &str| {
+            serde_json::from_str(text).unwrap_or_else(|_| {
+                counters.fail(format!(
+                    "`{}` with --output json prints no JSON on {stream}: {}",
+                    args.join(" "),
+                    tail(text.trim(), 400)
+                ));
+                Value::Null
+            })
+        };
+        JsonAnswer {
+            out: if code == 0 || !out.is_empty() {
+                parse("stdout", &out)
+            } else {
+                Value::Null
+            },
+            err: if code == 0 {
+                Value::Null
+            } else {
+                parse("stderr", &err)
+            },
+            code,
+        }
+    }
+
     /// `run` with stdout and stderr combined.
     fn call(&self, auth: Auth<'_>, args: &[&str], json_output: bool) -> (String, i32) {
         let (out, err, code) = self.run(auth, args, json_output, None);
@@ -263,8 +301,8 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
     } else {
         counters.fail(format!("--version unexpected: {}", version_out.trim()));
     }
-    let (_, code) = cli.call(Auth::Stored, &["version"], false);
-    if code == 0 {
+    let version = cli.json(&mut counters, &["version"], None);
+    if version.code == 0 && version.out["client"]["version"].is_string() {
         counters.pass("version");
     } else {
         counters.fail("version");
@@ -297,33 +335,39 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
         Some((
             domain_from_entity(&smoke.entity)?,
             entity_from_path(&smoke.entity)?,
-            smoke.create_body.as_str(),
+            super::api::smoke_body(smoke),
         ))
     }) {
         Some((domain, entity, body)) => {
             output::section("CRUD lifecycle");
-            crud_cycle(&mut counters, &cli, domain, entity, body);
+            crud_cycle(&mut counters, &cli, domain, entity, &body);
+            output::section("Bulk create");
+            bulk_create(&mut counters, &cli, domain, entity, &body);
             output::section("Error handling");
-            let (_, code) = cli.call(
-                Auth::Stored,
+            let missing = cli.json(&mut counters, &[domain, entity, "get", NO_SUCH_ID], None);
+            expect_code(&mut counters, "a missing id", missing.code, 5);
+            let invalid = cli.json(
+                &mut counters,
+                &[domain, entity, "create", "--json", "not-valid-json"],
+                None,
+            );
+            expect_code(&mut counters, "invalid JSON input", invalid.code, 2);
+            let refused = cli.json(
+                &mut counters,
                 &[
                     domain,
                     entity,
-                    "get",
-                    "00000000-0000-0000-0000-000000000000",
+                    "create",
+                    "--json",
+                    r#"{"testkit_no_such_field":1}"#,
                 ],
-                true,
+                None,
             );
-            expect_code(&mut counters, "a missing id", code, 5);
-            let (_, code) = cli.call(
-                Auth::Stored,
-                &[domain, entity, "create", "--json", "not-valid-json"],
-                true,
-            );
-            if code != 0 {
-                counters.pass("rejects invalid JSON input");
+            expect_code(&mut counters, "a refused create", refused.code, 6);
+            if refused.err["error"]["message"].is_string() {
+                counters.pass("a refused create says why in JSON");
             } else {
-                counters.fail("should reject invalid JSON");
+                counters.fail(format!("a refused create answers {}", refused.err));
             }
         }
         None => output::info("no smoke entity with a domain — skipping CRUD lifecycle"),
@@ -341,8 +385,8 @@ pub async fn run_cli(config: &OpsConfig, args: &CliArgs) -> OpsResult<()> {
 
     // 6. Sign out: the stored key is gone.
     output::section("Sign out");
-    let (_, code) = cli.call(Auth::Stored, &["logout"], false);
-    expect_code(&mut counters, "logout", code, 0);
+    let logout = cli.json(&mut counters, &["logout"], None);
+    expect_code(&mut counters, "logout", logout.code, 0);
     let (_, code) = cli.call(Auth::Stored, &["whoami"], false);
     expect_code(&mut counters, "whoami after logout", code, 3);
 
@@ -360,29 +404,18 @@ fn expect_code(counters: &mut CliCounters, what: &str, code: i32, expected: i32)
 /// login → whoami → profile list → a malformed key → keys create/list →
 /// the new key works → revoke → the revoked key exits 3.
 fn connect_lifecycle(counters: &mut CliCounters, cli: &CliRunner, key: &str) {
-    let (_, err, code) = cli.run(
-        Auth::Stored,
-        &["login", "--with-key-stdin"],
-        false,
-        Some(key),
-    );
-    if code == 0 {
+    let login = cli.json(counters, &["login", "--with-key-stdin"], Some(key));
+    if login.code == 0 {
         counters.pass("login --with-key-stdin");
     } else {
-        counters.fail(format!("login exits {code}: {}", err.trim()));
+        counters.fail(format!("login exits {}: {}", login.code, login.err));
         return;
     }
-    let (out, code) = cli.call(Auth::Stored, &["whoami"], true);
-    let identity = serde_json::from_str::<serde_json::Value>(&out).ok();
-    if code == 0
-        && identity
-            .as_ref()
-            .and_then(|v| v.get("organization_id"))
-            .is_some()
-    {
+    let identity = cli.json(counters, &["whoami"], None);
+    if identity.code == 0 && identity.out.get("organization_id").is_some() {
         counters.pass("whoami on the stored key");
     } else {
-        counters.fail(format!("whoami exits {code}: {}", out.trim()));
+        counters.fail(format!("whoami exits {}: {}", identity.code, identity.out));
     }
     let (out, code) = cli.call(Auth::Stored, &["profile", "list"], false);
     if code == 0 && out.contains("default") {
@@ -398,34 +431,35 @@ fn connect_lifecycle(counters: &mut CliCounters, cli: &CliRunner, key: &str) {
     );
     expect_code(counters, "login with a malformed key", code, 2);
 
-    let (out, code) = cli.call(
-        Auth::Stored,
+    let created = cli.json(
+        counters,
         &["keys", "create", "--name", "testkit-cli", "--scope", "*"],
-        true,
+        None,
     );
-    let created = serde_json::from_str::<serde_json::Value>(&out).ok();
-    let minted = created.as_ref().and_then(|v| {
-        Some((
-            v.get("id")?.as_str()?.to_string(),
-            v.get("key")?.as_str()?.to_string(),
-        ))
-    });
-    let Some((id, minted)) = minted.filter(|_| code == 0) else {
-        counters.fail(format!("keys create exits {code}: {}", out.trim()));
+    let (Some(id), Some(minted), 0) = (
+        created.out["id"].as_str(),
+        created.out["key"].as_str(),
+        created.code,
+    ) else {
+        counters.fail(format!(
+            "keys create exits {}: {}",
+            created.code, created.err
+        ));
         return;
     };
     counters.pass("keys create prints the key once");
-    let (out, code) = cli.call(Auth::Stored, &["keys", "list"], true);
-    if code == 0 && out.contains(&id) && !out.contains(&minted) {
+    let listed = cli.json(counters, &["keys", "list"], None);
+    let text = listed.out.to_string();
+    if listed.code == 0 && text.contains(id) && !text.contains(minted) {
         counters.pass("keys list shows the key, never its plaintext");
     } else {
-        counters.fail(format!("keys list exits {code}: {}", out.trim()));
+        counters.fail(format!("keys list exits {}: {text}", listed.code));
     }
-    let (_, code) = cli.call(Auth::Key(&minted), &["whoami"], false);
+    let (_, code) = cli.call(Auth::Key(minted), &["whoami"], false);
     expect_code(counters, "whoami on the minted key", code, 0);
-    let (_, code) = cli.call(Auth::Stored, &["keys", "revoke", &id], false);
-    expect_code(counters, "keys revoke", code, 0);
-    let (_, code) = cli.call(Auth::Key(&minted), &["whoami"], false);
+    let revoked = cli.json(counters, &["keys", "revoke", id], None);
+    expect_code(counters, "keys revoke", revoked.code, 0);
+    let (_, code) = cli.call(Auth::Key(minted), &["whoami"], false);
     expect_code(counters, "the revoked key", code, 3);
 }
 
@@ -497,7 +531,7 @@ fn placeholder(ty: &str) -> Option<&'static str> {
         "String" | "Text" => Some("testkit"),
         "Int" | "Integer" | "Long" | "Float" | "Double" | "Decimal" | "Number" | "Bool"
         | "Boolean" | "Date" | "DateTime" => None,
-        _ => Some("00000000-0000-0000-0000-000000000000"),
+        _ => Some(NO_SUCH_ID),
     }
 }
 
@@ -567,6 +601,9 @@ fn finish(config: &OpsConfig, counters: CliCounters) -> OpsResult<()> {
     Ok(())
 }
 
+/// An id no record has.
+const NO_SUCH_ID: &str = "00000000-0000-0000-0000-000000000000";
+
 /// CRUD lifecycle for one entity on the stored key: create → get → list →
 /// delete → get-after-delete (exits 5).
 fn crud_cycle(
@@ -576,39 +613,40 @@ fn crud_cycle(
     entity: &str,
     create_body: &str,
 ) {
-    let (out, code) = cli.call(
-        Auth::Stored,
+    let created = cli.json(
+        counters,
         &[domain, entity, "create", "--json", create_body],
-        true,
+        None,
     );
-    let Some(id) = extract_id(&out).filter(|_| code == 0) else {
-        counters.fail(format!("create exits {code}: {}", out.trim()));
+    let Some(id) = record_id(&created.out).filter(|_| created.code == 0) else {
+        counters.fail(format!("create exits {}: {}", created.code, created.err));
         return;
     };
     counters.pass("create");
 
-    let (out, code) = cli.call(Auth::Stored, &[domain, entity, "get", id.as_str()], true);
-    if code == 0 && extract_id(&out).as_deref() == Some(id.as_str()) {
+    let got = cli.json(counters, &[domain, entity, "get", &id], None);
+    if got.code == 0 && record_id(&got.out).as_ref() == Some(&id) {
         counters.pass("get by id");
     } else {
         counters.fail("get by id");
     }
 
-    let (out, code) = cli.call(
-        Auth::Stored,
+    let listed = cli.json(
+        counters,
         &[domain, entity, "list", "--page-size", "10"],
-        true,
+        None,
     );
-    if code == 0 && data_is_array(&out) {
+    if listed.code == 0 && listed.out["data"].is_array() {
         counters.pass("list returns data array");
     } else {
-        counters.fail(format!("list exits {code}: {}", out.trim()));
+        counters.fail(format!("list exits {}: {}", listed.code, listed.err));
     }
 
-    // The default table shows the records, not the envelope (issue #1148).
+    // The default table shows the records with the id `delete` takes, not
+    // the envelope (issues #1148, #1159).
     let table = [
         vec![domain, entity, "get", id.as_str()],
-        vec![domain, entity, "list", "--limit", "100", "--columns", "all"],
+        vec![domain, entity, "list", "--limit", "100"],
     ];
     for words in table {
         let (out, code) = cli.call(Auth::Stored, &words, false);
@@ -623,14 +661,49 @@ fn crud_cycle(
         }
     }
 
-    let (_, code) = cli.call(
-        Auth::Stored,
-        &[domain, entity, "delete", id.as_str()],
-        false,
+    let deleted = cli.json(counters, &[domain, entity, "delete", &id], None);
+    expect_code(counters, "delete", deleted.code, 0);
+    if deleted.out["deleted"] != Value::String(id.clone()) {
+        counters.fail(format!("delete answers {}", deleted.out));
+    }
+    let gone = cli.json(counters, &[domain, entity, "get", &id], None);
+    expect_code(counters, "get after delete", gone.code, 5);
+}
+
+/// `bulk-create` with the smoke body twice: a unique value in it makes the
+/// API refuse the second. The exit code must say what the result says, 0 or
+/// 8. The created records are deleted again.
+fn bulk_create(
+    counters: &mut CliCounters,
+    cli: &CliRunner,
+    domain: &str,
+    entity: &str,
+    create_body: &str,
+) {
+    let items = format!("[{create_body},{create_body}]");
+    let bulk = cli.json(
+        counters,
+        &[domain, entity, "bulk-create", "--json", &items],
+        None,
     );
-    expect_code(counters, "delete", code, 0);
-    let (_, code) = cli.call(Auth::Stored, &[domain, entity, "get", id.as_str()], true);
-    expect_code(counters, "get after delete", code, 5);
+    let count = |key: &str| bulk.out[key].as_array().map(Vec::len);
+    let (Some(created), Some(failed)) = (count("success"), count("failed")) else {
+        counters.fail(format!("bulk-create exits {}: {}", bulk.code, bulk.err));
+        return;
+    };
+    let expected = if failed == 0 { 0 } else { 8 };
+    expect_code(
+        counters,
+        &format!("bulk-create ({created} created, {failed} refused)"),
+        bulk.code,
+        expected,
+    );
+    for record in bulk.out["success"].as_array().into_iter().flatten() {
+        if let Some(id) = record["id"].as_str() {
+            let deleted = cli.json(counters, &[domain, entity, "delete", id], None);
+            expect_code(counters, "delete of a bulk-created record", deleted.code, 0);
+        }
+    }
 }
 
 /// Locate the generated CLI binary: `{app_dir}/cli/target/{release|debug}/{name}`.
@@ -705,23 +778,9 @@ async fn http_ok(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Extract `data.id` from a JSON envelope string like
-/// `{"data": {"id": "uuid", ...}, "meta": ...}`.
-fn extract_id(envelope: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(envelope).ok()?;
-    value
-        .get("data")?
-        .get("id")?
-        .as_str()
-        .map(|s| s.to_string())
-}
-
-/// True when the envelope's `data` member is an array (list responses).
-fn data_is_array(envelope: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(envelope)
-        .ok()
-        .and_then(|v| v.get("data").map(|d| d.is_array()))
-        .unwrap_or(false)
+/// `data.id` of an answer such as `{"data": {"id": "uuid", …}, "meta": …}`.
+fn record_id(envelope: &Value) -> Option<String> {
+    Some(envelope["data"]["id"].as_str()?.to_string())
 }
 
 /// First path segment of an entity route, e.g. `recruiting/candidate` →
@@ -762,27 +821,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extract_id_from_envelope() {
+    fn a_record_id_is_read_from_the_envelope() {
+        let id = |json: Value| record_id(&json);
         assert_eq!(
-            extract_id(r#"{"data": {"id": "abc-123", "name": "x"}, "meta": {}}"#).as_deref(),
+            id(serde_json::json!({ "data": { "id": "abc-123" }, "meta": {} })).as_deref(),
             Some("abc-123")
         );
-    }
-
-    #[test]
-    fn extract_id_missing_or_malformed() {
-        assert_eq!(extract_id(r#"{"data": {"name": "x"}}"#), None);
-        assert_eq!(extract_id(r#"{"data": {"id": 5}}"#), None);
-        assert_eq!(extract_id("not json"), None);
-        assert_eq!(extract_id(""), None);
-    }
-
-    #[test]
-    fn data_is_array_detects_list_responses() {
-        assert!(data_is_array(r#"{"data": []}"#));
-        assert!(data_is_array(r#"{"data": [{"id": "a"}, {"id": "b"}]}"#));
-        assert!(!data_is_array(r#"{"data": {"id": "a"}}"#));
-        assert!(!data_is_array("garbage"));
+        assert_eq!(id(serde_json::json!({ "data": { "id": 5 } })), None);
+        assert_eq!(id(Value::Null), None);
     }
 
     #[test]

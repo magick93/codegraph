@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 libc = "0.2"
 url = "2"
 chrono = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

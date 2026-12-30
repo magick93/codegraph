@@ -360,6 +360,9 @@ async fn ingest_schema_node(
         serde_json::from_value::<Vec<codegraph_core::types::Annotation>>(v.clone()).ok()
     });
 
+    let mut prop_blocks = Vec::new();
+    collect_allof_property_blocks(&entry.schema, loader, uri, &mut prop_blocks);
+
     let node = SchemaNode {
         // Issue #268: $namespace / $id-derived namespace (None keeps the
         // schema namespace-less — byte-identical back-compat).
@@ -396,7 +399,12 @@ async fn ingest_schema_node(
         access,
         annotations,
     }
-    .with_summary_of(entry.schema.get("description").and_then(|v| v.as_str()));
+    .with_summary_of(entry.schema.get("description").and_then(|v| v.as_str()))
+    .with_field_summaries(prop_blocks.iter().flat_map(|(properties, _)| {
+        properties
+            .iter()
+            .map(|(name, prop)| (name.as_str(), prop["description"].as_str()))
+    }));
 
     db.ingest_schema(&node).await.map_err(Error::Graph)?;
     result.schemas_created += 1;

@@ -418,6 +418,8 @@ pub struct OpsSmoke {
     #[serde(default)]
     pub route: Option<String>,
     /// JSON body for the POST create check (can be `{}` for minimal fields).
+    /// `{{uuid}}` becomes a new UUID in every request, for a record with a
+    /// unique business id.
     #[serde(default = "default_smoke_body")]
     pub create_body: String,
 }

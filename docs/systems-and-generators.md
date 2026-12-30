@@ -718,7 +718,7 @@ consumed by the generated testkit (`codegraph-ops` harness). Values support
 | `supabase.dir` / `.health_url` / `.anon_key` / `.service_key` / `.jwt_secret` | — | — | Local Supabase stack (required for `api` AND `e2e`: `run_api` starts it before any DB-touching stage and fails fast when the section is absent). |
 | `capabilities.has_cli` / `.has_ui` / `.has_admin_cli` / `.has_grpc` / `.database_target` / `.persistence_provider` | — | false…/`postgres`/`sea_orm` | Which suites/steps run (mirrors profile). |
 | `hurl.dir` / `.skip` / `.org_id_a` / `.org_id_b` / `.limited_key` | — | `hurl`/`[]`/`…0001`/`…0002`/`false` | hurl contract-test config (+ read-only key for scope-denial tests). |
-| `smoke.entity` / `.route` / `.create_body` | string | — | Entity exercised by the api suite's curl CRUD checks. |
+| `smoke.entity` / `.route` / `.create_body` | string | — | Entity exercised by the api, cli and workers suites. `{{uuid}}` in `create_body` becomes a new UUID in every request, for a record with a unique business id. |
 | `hooks[]` | table[] | `[]` | `{name, exec, args, on}`; `on` ∈ pre_generate, post_generate, post_migrate, pre_e2e, post_e2e, pre_api, post_api, pre_playwright. Failures abort (except post_e2e). |
 | `extensions[]` | table[] | `[]` | `{name, exec, requires_api, args}` — out-of-process test extensions. |
 

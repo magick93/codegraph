@@ -25,6 +25,11 @@ pub const MOX_CLASS_KIND_REGISTER: &str = "register";
 /// line, also the SQL column comments of applied migrations) cuts it short.
 pub const SCHEMA_SUMMARY: &str = "summary";
 
+/// `custom_annotations` key of the fields' summaries: field name to first
+/// sentence, for the descriptions [`crate::types::PropertyNode::description`]
+/// (one source line, like the schema's) cuts short.
+pub const FIELD_SUMMARIES: &str = "field_summaries";
+
 /// Per-definition visibility (issue #279, the Morphir access flag).
 /// `None` = undeclared (unchanged behavior — generation treats the
 /// definition exactly as before).
@@ -136,6 +141,44 @@ impl SchemaNode {
             self.custom_annotations.insert(
                 SCHEMA_SUMMARY.to_string(),
                 serde_json::Value::String(summary),
+            );
+        }
+        self
+    }
+
+    /// What a field of this schema is, in one sentence. `None` when the model
+    /// does not describe it.
+    pub fn field_summary(&self, field: &crate::types::PropertyNode) -> Option<String> {
+        self.custom_annotations
+            .get(FIELD_SUMMARIES)
+            .and_then(|fields| fields.get(&field.name)?.as_str())
+            .map(str::to_string)
+            .or_else(|| codegraph_naming::first_sentence(field.description.as_deref()?))
+    }
+
+    /// Record the summaries of `fields`, each `(name, description as the
+    /// model writes it)`, inherited ones included; the first of a name counts
+    /// (see [`FIELD_SUMMARIES`]).
+    pub fn with_field_summaries<'a>(
+        mut self,
+        fields: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut summaries = serde_json::Map::new();
+        for (name, authored) in fields {
+            let Some(authored) = authored.filter(|_| seen.insert(name)) else {
+                continue;
+            };
+            let kept = codegraph_naming::first_sentence(authored.lines().next().unwrap_or(""));
+            let summary = codegraph_naming::first_sentence(authored);
+            if let Some(summary) = summary.filter(|s| Some(s) != kept.as_ref()) {
+                summaries.insert(name.to_string(), serde_json::Value::String(summary));
+            }
+        }
+        if !summaries.is_empty() {
+            self.custom_annotations.insert(
+                FIELD_SUMMARIES.to_string(),
+                serde_json::Value::Object(summaries),
             );
         }
         self

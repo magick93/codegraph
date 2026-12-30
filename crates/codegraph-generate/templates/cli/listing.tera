@@ -57,7 +57,7 @@ pub struct ListShape {
 }
 
 impl ListShape {
-    fn columns(&self, chosen: &[String]) -> anyhow::Result<Vec<String>> {
+    pub fn columns(&self, chosen: &[String]) -> anyhow::Result<Vec<String>> {
         let own = |columns: &[&str]| columns.iter().map(|c| c.to_string()).collect();
         if chosen.is_empty() {
             return Ok(own(self.columns));

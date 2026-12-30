@@ -92,11 +92,13 @@ fn object(body: Option<Value>) -> anyhow::Result<Map<String, Value>> {
 }
 
 /// `create`'s body: the JSON, with the flags laid over it. `json_only` are
-/// the required fields no flag can give.
+/// the required fields no flag can give. `own_id` is the record's business
+/// id: a new one unless given.
 pub fn create_body(
     json: Option<Value>,
     flags: &[(Field, Vec<String>)],
     json_only: &[&str],
+    own_id: Option<&str>,
 ) -> anyhow::Result<Value> {
     let from_flags = json.is_none();
     let mut body = object(json)?;
@@ -110,6 +112,10 @@ pub fn create_body(
             "{} can only be given as JSON: use --json or --from-file",
             json_only.join(", ")
         )));
+    }
+    if let Some(key) = own_id {
+        body.entry(key)
+            .or_insert_with(|| Value::from(uuid::Uuid::new_v4().to_string()));
     }
     Ok(Value::Object(body))
 }
