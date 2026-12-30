@@ -265,7 +265,11 @@ fn accepted(description: &str, location: &str, schema: Value) -> Value {
         ok(description, schema),
         &[
             ("Location", "string", location),
-            ("Retry-After", "integer", "Seconds to wait before reading it"),
+            (
+                "Retry-After",
+                "integer",
+                "Seconds to wait before reading it",
+            ),
         ],
     )
 }
@@ -339,7 +343,10 @@ fn schemas(compiled: bool) -> Value {
         ("id", json!({ "type": "string", "format": "uuid" })),
         ("caseName", text.clone()),
         ("definitionVersion", text.clone()),
-        ("organizationId", json!({ "type": "string", "format": "uuid" })),
+        (
+            "organizationId",
+            json!({ "type": "string", "format": "uuid" }),
+        ),
         (
             "state",
             json!({
@@ -470,8 +477,7 @@ mod tests {
             references(&document, &mut found);
             for name in found {
                 assert!(
-                    name == "ErrorResponse"
-                        || !document["components"]["schemas"][&name].is_null(),
+                    name == "ErrorResponse" || !document["components"]["schemas"][&name].is_null(),
                     "{name}"
                 );
             }

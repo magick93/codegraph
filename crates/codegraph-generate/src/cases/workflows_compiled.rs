@@ -365,9 +365,9 @@ mod tests {
         assert!(index.contains(
             "type: planEvent(planning.stage), payload: { item, actor: principal.actor }"
         ));
-        assert!(index.contains(
-            "return accepted({ item, path: task.path }, casePath(caseName, id));"
-        ));
+        assert!(
+            index.contains("return accepted({ item, path: task.path }, casePath(caseName, id));")
+        );
         assert!(!index.contains("case-command"));
         assert!(!index.contains("projection"));
         // The gate's view is synthesized from the index (separation of duties
