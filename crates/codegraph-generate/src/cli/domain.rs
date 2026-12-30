@@ -5,25 +5,17 @@ use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
 use serde::Serialize;
 
+use crate::cli::surface::{CliSurface, domain_surfaces};
 use crate::error::Result;
 use crate::render_template_with_project;
 use crate::traits::{DomainGenerator, DomainGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
 
-use crate::api::api_model::resolve_path_segment;
-
 #[derive(Debug, Serialize)]
 pub struct CliDomainContext {
     pub domain: String,
     pub domain_label: String,
-    pub entities: Vec<CliDomainEntity>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CliDomainEntity {
-    pub entity_name: String,
-    pub module_name: String,
-    pub path_segment: String,
+    pub entities: Vec<CliSurface>,
 }
 
 pub struct CliDomainGenerator {
@@ -53,32 +45,15 @@ impl DomainGenerator for CliDomainGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let entity_titles = &crate::plain_enum::titles_with_api(db, domain, entity_titles).await?;
+        let entities = domain_surfaces(db, config, project, domain, entity_titles).await?;
+        if entities.is_empty() {
+            return Ok(Vec::new());
+        }
         let domain_label = config
             .domains
             .get(domain)
             .map(|d| d.label.clone())
             .unwrap_or_else(|| domain.to_string());
-
-        let mut entities = Vec::new();
-        let mut seen_modules = std::collections::HashSet::new();
-
-        for title in entity_titles {
-            if let Ok(Some(schema)) = db.get_schema_in_domain(title, domain).await
-                && !schema.pg_table_name().is_empty()
-                && seen_modules.insert(schema.pg_table_name().clone())
-            {
-                let entity_cfg = config
-                    .domains
-                    .get(domain)
-                    .and_then(|d| d.get_entity_config(title));
-                entities.push(CliDomainEntity {
-                    entity_name: schema.rust_type_name().clone(),
-                    module_name: schema.pg_table_name().clone(),
-                    path_segment: resolve_path_segment(entity_cfg, &schema),
-                });
-            }
-        }
 
         let ctx = CliDomainContext {
             domain: domain.to_string(),

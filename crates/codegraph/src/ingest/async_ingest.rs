@@ -395,7 +395,8 @@ async fn ingest_schema_node(
         custom_annotations,
         access,
         annotations,
-    };
+    }
+    .with_summary_of(entry.schema.get("description").and_then(|v| v.as_str()));
 
     db.ingest_schema(&node).await.map_err(Error::Graph)?;
     result.schemas_created += 1;

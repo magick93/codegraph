@@ -8,16 +8,13 @@ use crate::output::OutputFormat;
 
 pub mod rsvp;
 
-
 #[derive(Subcommand)]
 pub enum RsvpCommand {
-
-    /// Manage rsvps
+    /// An RSVP record referencing an event via a required value-object ref
     Rsvp {
         #[command(subcommand)]
         command: rsvp::RsvpCommand,
     },
-
 }
 
 pub async fn execute(
@@ -26,10 +23,8 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-
         RsvpCommand::Rsvp { command } => {
             rsvp::execute(command, client, format).await
         }
-
     }
 }

@@ -99,6 +99,7 @@ fn run_command(
                 .map(|(n, t)| CommandArgument {
                     name: (*n).into(),
                     type_ref: (*t).into(),
+                    description: None,
                 })
                 .collect(),
             options: Vec::new(),

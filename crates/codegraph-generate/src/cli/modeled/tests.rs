@@ -44,6 +44,7 @@ fn arg(name: &str, type_ref: &str) -> CommandArgument {
     CommandArgument {
         name: name.into(),
         type_ref: type_ref.into(),
+        description: None,
     }
 }
 
@@ -52,6 +53,7 @@ fn opt(name: &str, type_ref: &str) -> CommandOption {
         name: name.into(),
         type_ref: type_ref.into(),
         default: None,
+        description: None,
     }
 }
 
@@ -60,6 +62,7 @@ fn prompt(name: &str, kind: PromptKind) -> CommandPrompt {
         name: name.into(),
         kind,
         default: None,
+        description: None,
     }
 }
 

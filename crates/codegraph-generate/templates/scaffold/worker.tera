@@ -41,7 +41,9 @@ async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "name": "{{ worker_name }}",
         "domain": "{{ name }}",
-        "version": "0.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
+        "git_commit": option_env!("BUILD_GIT_COMMIT"),
+        "build_time": env!("BUILD_TIME"),
     }))
 }
 

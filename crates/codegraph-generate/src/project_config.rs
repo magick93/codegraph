@@ -478,6 +478,9 @@ pub struct ProjectConfig {
     pub integration: IntegrationFlags,
     #[serde(flatten)]
     pub ux: UxConfig,
+    /// Read by the CLI generators, never by a template.
+    #[serde(skip)]
+    pub cli: crate::profile::CliSettings,
 }
 
 fn default_emdash_site_pages_base() -> String {
@@ -489,6 +492,26 @@ fn default_emdash_site_e2e_base() -> String {
 }
 
 impl ProjectConfig {
+    /// The API address the generated CLI uses when nothing names one: the
+    /// profile's, else the development port of the topology's entry point.
+    pub fn cli_default_url(&self) -> String {
+        self.cli.default_url.clone().unwrap_or_else(|| {
+            let port = match self.deployment.deployment_topology {
+                crate::profile::DeploymentTopology::Workers => 8787,
+                crate::profile::DeploymentTopology::Monolith => 3000,
+            };
+            format!("http://localhost:{port}")
+        })
+    }
+
+    /// Whether the generated CLI offers `domain`.
+    pub fn cli_offers(&self, domain: &str) -> bool {
+        self.cli
+            .domains
+            .as_ref()
+            .is_none_or(|domains| domains.iter().any(|d| d == domain))
+    }
+
     /// The API-key authorization configuration of this build (issue #635).
     pub fn api_key_authz(&self) -> ApiKeyAuthz {
         ApiKeyAuthz {

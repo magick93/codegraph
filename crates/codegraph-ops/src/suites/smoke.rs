@@ -218,7 +218,7 @@ async fn http_status(url: &str, method: &str, body: Option<&str>) -> OpsResult<u
 
 /// Fetch a JSON document via `curl -sf`. `Ok(None)` when the endpoint is
 /// unavailable (non-2xx, connection failure, or unparseable body).
-async fn get_json(url: &str) -> OpsResult<Option<serde_json::Value>> {
+pub(crate) async fn get_json(url: &str) -> OpsResult<Option<serde_json::Value>> {
     let output = Command::new("curl")
         .args(["-sf", "--max-time", "30"])
         .arg(url)

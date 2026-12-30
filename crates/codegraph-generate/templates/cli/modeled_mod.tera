@@ -26,7 +26,8 @@ pub struct Ctx<'a> {
 /// non-table `--output` always prints JSON instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rendering {
-{% if uses.table %}    Table,
+{% if uses.table %}    /// The columns to show when the rows are records of the command's entity.
+    Table(&'static [&'static str]),
 {% endif %}{% if uses.details %}    Details,
 {% endif %}{% if uses.raw %}    Raw,
 {% endif %}{% if uses.silent %}    Silent,
@@ -49,7 +50,17 @@ impl Ctx<'_> {
         let response = self.client.request(method, path, Some(&body)).await?;
         let data = response.get("data").cloned().unwrap_or(response);
         match (self.format, rendering) {
-{% if uses.table %}            (OutputFormat::Table, Rendering::Table) => self.format.print(&data),
+{% if uses.table %}            (OutputFormat::Table, Rendering::Table(columns)) => {
+                match data.as_array() {
+                    // Only a record has an `id`; other rows show all they have.
+                    Some(rows) if rows.first().is_some_and(|row| row["id"].is_string()) => {
+                        let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
+                        crate::output::print_rows(rows, &columns);
+                        Ok(())
+                    }
+                    _ => self.format.print(&data),
+                }
+            }
 {% endif %}{% if uses.details %}            (OutputFormat::Table, Rendering::Details) => {
                 print_details(&data);
                 Ok(())

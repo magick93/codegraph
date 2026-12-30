@@ -189,6 +189,27 @@ async fn design_import_that_does_not_compile_is_a_hard_error() {
     assert!(mock.get_deploy_models().await.unwrap().is_empty());
 }
 
+/// A deployment that leaves components out (pherolang#538) is refused by
+/// name: ignoring the list would deploy what the model says does not run.
+#[tokio::test]
+async fn a_deployment_that_leaves_components_out_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let deploy = write_fixture(dir.path());
+    std::fs::write(
+        &deploy,
+        SVC_DEPLOY.replace("    use edge\n", "    use edge\n    without web\n"),
+    )
+    .unwrap();
+
+    let mock = MockEngine::new();
+    let err = codegraph::ingest::deploy_ingest::ingest_deploy_files(&mock, &[deploy])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("deployment 'prod' leaves out web"), "{err}");
+    assert!(mock.get_deploy_models().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn missing_deploy_file_is_a_hard_error() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,45 +1,16 @@
-use crate::ProjectConfig;
-use crate::resolved_entity::ResolvedEntity;
+//! One entity's CLI commands: `cli/src/commands/{domain}/{module}.rs`.
+
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use codegraph_core::traits::GraphQuerier;
-use serde::Serialize;
 
+use crate::ProjectConfig;
+use crate::cli::surface::CliEntity;
 use crate::error::Result;
-use crate::filter_fields::{FilterFieldInfo, NestedFilterFieldInfo, resolve_nested_filter_fields};
 use crate::render_template_with_project;
 use crate::traits::{EntityGenerator, EntityGeneratorKind, GeneratedFile};
 use codegraph_config::DomainConfig;
-
-#[derive(Debug, Serialize)]
-pub struct CliCommandContext {
-    pub entity_name: String,
-    pub module_name: String,
-    pub domain: String,
-    pub path_segment: String,
-    pub has_create: bool,
-    pub has_read: bool,
-    pub has_update: bool,
-    pub has_delete: bool,
-    pub has_list: bool,
-    pub has_workflow: bool,
-    pub has_approval_status: bool,
-    pub has_fts: bool,
-    pub fields: Vec<CliFieldInfo>,
-    pub filter_fields: Vec<FilterFieldInfo>,
-    pub nested_filter_fields: Vec<NestedFilterFieldInfo>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CliFieldInfo {
-    pub name: String,
-    pub rust_type: String,
-    pub is_required: bool,
-    /// Skipped when None: tera 2's `default` filter only fires on undefined.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
 
 pub struct CliCommandGenerator {
     output_dir: PathBuf,
@@ -68,74 +39,10 @@ impl EntityGenerator for CliCommandGenerator {
         tera: &tera::Tera,
         project: &ProjectConfig,
     ) -> Result<Vec<GeneratedFile>> {
-        let entity = ResolvedEntity::resolve(db, config, domain, schema_title).await?;
-        let schema = &entity.schema;
-
-        let entity_name = schema.rust_type_name().clone();
-        let module_name = schema.pg_table_name().clone();
-
-        if module_name.is_empty() {
+        let Some(ctx) = CliEntity::resolve(db, config, project, domain, schema_title).await? else {
             return Ok(Vec::new());
-        }
-
-        let entity_cfg = entity.config;
-
-        let path_segment = entity.path_segment.clone();
-
-        let operations = entity.operations.clone();
-
-        let workflow = entity_cfg.and_then(|ec| ec.workflow.as_ref());
-        let has_workflow = workflow
-            .map(|wf| wf.generate_action_endpoints)
-            .unwrap_or(false);
-        let has_approval_status = workflow.is_some_and(|wf| wf.has_approvals());
-
-        let has_fts = entity.has_fts();
-
-        // Get properties for field-level CLI args
-        let properties = db.get_properties(schema_title).await?;
-        let fields: Vec<CliFieldInfo> = properties
-            .iter()
-            .filter(|p| p.render_strategy == "direct_column")
-            .map(|p| CliFieldInfo {
-                name: p.rust_field_name().clone(),
-                rust_type: p.rust_field_type().clone(),
-                is_required: p.is_required,
-                description: p.description.clone(),
-            })
-            .collect();
-
-        let filter_fields = crate::filter_fields::entity_filter_fields_with(
-            db,
-            &entity.designs,
-            schema_title,
-            entity_cfg,
-        )
-        .await?;
-
-        let nested_filter_fields =
-            resolve_nested_filter_fields(db, schema_title, &module_name, domain, config).await?;
-
-        let ctx = CliCommandContext {
-            has_create: operations.contains(&"create".to_string()),
-            has_read: operations.contains(&"read".to_string()),
-            has_update: operations.contains(&"update".to_string()),
-            has_delete: operations.contains(&"delete".to_string()),
-            has_list: operations.contains(&"list".to_string()),
-            entity_name,
-            module_name: module_name.clone(),
-            domain: domain.to_string(),
-            path_segment,
-            has_workflow,
-            has_approval_status,
-            has_fts,
-            fields,
-            filter_fields,
-            nested_filter_fields,
         };
 
-        // An entity whose design exposes no CLI command (an empty command
-        // enum) reads neither the client nor its imports.
         let content = crate::rust_usage::prune_imports_by(
             &crate::rust_usage::underscore_unused_bindings(&render_template_with_project(
                 tera,
@@ -152,7 +59,7 @@ impl EntityGenerator for CliCommandGenerator {
                 .join("src")
                 .join("commands")
                 .join(domain)
-                .join(format!("{}.rs", module_name)),
+                .join(format!("{}.rs", ctx.surface.module_name)),
             content,
         }])
     }

@@ -11,7 +11,9 @@ command "tickets" {
     requires: [Agent];
 
     option state: TicketState = "open";
-    option limit: Int = 20;
+    option limit: Int = 20 {
+        description: "The most tickets to list";
+    }
 
     output: table;
 
@@ -41,9 +43,13 @@ command "tickets" {
     command "refund" {
         description: "Refund a ticket";
 
-        argument ticketNo: String;
+        argument ticketNo: String {
+            description: "The number in the customer's email";
+        }
 
-        prompt amount: number;
+        prompt amount: number {
+            description: "How much to give back, in cents";
+        }
         prompt confirm: confirm = false;
 
         on run if amount > 0 -> action("RefundTicket", {

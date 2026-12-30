@@ -92,6 +92,7 @@ ops-cli-lifecycle:
     # The generated CLI's connect lifecycle (#994) and modeled commands
     # (#995), each built and driven against a stub API.
     cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
+    cargo test -p codegraph --test cli_entity_commands_tests -- --ignored --nocapture
     cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
 
 # Every function binding compiles in a generated app (issue #1134).

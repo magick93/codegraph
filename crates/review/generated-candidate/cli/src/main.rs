@@ -10,9 +10,11 @@ mod client;
 mod commands;
 mod config;
 mod credentials;
+mod listing;
 mod output;
 mod session;
 mod util;
+
 
 use client::ApiClient;
 use output::OutputFormat;
@@ -190,6 +192,28 @@ async fn main() -> ExitCode {
     }
 }
 
+/// The parts of `/version` the server gave: a Workers gateway knows fewer
+/// than the monolith, and a build outside git has no commit.
+fn server_version(info: &serde_json::Value) -> String {
+    let part = |key: &str| info.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+    let rust = [part("rust_channel"), part("rust_version")];
+    let rust: Vec<&str> = rust.into_iter().flatten().collect();
+    let mut build: Vec<&str> = [part("git_commit"), part("build_time")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let rust = rust.join("-");
+    if !rust.is_empty() {
+        build.push(&rust);
+    }
+    let version = part("version").unwrap_or("unknown");
+    if build.is_empty() {
+        version.to_string()
+    } else {
+        format!("{version} ({})", build.join(" "))
+    }
+}
+
 /// The documented exit code for an error (see `--help`).
 fn exit_code(err: &anyhow::Error) -> u8 {
     if let Some(api) = err.downcast_ref::<client::ApiError>() {
@@ -327,14 +351,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             match client.get(format!("{url}/version")).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let info: serde_json::Value = resp.json().await?;
-                    println!(
-                        "Server Version: {} ({} {} {}-{})",
-                        info.get("version").and_then(|v| v.as_str()).unwrap_or("?"),
-                        info.get("git_commit").and_then(|v| v.as_str()).unwrap_or("?"),
-                        info.get("build_time").and_then(|v| v.as_str()).unwrap_or("?"),
-                        info.get("rust_channel").and_then(|v| v.as_str()).unwrap_or("?"),
-                        info.get("rust_version").and_then(|v| v.as_str()).unwrap_or("?"),
-                    );
+                    println!("Server Version: {}", server_version(&info));
                 }
                 Ok(resp) => {
                     println!("Server Version: error (HTTP {})", resp.status());

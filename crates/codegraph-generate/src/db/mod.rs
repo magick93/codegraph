@@ -5,6 +5,7 @@ pub mod cornucopia_config;
 pub(crate) mod cornucopia_junction_queries;
 pub mod cornucopia_lifecycle_ops;
 pub(crate) mod cornucopia_list_filters;
+pub(crate) mod cornucopia_list_queries;
 pub mod cornucopia_queries;
 mod cornucopia_row_cols;
 pub mod ddl;

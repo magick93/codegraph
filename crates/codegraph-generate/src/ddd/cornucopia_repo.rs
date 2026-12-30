@@ -16,6 +16,7 @@ use super::cornucopia_repo_include::{
     IncludeAdapterPlan, IncludeLeafPlan, emit_include_adapter, emit_include_imports,
     resolve_cornucopia_include_targets,
 };
+use super::cornucopia_repo_list::{ListSort, emit_adapter_list};
 use super::repository_emitter::{
     ChildColumn, ChildTableInfo, EntityTree, RepositoryImplEmitter, finder_columns,
     finder_param_binds_as_text,
@@ -98,11 +99,19 @@ impl EntityGenerator for CornucopiaRepoGenerator {
 
         // ux sort plane (issue #306): must agree with the trait (rendered
         // by the repository generator) — same resolver, same flag.
-        let ux_sort =
-            crate::ux::sort::resolve_ux_sort_plan(db, config, project, schema_title, domain)
-                .await
-                .map(|plan| !plan.is_empty())
-                .unwrap_or(false);
+        let (ux_sort, sort_columns) = crate::ddd::repository_emitter::sort_columns_for_tree(
+            &tree,
+            project,
+            db,
+            config,
+            schema_title,
+            domain,
+        )
+        .await?;
+        let sort = ListSort {
+            param: ux_sort,
+            query: !sort_columns.is_empty(),
+        };
 
         // `?include=` hydration (issue #781 P1, default ON): resolve the
         // SAME path set the handler plans against, keep the shapes the plane
@@ -176,7 +185,7 @@ impl EntityGenerator for CornucopiaRepoGenerator {
         )
         .await;
         let code = crate::rust_usage::prune_imports_by(
-            &emit_adapter(&tree, domain, project, ux_sort, &include_plans, &gathers),
+            &emit_adapter(&tree, domain, project, sort, &include_plans, &gathers),
             crate::rust_usage::generated_import_used,
         );
 
@@ -216,7 +225,7 @@ fn emit_adapter(
     tree: &EntityTree,
     domain: &str,
     project: &ProjectConfig,
-    ux_sort: bool,
+    sort: ListSort,
     includes: &[IncludeAdapterPlan<'_>],
     gathers: &[crate::db::statement_fns_gather::GatherPlan],
 ) -> String {
@@ -400,7 +409,7 @@ fn emit_adapter(
     // ── list (only when the trait declares it — matches the SeaORM
     // implementation) ─────────────────────────────────────────────────────
     if tree.has_list {
-        emit_adapter_list(tree, &mut code, ux_sort);
+        emit_adapter_list(tree, &mut code, sort);
     }
     let one_statement_list = crate::db::statement_fns::serves_list(project, tree.has_list);
     if one_statement_list {
@@ -408,7 +417,7 @@ fn emit_adapter(
             super::cornucopia_repo_aggregate::Plane::Cornucopia,
             tree,
             &mut code,
-            ux_sort,
+            sort.param,
         );
     }
 
@@ -1006,131 +1015,6 @@ fn emit_adapter_delete(tree: &EntityTree, code: &mut CodeWriter) {
     wln!(code, "    }}");
 }
 
-/// Emit list: paged rows + count, with in-memory filters.
-fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
-    let entity_name = &tree.entity_name;
-    let qmod = qmod(tree);
-    wln!(code);
-    wln!(
-        code,
-        "    async fn list(\n\
-         \x20       &self,\n\
-         \x20       db: &C,\n\
-         \x20       page: u64,\n\
-         \x20       page_size: u64,\n\
-         \x20       filters: &std::collections::HashMap<String, String>,"
-    );
-    if tree.is_auditable {
-        wln!(code, "        include_deleted: bool,");
-    }
-    if ux_sort {
-        wln!(code, "        sort: Option<(String, bool)>,");
-    }
-    wln!(
-        code,
-        "        children: Option<&std::collections::HashSet<String>>,"
-    );
-    wln!(
-        code,
-        "    ) -> Result<(Vec<{entity_name}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
-    );
-    if ux_sort {
-        // Trait parity only: the static cornucopia list SQL cannot take a
-        // dynamic ORDER BY, so the sort spec is accepted and ignored —
-        // matches the includes precedent on this provider.
-        wln!(code, "        let _ = sort;");
-    }
-    // Issue #999: `page` is 0-based (the handler's default, and SeaORM's
-    // `fetch_page`) — page 0 is the first page.
-    wln!(
-        code,
-        "        let offset = page.saturating_mul(page_size) as i64;"
-    );
-    wln!(code, "        let page_size_i = page_size as i64;");
-    // Issue #999: every filter is an optional parameter of the list AND the
-    // count, so paging and `total` describe the filtered set. One derivation
-    // gives the SQL and these binds (cornucopia binds in first-occurrence
-    // order: the WHERE parameters, then `page_size`, `offset`).
-    let filters = crate::db::cornucopia_list_filters::list_filter_params(tree);
-    for f in &filters {
-        wln!(
-            code,
-            "        let {param}: Option<String> = filters.get(\"{key}\").cloned();",
-            param = f.param,
-            key = f.filter_key,
-        );
-    }
-    if filters.is_empty() {
-        wln!(code, "        let _ = filters;");
-    }
-    let filter_binds: String = filters.iter().map(|f| format!(", &{}", f.param)).collect();
-    let snake = &tree.table_name;
-    let count_call = |suffix: &str| {
-        format!(
-            "{qmod}::count_{snake}{suffix}().bind(db{filter_binds}).one().await.map_err(db_err)? as u64"
-        )
-    };
-    // Append-only (#284): no deleted_at column — no include_deleted param,
-    // single count/list query, no audit columns in the response.
-    if tree.is_auditable {
-        wln!(code, "        let total = if include_deleted {{");
-        wln!(code, "            {}", count_call("_including_deleted"));
-        wln!(code, "        }} else {{");
-        wln!(code, "            {}", count_call(""));
-        wln!(code, "        }};");
-    } else {
-        wln!(code, "        let total = {};", count_call(""));
-    }
-    wln!(code, "        let mut items = Vec::new();");
-    if tree.is_auditable {
-        wln!(code, "        if include_deleted {{");
-        emit_list_page_loop_head(
-            tree,
-            code,
-            "_including_deleted",
-            &filter_binds,
-            "            ",
-        );
-        emit_response_expr_prefetched(
-            tree,
-            code,
-            "row",
-            "                    ",
-            "                    let resp = ",
-        );
-        wln!(code, "                    ;");
-        wln!(code, "                    items.push(resp);");
-        wln!(code, "            }}");
-        wln!(code, "        }} else {{");
-        emit_list_page_loop_head(tree, code, "", &filter_binds, "            ");
-        emit_response_expr_prefetched(
-            tree,
-            code,
-            "row",
-            "                    ",
-            "                    let resp = ",
-        );
-        wln!(code, "                    ;");
-        wln!(code, "                    items.push(resp);");
-        wln!(code, "            }}");
-        wln!(code, "        }}");
-    } else {
-        emit_list_page_loop_head(tree, code, "", &filter_binds, "        ");
-        emit_response_expr_prefetched(
-            tree,
-            code,
-            "row",
-            "                ",
-            "                let resp = ",
-        );
-        wln!(code, "                ;");
-        wln!(code, "                items.push(resp);");
-        wln!(code, "            }}");
-    }
-    wln!(code, "        Ok((items, total))");
-    wln!(code, "    }}");
-}
-
 /// Emit FTS search: ranked ids + count.
 fn emit_adapter_search(tree: &EntityTree, code: &mut CodeWriter) {
     let qmod = qmod(tree);
@@ -1646,27 +1530,6 @@ fn emit_adapter_design_finder(
         }
     }
     wln!(code, "    }}");
-}
-
-/// Open a list page loop (issues #997/#999): load the FILTERED page and
-/// every child level ONCE, then `for row in rows {`. The page's statement
-/// count is constant in its row count.
-fn emit_list_page_loop_head(
-    tree: &EntityTree,
-    code: &mut CodeWriter,
-    suffix: &str,
-    filter_binds: &str,
-    pad: &str,
-) {
-    let qmod = qmod(tree);
-    let snake = &tree.table_name;
-    wln!(
-        code,
-        "{pad}let rows = {qmod}::list_{snake}{suffix}().bind(db{filter_binds}, &page_size_i, &offset).all().await.map_err(db_err)?;"
-    );
-    // Issue #1002: the list's sparse fieldset gates each child read.
-    super::cornucopia_repo_hydrate::emit_rows_prefetch_gated(tree, code, "rows", pad, "children");
-    wln!(code, "{pad}for row in rows {{");
 }
 
 /// Emit child replacement code for update (delete then insert).

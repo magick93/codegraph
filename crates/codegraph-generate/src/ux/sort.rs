@@ -224,10 +224,47 @@ pub async fn resolve_ux_sort_plan(
     schema_title: &str,
     domain: &str,
 ) -> Result<UxSortPlan> {
-    let Some(rules) = project.ux.ux.as_ref() else {
+    if project.ux.ux.is_none() {
         return Ok(UxSortPlan::default());
-    };
+    }
+    let columns = resolve_list_columns(db, config, project, schema_title, domain).await?;
+    Ok(columns
+        .plan
+        .as_ref()
+        .map(sort_plan_from_plan)
+        .unwrap_or_default())
+}
 
+/// What the UI's list page of one entity shows.
+pub struct ListColumns {
+    /// The list-scoped fields, in declaration order.
+    pub fields: Vec<UiField>,
+    /// The ux plan over them; `None` with `project.ux` off.
+    pub plan: Option<UxPlan>,
+}
+
+impl ListColumns {
+    /// The fields in the order the page shows them.
+    pub fn ordered(&self) -> Vec<&UiField> {
+        match &self.plan {
+            Some(plan) => plan
+                .column_order
+                .iter()
+                .filter_map(|name| self.fields.iter().find(|f| &f.name == name))
+                .collect(),
+            None => self.fields.iter().collect(),
+        }
+    }
+}
+
+/// Resolve the columns of one entity's list page.
+pub async fn resolve_list_columns(
+    db: &dyn GraphQuerier,
+    config: &DomainConfig,
+    project: &ProjectConfig,
+    schema_title: &str,
+    domain: &str,
+) -> Result<ListColumns> {
     let schema = db
         .get_schema_in_domain(schema_title, domain)
         .await?
@@ -258,13 +295,26 @@ pub async fn resolve_ux_sort_plan(
     let list_fields = apply_list_scope(&fields, &list_include, &list_exclude);
     let pinned = list_order_is_pinned(&list_include, &list_exclude);
 
-    let ctx =
-        collect_ux_plan_context(db, config, schema_title, domain, list_fields, pinned).await?;
-    let input = ctx.plan_input(schema_title);
-    let Some(plan) = build_ux_plan(Some(rules), &input)? else {
-        return Ok(UxSortPlan::default());
+    let Some(rules) = project.ux.ux.as_ref() else {
+        return Ok(ListColumns {
+            fields: list_fields,
+            plan: None,
+        });
     };
-    Ok(sort_plan_from_plan(&plan))
+    let ctx = collect_ux_plan_context(
+        db,
+        config,
+        schema_title,
+        domain,
+        list_fields.clone(),
+        pinned,
+    )
+    .await?;
+    let plan = build_ux_plan(Some(rules), &ctx.plan_input(schema_title))?;
+    Ok(ListColumns {
+        fields: list_fields,
+        plan,
+    })
 }
 
 #[cfg(test)]

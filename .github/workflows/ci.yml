@@ -118,6 +118,7 @@ jobs:
               cargo test -p codegraph --test auth_hyperdrive_cache_tests -- --ignored --nocapture
               cargo test -p codegraph-ops --test authz_contract -- --ignored --nocapture
               cargo test -p codegraph --test cli_connect_lifecycle_tests -- --ignored --nocapture
+              cargo test -p codegraph --test cli_entity_commands_tests -- --ignored --nocapture
               cargo test -p codegraph --test cli_modeled_commands_tests -- --ignored --nocapture
               cargo test -p codegraph --test rosetta_function_tests -- --ignored --nocapture
               cargo test -p codegraph --test openapi_mounted_routes_tests -- --ignored --nocapture

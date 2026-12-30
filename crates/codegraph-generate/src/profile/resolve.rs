@@ -162,6 +162,53 @@ pub struct ProfileSection {
     /// pipeline to abort (after all generators have run and written files to disk).
     #[serde(default)]
     pub scripts: Option<ProfileScripts>,
+
+    /// `[cli]` only: the API address the CLI uses when nothing names one.
+    #[serde(default)]
+    pub default_url: Option<String>,
+
+    /// `[cli]` only: the domains the CLI offers (default: every domain).
+    #[serde(default)]
+    pub domains: Option<Vec<String>>,
+}
+
+/// The section [`ProfileSection::default_url`] and
+/// [`ProfileSection::domains`] belong to.
+const CLI_SECTION: &str = "cli";
+
+/// The generated CLI's settings, from `[profiles.<name>.cli]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliSettings {
+    pub default_url: Option<String>,
+    pub domains: Option<Vec<String>>,
+}
+
+impl CliSettings {
+    /// A setting on another section, or an address that is no HTTP URL, is an
+    /// error.
+    fn from_section(name: &str, section: &ProfileSection) -> Result<Self> {
+        let settings = Self {
+            default_url: section.default_url.clone(),
+            domains: section.domains.clone(),
+        };
+        if name != CLI_SECTION && settings != Self::default() {
+            return Err(Error::Config(format!(
+                "`default_url` and `domains` belong to the profile's `[cli]` section, not `[{name}]`"
+            )));
+        }
+        if let Some(url) = &settings.default_url {
+            let host = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or_default();
+            if host.is_empty() || url.contains(['"', '\\', ' ', '{', '}']) {
+                return Err(Error::Config(format!(
+                    "the `[cli]` section's `default_url` {url:?} is not an http(s) URL"
+                )));
+            }
+        }
+        Ok(settings)
+    }
 }
 
 /// Post-generation scripts for a project output section.
@@ -200,6 +247,8 @@ pub struct ResolvedProfile {
     pub meta: ProfileMeta,
     pub features: toml::Table,
     pub sections: HashMap<String, ResolvedSection>,
+    /// The generated CLI's settings.
+    pub cli: CliSettings,
     pub ifml_frameworks: Vec<IfmlFrameworkTarget>,
     /// Optional template pack directory override from the selected variant.
     /// When set, the build planner uses this as an additional template source
@@ -281,6 +330,14 @@ pub(crate) fn resolve_profile(def: &ProfileDef, variant: Option<&str>) -> Result
 
     let mut features = def.features.clone().unwrap_or_default();
 
+    let mut cli = CliSettings::default();
+    for (name, section) in &def.sections {
+        let settings = CliSettings::from_section(name, section)?;
+        if name == CLI_SECTION {
+            cli = settings;
+        }
+    }
+
     let mut sections: HashMap<String, ResolvedSection> = def
         .sections
         .iter()
@@ -327,6 +384,10 @@ pub(crate) fn resolve_profile(def: &ProfileDef, variant: Option<&str>) -> Result
 
         // Variant sections override base sections by name.
         for (name, sec) in &variant_def.sections {
+            let settings = CliSettings::from_section(name, sec)?;
+            if name == CLI_SECTION {
+                cli = settings;
+            }
             sections.insert(
                 name.clone(),
                 ResolvedSection {
@@ -359,6 +420,7 @@ pub(crate) fn resolve_profile(def: &ProfileDef, variant: Option<&str>) -> Result
         meta,
         features,
         sections,
+        cli,
         ifml_frameworks,
         template_pack_path: None, // set by caller (load_and_resolve_profile)
     })

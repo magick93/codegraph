@@ -134,8 +134,7 @@ the column unexposed, never a DTO field nothing stores.
   whose kept bound inverts the range, a bad date, an overflow) is
   Unprocessable too instead of 500.
 - `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
-  (SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
-  target split its range (both providers).
+  on both providers. Includes of a ranged target split its range too.
 - **Clearing an optional bound (issue #1056)**: an optional end (or start) is
   a clearable update field (see "Update DTOs are merge patches" below):
   `{"valid_to": null}` opens that side of the range. SeaORM binds a present
@@ -940,7 +939,7 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   `ddd_sql_query_tests` (+ `repository_sql` unit tests). Follow-up:
   pherolang#506 moves the class→table mapping upstream so the LSP can run
   the schema half too. **Checker hardening (issue #978)**: polyglot
-  (`=0.14.6`, pinned by phero-driver — 0.14.6 still does) types `temporal - temporal` as the left
+  (pinned exactly by phero-driver; seen up to 0.14.6) types `temporal - temporal` as the left
   operand, so the check validates a COPY of the statement in which every
   `date - date` (operand types from polyglot's own `annotate_types` over the
   same schema) is wrapped in `CAST(… AS INT)` — Postgres' integer day count
@@ -7132,6 +7131,35 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     the bash function driven for real), and `cli_modeled_commands_tests`
     (emission, sweep, and — ignored — every flag a completion offers is in
     the built binary's `--help`).
+- **Entity commands (#1147–#1155)**: `cli/surface.rs` resolves what the CLI
+  offers for one entity, and `command.rs`, `domain.rs` and `scaffold.rs` all
+  read it. Never decide a menu entry, route or field anywhere else.
+  - **Offered**: an entity the router mounts that has at least one operation.
+    A nested record takes `--{parent}-id` and calls the nested route; that id
+    also fills the reference in the `create` body.
+  - **Input.** Flags come from `build_dto_context`. A field's type decides the
+    JSON (`Field::parse` in `cli/util.tera`), never its text. `--set-json`
+    takes `null` and nested values. A flag another flag already has becomes
+    `--field-{name}`. Refusals exit 2 and send nothing.
+  - **Output.** A table shows `data`; `json` keeps the envelope; `jsonl` is one
+    record per line. List columns: the first `.ifml` list over the entity, else
+    `id` and the UI's list columns. Cells are measured in terminal columns.
+  - **Lists.** `--all` and `--limit` read pages of the `.ddd` search's `max`
+    (else 100). `--sort` offers the API's allow-list, narrowed to the search's
+    `sort { … }` (`cli/listing.tera`).
+  - **Help.** `SchemaNode::summary()`, else `Manage {plural}`
+    (`codegraph_naming::plural`). Do not widen `sanitize_description` for this:
+    descriptions are column comments in applied migrations.
+  - **Settings.** `[profiles.<name>.cli]` takes `default_url` (default: port
+    8787 on Workers, 3000 on the monolith) and `domains`. Commands of a domain
+    left out are swept; its modeled commands are dropped with a warning.
+  - **`/version`** of the gateway and workers carries `git_commit` and
+    `build_time` from their `build.rs` (`scaffold/worker_build_rs.tera`).
+  - An unused helper in the CLI is a dead-code warning: gate it on `CliUses`.
+  - **Gates.** `cargo test -p codegraph --test cli_entity_commands_tests`, and
+    `-- --ignored` (`ops-core`: the built CLI against a stub API).
+- **Input help (#1157)**: `CliCommandNode.input_help`: the input's own
+  `description:`, else the text of the record field it feeds.
 - **testkit `cli` (#996, landed)**: `codegraph-ops/src/suites/cli.rs`
   drives the generated CLI in an isolated home (`{APP}_NO_KEYRING=1`, the
   CLI env variables removed): help/version, the connect lifecycle (login
@@ -9124,8 +9152,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `40` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v40.md`.
+  `41` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v41.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -9139,7 +9167,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 41` while the constant is 40), NOT derived from
+  (`formatVersion 42` while the constant is 41), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9212,7 +9240,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   38→39 the experimental AT Protocol plane is removed (four node and four
   edge types),
   39→40 `.mox` vocabularies also land as codelists, with an edge from every
-  property typed with one (issue #1047) —
+  property typed with one (issue #1047),
+  40→41 `:Schema` annotations carry the description's first sentence when it
+  spans lines (`SchemaNode::summary`, issue #1154) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -9614,6 +9644,16 @@ and its inputs and its write were not one snapshot or one rollback scope.
   round-trip-counting gate, hosted-Hyperdrive pipelining verification (the
   `db_pipelining = false` escape hatch exists for it), and grandchild levels
   of sibling children joined across siblings.
+
+## Sorted lists on cornucopia (issue #1153)
+
+`?sort=` runs its own query, `list_{e}_sorted`
+(`cornucopia_queries.rs::write_sorted_list_query`), so the default list and the
+statement function built from it keep their text. Each sortable column is a pair
+of `CASE` terms and `id` ends the order, as on SeaORM. Both providers sort by
+`sort_columns_for_tree`. With `db_statement_functions` a sorted request takes
+the expanded path. Gate: `cornucopia_list_filter_tests` (`-- --ignored`
+compares the pages with Postgres).
 
 ## Batched child hydration on cornucopia (issue #997)
 
@@ -12280,7 +12320,8 @@ enumerated, reviewed diff). Template size budget is 500 lines
 - **Deliberate pins** (bump only with their stated gate green):
   - `sqlglot-rust =0.13.2` — exact pin for the SQLite parse gate (a sqlglot regression must never reach a migration file).
   - `grafeo`/`grafeo-*` exact `=x.y.z` pins — the graph engine moves as reviewed patch bumps (#420 shape); the #389 query-count pin must not move up. Currently `=0.6.4`: a file 0.6.4 has checkpointed opens in 0.6.4 or later only, so `GRAFEO_STORAGE_GENERATION` moved 3 → 4 (one cold re-ingest per consumer); 0.6.4 also refuses values where a pattern needs a node and stores no node/edge as a property value. 0.6.3 (#1070: unblocked once restingstate 3f57d52 moved to oxc 0.162, whose `oxc_allocator` no longer depends on bumpalo; 0.6.3 leaves `grafeo-storage`'s on-disk format untouched — only clippy-style rewrites in `file/manager.rs` and `wal/reader.rs` — so `GRAFEO_STORAGE_GENERATION` stayed 3). 0.6.2 changed query semantics (a string never equals a number, `{k: NULL}` matches nothing, wrong-kind operands raise 22G12), so `GRAFEO_STORAGE_GENERATION` moved 2 → 3 for a one-time cold re-ingest. 0.6 replaced the on-disk format; WAL durability moved from the default features into the opt-in `storage` feature, which codegraph-grafeo enables; `GRAFEO_STORAGE_GENERATION` in `schema_ddl.rs` versions the engine's on-disk format inside the persisted-graph cache inputs hash — bump it on every grafeo minor that changes the file format so consumers cold-re-ingest instead of migrating `.graph-cache/graph.grafeo` in place). MSRV moved to 1.99.0 with 0.6.0.
-  - `phero-*` @ dc8d28a (yestechgroup/pherolang main, pherolang#535; was 1c341a7) — diagnostics only (#531–#534): every driver diagnostic carries a registered code, and unknown names suggest close ones. No IR, driver signature or FORMAT_VERSION moved.
+  - `phero-*` @ 759173c (yestechgroup/pherolang main, pherolang#539; was dc8d28a) — a command's arguments, options and prompts take `{ description: "…"; }` (pherolang#537), which the CLI prints as the input's help (issue #1157). A `.deploy` deployment may leave components out (`without a, b`, pherolang#538); codegraph refuses that by name (`deploy_ingest::left_out_components`). #536 carries `polyglot-sql =0.14.12` and salsa 0.29. No FORMAT_VERSION moved.
+  - Previous pin: `phero-*` @ dc8d28a (yestechgroup/pherolang main, pherolang#535; was 1c341a7) — diagnostics only (#531–#534): every driver diagnostic carries a registered code, and unknown names suggest close ones. No IR, driver signature or FORMAT_VERSION moved.
   - Previous pin: `phero-*` @ 1c341a7 (yestechgroup/pherolang main, pherolang#530; was 292acea, by way of 0ecb0f8) — child operations take a `capability` clause and a `when` guard on the aggregate root (`root.<field>`, the new `ConditionScope::Root { class }`, mirrored as `DddConditionScope::Root`; issue #1107, see "Child operations guard on the parent's state"). Composite service operations (pherolang#525/#526): `ServiceOperation.steps` (`StepRef { service, serviceRef, operation, bindings: [StepBinding { member, fromStep }] }`), an ordered list of injected body operations run as one unit of work; `DDD_MODEL_FORMAT_VERSION` 5 → 6 (the DDD goldens re-blessed, the upstream `composites.{mox,ddd,evt,ddd.json}` fixture copied verbatim to `tests/fixtures/composites/`). Codegraph mirrors the steps (`DddServiceOperation.steps`, `GRAPH_FORMAT_VERSION` 35 → 36) and lowers each composite onto one unit of work (see "Composite service operations"). Statement bodies reading their DTO input (#529) carry no IR change. Data-backed delegations (pherolang#523: `tenant`, `member of`, `delegation … via <GrantRecord>`) ingest but grant nothing, with a named warning (`ifml_actor_import::data_backed_delegation_warnings`). The `.ddd` front door now skips a design's `.ddd`/`.dmn`/`.evt`/`.cmmn` imports when collecting `.mox` domains (`phero_imports::collect_ddd_domains`, the upstream `ddd_domain_imports` rule); before, an imported `.evt` contract was compiled as a `.mox` domain and failed. The `workers_gate` fixture lock moved with it.
   - Previous pin: `phero-*` @ 292acea (yestechgroup/pherolang main, pherolang#521; was ac3fb4a; still v0.5.0, no FORMAT_VERSION moved) — restingstate moves to 3f57d52 (oxc 0.162, the `xstate-core` → `restingstate-core` crate rename) and phero-driver pins `polyglot-sql =0.14.6`, which codegraph follows; 0.14.6 still types `date - date` as a date, so the #978 check-text rewrite stays, and its parser recurses deeper (the `repository_sql` teeth KAT now runs polyglot on the checker's 32 MiB stack). Closes #1070.
   - Previous pin: `phero-*` @ ac3fb4a (yestechgroup/pherolang main, pherolang#520; was 62545ce; still v0.5.0, no FORMAT_VERSION moved) — the CMMN `when` lowering accepts `?.`, `?:` and domain enum literals (pherolang#504), and `examples/support`'s `NewTicket` carries `refundCents` (pherolang#482), so the case-runtime fixture's `support.ddd` is verbatim again and `raise(NewTicket)` generates (#913 closed). `polyglot-sql` stays `=0.14.4`: phero-driver pins it exactly, so it moves only in lockstep with a pherolang bump. The cases worker `PHERO_REV`, the generated case-app Cargo templates and the workspace + workers_gate locks move with it.
@@ -12302,7 +12343,7 @@ enumerated, reviewed diff). Template size budget is 500 lines
   - `restingstate-core` @ 3f57d52 (yestechgroup/restingstate; renamed from `xstate-core` @ da0c804d, same API — `Interpreter`, `Machine`, `StateValue`, `validate_machine_json`, the `xstate_ir` re-export) — the machine kernel (issue #815, Lane 1 of epic #812): re-exports `xstate_ir` (the `Machine` IR the pherolang artifact embeds as `machineIr`), the fail-closed `validate_machine_json` boundary, and the interpreter/snapshot surface Stages 2–3 build on. Pinned by rev; pherolang itself pins this same rev for its machine-reference work, so exactly ONE restingstate version exists in the tree — **move only in lockstep with a `phero-*` bump**. `default-features = false` (tokio-free, wasm32-safe). Gate: `machine_kernel_tests`.
   - `tree-sitter = "0.25"` and (no direct) `salsa` — **gated on an auto-lsp release > 0.6.2**: `links = "tree-sitter"` forbids version coexistence and auto-lsp re-exports 0.25 / pins salsa 0.22 internally (documented next to the workspace pins, #422/#423).
   - `deadpool-postgres 0.14` in the generated workers — cornucopia writes the `cornucopia-queries` manifest itself and 1.1 pins `deadpool-postgres 0.14.1`, so 0.15 beside it would be two incompatible `Object` types. Move it only with a cornucopia that generates 0.15.
-  - `polyglot-sql =0.14.6` — phero-driver pins it exactly; it moves only with a `phero-*` bump.
+  - `polyglot-sql =0.14.12` — phero-driver pins it exactly; it moves only with a `phero-*` bump.
   - `typescript ^6` in every generated and in-repo npm project — TypeScript 7 has no JavaScript compiler API: `openapi-typescript` needs one, and `svelte-check` then needs a `contentMappers` tsconfig entry.
   - `cookie ^2` is a direct devDependency of the generated `ui/package.json`, never an override: SvelteKit 3 requires `cookie ^2.0.1`, while `@supabase/ssr` calls `parse`/`serialize`, which v2 dropped. The direct entry puts v2 at the root and ssr nests its own v1.
   - `emdash ^0.34` / `@emdash-cms/plugin-cli 0.8.1` — the plugin runs inside the community-os host, whose emdash version is the peer. Move them with the host.

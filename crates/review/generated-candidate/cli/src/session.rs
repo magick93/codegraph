@@ -148,7 +148,8 @@ pub fn profile_show(
 ) -> anyhow::Result<()> {
     let stored = credentials.get(name)?;
     let key = stored.as_ref().map(|(key, storage)| {
-        format!("{}… ({})", &key[..key.len().min(7)], storage.as_str())
+        let start: String = key.chars().take(7).collect();
+        format!("{start}… ({})", storage.as_str())
     });
     format.print(&json!({
         "name": name,

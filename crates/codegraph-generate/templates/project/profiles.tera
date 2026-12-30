@@ -100,4 +100,8 @@ scripts.post_gen = []
 [profiles.default.cli]
 generators = ["cli_command", "cli_domain", "cli_scaffold", "cli_commands"]
 output = "generated/"
+# The API the CLI talks to when nothing names one, and the domains it offers
+# (default: the local development server, and every domain).
+# default_url = "https://api.example.com"
+# domains = ["common"]
 scripts.post_gen = []

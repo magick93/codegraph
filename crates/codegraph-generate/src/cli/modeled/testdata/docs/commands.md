@@ -16,10 +16,10 @@ app tickets [options] [command]
 
 ### Options
 
-| Option | Type | Default |
-| --- | --- | --- |
-| `--state` | `TicketState` | `open` |
-| `--limit` | `Int` | `20` |
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--state` | `TicketState` | `open` | - |
+| `--limit` | `Int` | `20` | The most tickets to list |
 
 ### Requires
 
@@ -27,9 +27,9 @@ app tickets [options] [command]
 
 ### Subcommands
 
-- `tickets show`
-- `tickets claim`
-- `tickets refund`
+- `tickets show`: Show one ticket
+- `tickets claim`: Claim a ticket for an agent
+- `tickets refund`: Refund a ticket
 
 ## `tickets show`
 
@@ -43,9 +43,9 @@ app tickets show <ticketNo>
 
 ### Arguments
 
-| Argument | Type |
-| --- | --- |
-| `ticketNo` | `String` |
+| Argument | Type | Description |
+| --- | --- | --- |
+| `ticketNo` | `String` | - |
 
 ## `tickets claim`
 
@@ -59,10 +59,10 @@ app tickets claim <ticketNo> <agent>
 
 ### Arguments
 
-| Argument | Type |
-| --- | --- |
-| `ticketNo` | `String` |
-| `agent` | `User` |
+| Argument | Type | Description |
+| --- | --- | --- |
+| `ticketNo` | `String` | - |
+| `agent` | `User` | - |
 
 ### Condition
 
@@ -80,16 +80,16 @@ app tickets refund <ticketNo> [options]
 
 ### Arguments
 
-| Argument | Type |
-| --- | --- |
-| `ticketNo` | `String` |
+| Argument | Type | Description |
+| --- | --- | --- |
+| `ticketNo` | `String` | The number in the customer's email |
 
 ### Prompts
 
-| Prompt | Kind | Default | Flag |
-| --- | --- | --- | --- |
-| `amount` | `number` | - | `--amount` |
-| `confirm` | `confirm` | `false` | `--confirm` |
+| Prompt | Kind | Default | Flag | Description |
+| --- | --- | --- | --- | --- |
+| `amount` | `number` | - | `--amount` | How much to give back, in cents |
+| `confirm` | `confirm` | `false` | `--confirm` | - |
 
 ### Condition
 
