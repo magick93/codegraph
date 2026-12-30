@@ -11,7 +11,9 @@ use super::{EntityTree, RepositoryImplEmitter, UxSortColumn};
 /// validated sort column — schema/table/column fully quoted through
 /// `sea_query::Alias` — in the requested direction, followed by a
 /// deterministic `, id ASC` tiebreaker so pagination is stable under
-/// non-unique sort keys. The else arm keeps today's `created_at DESC`.
+/// non-unique sort keys. The else arm is the default
+/// `created_at DESC, id DESC` (rows of one transaction share `created_at`,
+/// issue #1144).
 pub(crate) fn emit_sort_ordering(
     tree: &EntityTree,
     sort_columns: &[UxSortColumn],
@@ -63,8 +65,8 @@ pub(crate) fn emit_sort_ordering(
     wln!(code, "        }} else {{");
     wln!(
         code,
-        "            query.order_by_desc(crate::entity::{}::Column::CreatedAt)",
-        tree.entity_module
+        "            query.order_by_desc(crate::entity::{entity}::Column::CreatedAt).order_by_desc(crate::entity::{entity}::Column::Id)",
+        entity = tree.entity_module
     );
     wln!(code, "        }};");
 }
@@ -387,19 +389,19 @@ impl RepositoryImplEmitter {
             // Issue #306: `?sort=` orders by the validated column (quoted
             // through sea_query aliases) with a deterministic `, id`
             // tiebreaker so pagination is stable under non-unique keys.
-            // Absent params keep today's `created_at DESC` ordering.
+            // Absent params keep the default `created_at DESC, id DESC`.
             emit_sort_ordering(tree, sort_columns, code);
         } else if tree.is_auditable {
             wln!(
                 code,
-                "        let query = query.order_by_desc(crate::entity::{}::Column::CreatedAt);",
-                tree.entity_module
+                "        let query = query.order_by_desc(crate::entity::{entity}::Column::CreatedAt).order_by_desc(crate::entity::{entity}::Column::Id);",
+                entity = tree.entity_module
             );
         } else {
             wln!(
                 code,
-                "            .order_by_desc(crate::entity::{}::Column::CreatedAt);",
-                tree.entity_module
+                "            .order_by_desc(crate::entity::{entity}::Column::CreatedAt).order_by_desc(crate::entity::{entity}::Column::Id);",
+                entity = tree.entity_module
             );
         }
         wln!(
@@ -528,7 +530,7 @@ impl RepositoryImplEmitter {
         if tree.is_auditable {
             wln!(
                 code,
-                "            if include_deleted {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }} else {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND {live} ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\" }},",
+                "            if include_deleted {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC, id LIMIT $2 OFFSET $3\" }} else {{ \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) AND {live} ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC, id LIMIT $2 OFFSET $3\" }},",
                 tree.schema_name,
                 q(&tree.table_name),
                 tree.fts_language,
@@ -542,7 +544,7 @@ impl RepositoryImplEmitter {
         } else {
             wln!(
                 code,
-                "            \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC LIMIT $2 OFFSET $3\",",
+                "            \"SELECT id FROM {}.{} WHERE search_tsv @@ websearch_to_tsquery('{}', $1) ORDER BY ts_rank(search_tsv, websearch_to_tsquery('{}', $1)) DESC, id LIMIT $2 OFFSET $3\",",
                 tree.schema_name,
                 q(&tree.table_name),
                 tree.fts_language,

@@ -145,7 +145,7 @@ impl ApplicationRepository<sea_orm::DatabaseTransaction> for ApplicationReposito
         if !include_deleted {
             query = query.filter(crate::entity::recruiting_application::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::recruiting_application::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::recruiting_application::Column::CreatedAt).order_by_desc(crate::entity::recruiting_application::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

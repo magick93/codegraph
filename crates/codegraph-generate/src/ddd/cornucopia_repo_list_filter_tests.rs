@@ -302,7 +302,7 @@ fn unfiltered_entity_keeps_its_statements() {
          --- List timecard records.\n\
          SELECT \"id\", \"created_at\", \"updated_at\"\n\
          FROM \"time\".\"timecard\"\n  WHERE \"deleted_at\" IS NULL\n\
-         ORDER BY \"created_at\" DESC"
+         ORDER BY \"created_at\" DESC, \"id\" DESC\n"
         ),
         "{sql}"
     );

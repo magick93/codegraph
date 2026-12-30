@@ -358,11 +358,35 @@ fn sort_ordering_quotes_columns_and_appends_id_tiebreaker() {
         out.contains("ordered.order_by_asc(sea_orm::sea_query::Expr::col((sea_orm::sea_query::Alias::new(\"common\"), sea_orm::sea_query::Alias::new(\"task\"), sea_orm::sea_query::Alias::new(\"id\"))))"),
         "{out}"
     );
-    // Default arm keeps today's ordering.
+    // Default arm: newest first, tied rows by id (issue #1144).
     assert!(
-        out.contains("query.order_by_desc(crate::entity::common_task::Column::CreatedAt)"),
+        out.contains("query.order_by_desc(crate::entity::common_task::Column::CreatedAt).order_by_desc(crate::entity::common_task::Column::Id)"),
         "{out}"
     );
+}
+
+/// Every paged statement ends its order with the unique `id` (issue #1144):
+/// rows that tie on `created_at` or on the rank would otherwise repeat on one
+/// page and vanish from another.
+#[test]
+fn paged_reads_end_their_order_with_the_id() {
+    for is_auditable in [true, false] {
+        let tree = sort_test_tree(is_auditable);
+        let list = seaorm_list(&tree);
+        assert!(
+            list.contains(".order_by_desc(crate::entity::common_task::Column::CreatedAt).order_by_desc(crate::entity::common_task::Column::Id);"),
+            "{list}"
+        );
+        let mut code = CodeWriter::new();
+        RepositoryImplEmitter.emit_search_fn(&tree, &mut code);
+        let search = code.as_str();
+        assert_eq!(
+            search.matches(")) DESC, id LIMIT $2 OFFSET $3").count(),
+            search.matches("OFFSET $3").count(),
+            "{search}"
+        );
+        assert!(search.contains("OFFSET $3"), "{search}");
+    }
 }
 
 /// The `id` tiebreaker applies in both directions (the match arm runs

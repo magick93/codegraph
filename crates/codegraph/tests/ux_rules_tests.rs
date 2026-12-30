@@ -956,9 +956,9 @@ fn ux_rules_sort_plane_wires_handler_query_and_list_page() {
             .contains("ordered.order_by_asc(sea_orm::sea_query::Expr::col((sea_orm::sea_query::Alias::new(\"common\"), sea_orm::sea_query::Alias::new(\"task\"), sea_orm::sea_query::Alias::new(\"id\"))))"),
         "{repo_impl}"
     );
-    // Default (no params) keeps today's created_at DESC ordering.
+    // Default (no params) keeps the created_at DESC, id DESC ordering.
     assert!(
-        repo_impl.contains("query.order_by_desc(crate::entity::common_task::Column::CreatedAt)"),
+        repo_impl.contains("query.order_by_desc(crate::entity::common_task::Column::CreatedAt).order_by_desc(crate::entity::common_task::Column::Id)"),
         "{repo_impl}"
     );
 

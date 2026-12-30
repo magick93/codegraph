@@ -137,7 +137,7 @@ impl EventBaseRepository<sea_orm::DatabaseTransaction> for EventBaseRepositoryIm
         if !include_deleted {
             query = query.filter(crate::entity::common_event_base::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_event_base::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_event_base::Column::CreatedAt).order_by_desc(crate::entity::common_event_base::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;

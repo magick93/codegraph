@@ -9660,6 +9660,10 @@ grow with the row count.
   predicate order, then `&page_size_i, &offset`
   (`cornucopia_repo_list_filter_tests::adapter_binds_follow_the_placeholder_order`).
 - **Pages are 0-based** on both providers: `OFFSET page * page_size`.
+- **A paged order ends with `id`** on both providers (issue #1144): rows of one
+  transaction share `created_at`, so without it tied rows repeat on or vanish
+  from pages. The semantic search has no tiebreaker: it takes no page, and
+  before PostgreSQL 17 a second sort key disables its HNSW index.
 - **Handler**: a non-text filter value that does not parse as its type
   (uuid, integer, float, bool, decimal, date, datetime) is a 400
   (`invalid_filter_value`, `api/handler/mod.rs::filter_value_checks`), never

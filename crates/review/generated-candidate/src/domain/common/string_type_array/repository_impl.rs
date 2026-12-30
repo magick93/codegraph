@@ -122,7 +122,7 @@ impl StringTypeArrayRepository<sea_orm::DatabaseTransaction> for StringTypeArray
         if !include_deleted {
             query = query.filter(crate::entity::common_string_type_array::Column::DeletedAt.is_null());
         }
-        let query = query.order_by_desc(crate::entity::common_string_type_array::Column::CreatedAt);
+        let query = query.order_by_desc(crate::entity::common_string_type_array::Column::CreatedAt).order_by_desc(crate::entity::common_string_type_array::Column::Id);
         let paginator = query.paginate(db, page_size);
 
         let total = paginator.num_items().await?;
