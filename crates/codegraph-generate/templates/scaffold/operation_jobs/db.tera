@@ -1,0 +1,110 @@
+{% if project.persistence_provider == "cornucopia" %}/// Call one of the job functions of the migration; each answers one JSON value
+/// (or no row). It carries no session: the functions scope themselves.
+async fn call(
+    state: &AppState,
+    sql: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+) -> Result<Option<serde_json::Value>, JobError> {
+    use crate::db_client::TypedClient;
+{% if worker_queue_binding %}    // Never through the Hyperdrive query cache: a cached claim would not run.
+    let client = state.fresh_client_source.client().await?;
+{% else %}    let client = state.client_source.client().await?;
+{% endif %}    let row = client.query_typed_opt(sql, params).await?;
+    let text: Option<String> = match row {
+        Some(row) => row.try_get(0)?,
+        None => None,
+    };
+    Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+}
+
+/// Run one statement on the unit's transaction; the rows it changed.
+async fn execute(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+) -> Result<u64, AppError> {
+    crate::db_client::TypedClient::execute_typed(unit.conn(), sql, params)
+        .await
+        .map_err(AppError::from_db_error)
+}
+
+/// Read one text value on the unit's transaction; `None` without a row.
+async fn query_text(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
+) -> Result<Option<String>, AppError> {
+    crate::db_client::TypedClient::query_typed_opt(unit.conn(), sql, params)
+        .await
+        .map_err(AppError::from_db_error)?
+        .map(|row| row.try_get(0).map_err(AppError::from_db_error))
+        .transpose()
+}
+
+/// The statement parameters, each with its explicit type (issue #964).
+macro_rules! params {
+    ($($value:expr => $ty:ident),* $(,)?) => {
+        &[$((&$value as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::$ty)),*]
+    };
+}
+{% else %}/// Call one of the job functions of the migration; each answers one JSON value
+/// (or no row). It carries no session: the functions scope themselves.
+async fn call(
+    state: &AppState,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<Option<serde_json::Value>, JobError> {
+    let row = sea_orm::ConnectionTrait::query_one_raw(
+        &state.db,
+        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
+    )
+    .await?;
+    let text: Option<String> = match row {
+        Some(row) => row.try_get_by_index(0)?,
+        None => None,
+    };
+    Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+}
+
+/// Run one statement on the unit's transaction; the rows it changed.
+async fn execute(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<u64, AppError> {
+{% if project.db_statement_functions %}    let conn = unit.conn().await.map_err(AppError::from_db_error)?;
+{% else %}    let conn = unit.conn();
+{% endif %}    sea_orm::ConnectionTrait::execute_raw(
+        conn,
+        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
+    )
+    .await
+    .map(|result| result.rows_affected())
+    .map_err(AppError::from_db_error)
+}
+
+/// Read one text value on the unit's transaction; `None` without a row.
+async fn query_text(
+    unit: &Tx<'_>,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<Option<String>, AppError> {
+{% if project.db_statement_functions %}    let conn = unit.conn().await.map_err(AppError::from_db_error)?;
+{% else %}    let conn = unit.conn();
+{% endif %}    sea_orm::ConnectionTrait::query_one_raw(
+        conn,
+        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
+    )
+    .await
+    .map_err(AppError::from_db_error)?
+    .map(|row| row.try_get_by_index(0).map_err(AppError::from_db_error))
+    .transpose()
+}
+
+/// The statement parameters.
+macro_rules! params {
+    ($($value:expr => $ty:ident),* $(,)?) => {
+        vec![$($value.clone().into()),*]
+    };
+}
+{% endif %}

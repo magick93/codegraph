@@ -2804,7 +2804,8 @@ parse error).
     a reason that is not a writable optional `String`, a nested child entity,
     a SQLite target.
 - **Status of a background run**: `GET /api/{v}/{domain}/operations/{job_id}`
-  answers `status` (`pending`, `running`, `succeeded`, `failed`), `error`,
+  answers `status` (`pending`, `running`, `succeeded`, `failed`,
+  `cancelled`), `cancel_requested_at`, `error`,
   `record_url` and the timestamps.
   - The starting 202 sends it as `Location` and `meta.status_url`, with
     `Retry-After`.
@@ -2817,6 +2818,48 @@ parse error).
   - A workflow transition's 202 sends `Location` too: the record's `/workflow`.
     It has no `Retry-After`, because people decide.
   - Both CORS layers expose `Location`, `Retry-After` and `ETag`.
+- **`src/jobs.rs` holds the rules every durable job shares**
+  (`scaffold/jobs.tera`, both topologies): `RetryPolicy` (runs, delays), what a
+  claim does with a job whose run died (`step`), and the `poll` loop. Background
+  operations, case tasks and webhook deliveries each declare a `RETRY`.
+  - `Replay::Safe` only where a repeat is harmless: the work commits with its
+    success mark, or the receiver can tell a repeat. A case task's operation
+    commits on its own, so it is `Replay::Never` and faults `OutcomeLost`.
+  - The tables and claim SQL stay separate: they are applied migrations, and
+    their leases differ.
+- **Webhook retries** (`webhook/delivery_rules.tera`, both dispatchers): five
+  tries, waiting 1, 6 and 36 minutes and 3.6 hours in between (plus jitter on
+  the monolith). `POST …/deliveries/{id}/retry` starts over with all of them.
+  - A last try due for over a day is never sent: before this rule the
+    dispatchers stopped one try early, and those rows are still there.
+- **`AuthInfo::may_administer(area, name, action)`** (`scaffold/admin_access.tera`,
+  in both middlewares) is the one check for administrative routes. Do not test
+  roles or `platform.*` scopes in a handler.
+- **Cancelling a background run**: `POST …/operations/{job_id}/cancel`
+  (`operation_jobs/cancel.tera`).
+  - A waiting job is cancelled at once (200). A running one answers 202: the
+    run asks `platform.operation_cancel_requested` before it commits, and rolls
+    back. The body is not interrupted, so it still runs to its end. A job that
+    succeeded or failed is 409; repeating a cancel is 200.
+  - The session that started the run may cancel it, and so may an
+    administrator (`AuthInfo::may_administer`: role, or `platform.operations.cancel`).
+    Another session that can read it gets 403.
+  - The record takes the `on_failure` transition, with "The operation was
+    cancelled" as the reason. There is no separate `on_cancel`.
+  - The request is a row in `platform.operation_cancellation`, not a column of
+    the job: a run holds its job row locked until it ends. Do not add a foreign
+    key to it; that check waits for the same lock.
+- **Finished-run webhooks**: subscribe with `event_entity =
+  "background_operation"`. `event_type` is `operation_succeeded`,
+  `operation_failed` or `operation_cancelled`.
+  - A trigger on the job row queues the event on `events_{domain}` in the
+    transaction that finishes the job, only when a webhook subscribes to it. The
+    normal webhook dispatcher signs and sends it. `payload` (`data` under
+    CloudEvents) is the operation as the status route gives it, without
+    `record_url`. The job's input is never sent.
+  - On Workers the domain needs `webhooks = true`, like for record events.
+- Both came after `026000_operation_jobs.sql` had been applied, so they ride
+  `028000_operation_events.sql`.
 - **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
   refusal above) + `service_ops_compile_gate -- --ignored
   generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
@@ -2825,7 +2868,8 @@ parse error).
   `tests/fixtures/manual_op_gate` over HTTP and Postgres: rollback after a
   write, a failing bulk item, two organizations' jobs at once, a lease
   that ran out under a live run, a refusal, three crashes, an interrupted
-  run, a revoked key, a changed role. The function legs write 2 or 10 records in the same number of
+  run, a revoked key, a changed role, a cancelled waiting and running job, one
+  event per finished job. The function legs write 2 or 10 records in the same number of
   statements. The worker legs also check the crate for wasm32.
 - **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
   compile-checked). **Deferred**: background ops on nested child entities,
@@ -3733,7 +3777,7 @@ generated-code traits: consumers branch on `TransportCapabilities`.
   byte-identical. `worker_wrangler.tera` emits `[[queues.producers]]` per CF
   channel and the owner's `[[queues.consumers]]` with `max_retries` (the
   at-least-once default) and `dead_letter_queue = "{queue}-dlq"`
-  (`scaffold/worker.rs::attach_cf_event_queues`). Docs: AsyncAPI
+  (`scaffold/worker/domain.rs::attach_cf_event_queues`). Docs: AsyncAPI
   `x-cloudflare-queues {queue, binding}`, `events.md` transport column
   `cloudflare-queues`.
 - **Producer**: the transactional producer stays pgmq-only (a Cloudflare
@@ -3788,7 +3832,7 @@ component coverage — the second warns, the first is hard).
   readback deserializes + sorts by `source_path`
   (`ingestor/nodes_deploy.rs`, `querier/deploy.rs`).
 - **Derivation** (workers scaffold,
-  `codegraph-generate/src/scaffold/worker.rs`): `DeployShape` resolves the
+  `codegraph-generate/src/scaffold/worker/deploy.rs`): `DeployShape` resolves the
   first `cloudflareWorkers` profile → its first deployment → that
   application; absent/unresolvable = pure config behavior (flag-off
   identity). Component ↔ worker bridges BY NAME (a domain-named api/worker
@@ -3807,7 +3851,7 @@ component coverage — the second warns, the first is hard).
   (conversion/hard-error/cache-input semantics), the grafeo round-trip
   tests in `querier/deploy.rs`, the doctor cross-check tests in
   `init_tests.rs`, and the scaffold derivation tests in
-  `scaffold/worker.rs`.
+  `scaffold/worker/`.
 - **Workerd parity** (from the first full consumer run — hr-platform never
   exercised these): the gateway carries a CORS layer under the monolith's
   `CORS_ALLOWED_ORIGINS` contract (dependency-free `gateway/src/cors.rs`,
@@ -4028,7 +4072,7 @@ its owning design.
       operator attention), never a re-run;
     - only a DEFINITE transient failure (an undeclared 5xx — the op
       errored) clears the marker and retries with exponential backoff (5 s
-      doubling, 300 s cap); `attempts > 5` faults `RetriesExhausted`
+      doubling, 300 s cap); a sixth claim faults `RetriesExhausted`
       without running; a store error loading the case counts against the
       same budget;
     - each op call has a timeout (`CASE_TASK_TIMEOUT_SECS`, default 120 s,
@@ -7638,7 +7682,7 @@ output change — THREE whole-tree canaries were re-blessed
 (`ux_rules_pre_feature_tree.sha256`, `forms_pre_feature_tree.sha256`, and
 `policy_rls_tests__flag_off_full_output_hashes.snap`), and each diff is
 exactly one `src/error.rs` hash: the monolith app, each worker, and the
-gateway crate (`scaffold/worker.rs` renders it too). No other file moves.
+gateway crate (`scaffold/worker/` renders it too). No other file moves.
 
 **The media contract is NESTING-aware (issue #713)**: the path data is
 resolved ONCE at plan-build time onto `MediaFieldPlan`
@@ -9192,7 +9236,7 @@ tokio-postgres's named prepare. Rules for worker templates (details in
   (`query_typed`, `query_typed_one`, `query_typed_opt`, `execute_typed`) with
   an explicit `tokio_postgres::types::Type` per parameter; statements with
   none pass `&[]` (not `simple_query`, which changes row and count shapes).
-  `worker_templates_send_hand_written_sql_typed` in `scaffold/worker.rs`
+  `worker_templates_send_hand_written_sql_typed` in `scaffold/worker/`
   lints the templates.
 - **cornucopia SQL** goes typed through `generic_client.tera`
   (`typed::plan` + `PARAM_TYPES`). The table comes from the
@@ -10913,7 +10957,7 @@ native `cargo check` cannot see this class.
   `uncovered_domain_worker_has_no_dispatch_surface`
   (`profile_smoke_tests` — multi-domain fixture, one covered) +
   `integration_dispatch_flag_rides_push_covered_domains`
-  (`scaffold/worker.rs` unit tests).
+  (`scaffold/worker/` unit tests).
 - **Dispatcher legs** (`integration/dispatcher.tera`): SeaORM
   `DatabaseConnection` (monolith) vs cornucopia `ClientSource` +
   `GenericClient` raw SQL (cornucopia); reqwest native vs `worker::Fetch`
@@ -11163,7 +11207,7 @@ optional (`#[serde(default)]`), so existing domains.toml files parse unchanged:
 | `webhooks` | `Option<bool>` | `false` (via `webhooks_or(default)`) | Enable webhook endpoint/subscription CRUD + dispatch/delivery on this domain's worker |
 | `queue_name` | `Option<String>` | `{app_name}-{domain}-webhooks` (via `queue_name_or()`) | Cloudflare Queue name for webhook delivery jobs (producer + consumer) |
 | `queue_binding` | `Option<String>` | `"WEBHOOK_QUEUE"` (via `queue_binding_or()`) | Cloudflare Queue binding name used in `env.queue(binding)` + wrangler |
-| `queue_max_retries` | `Option<u32>` | `5` (via `queue_max_retries_or()`) | Max delivery attempts before an endpoint is auto-deactivated |
+| `queue_max_retries` | `Option<u32>` | `5` (via `queue_max_retries_or()`) | Tries a delivery gets; after the last one its endpoint is switched off, unless another delivery got through meanwhile |
 | `queue_max_concurrency` | `Option<u32>` | None (omitted from wrangler) | Cloudflare Queues consumer `max_concurrency` |
 | `observability` | `Option<bool>` | `false` (via `observability_or(default)`) | Workers native observability: emits an `[observability]` wrangler block, installs a console panic hook + wasm tracing subscriber, and logs per-request metrics to the console |
 

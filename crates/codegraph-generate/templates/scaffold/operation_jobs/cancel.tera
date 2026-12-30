@@ -1,0 +1,117 @@
+/// How long cancelling a job nobody runs may take. Past it the next claim
+/// sees the request and cancels the job.
+const CANCEL_LEASE_SECS: i32 = 60;
+
+/// What a cancelled operation leaves as its reason.
+const CANCELLED: &str = "The operation was cancelled";
+
+/// Cancel `domain`'s job `id`. One that waits is cancelled at once (200). One
+/// that runs is asked to stop (202): the run looks for the request before it
+/// commits, and then rolls back everything it did. A run that is already
+/// committing still succeeds.
+pub async fn cancel(
+    state: &AppState,
+    info: &ApiKeyInfo,
+    headers: &HeaderMap,
+    domain: &'static str,
+    id: Uuid,
+) -> Result<axum::response::Response, AppError> {
+    let correlation_id = request_correlation_id(headers);
+    cancel_inner(state, info, correlation_id, domain, id)
+        .await
+        .map_err(|error| error.with_correlation_id(correlation_id))
+}
+
+async fn cancel_inner(
+    state: &AppState,
+    info: &ApiKeyInfo,
+    correlation_id: Uuid,
+    domain: &'static str,
+    id: Uuid,
+) -> Result<axum::response::Response, AppError> {
+    use axum::http::StatusCode;
+
+    let found = find(state, info, correlation_id, domain, id).await?;
+    // An operation someone else started takes an administrator.
+    if !found.own && info.may_administer("operations", "operations", "cancel").is_err() {
+        return Err(AppError::forbidden(
+            "only the session that started the operation, or an administrator, may cancel it",
+        ));
+    }
+    match found.operation.status {
+        BackgroundOperationStatus::Cancelled => {
+            return Ok(answer(StatusCode::OK, domain, found, correlation_id));
+        }
+        BackgroundOperationStatus::Succeeded | BackgroundOperationStatus::Failed => {
+            return Err(AppError::conflict("The operation has already finished"));
+        }
+        BackgroundOperationStatus::Pending | BackgroundOperationStatus::Running => {}
+    }
+
+    let unit_db = state.uow_client().await.map_err(AppError::from_db_error)?;
+    let unit = unit_db
+        .begin(unit_session(info, correlation_id))
+        .await
+        .map_err(AppError::from_db_error)?;
+{% if project.db_statement_functions %}    unit.begin_now().await.map_err(AppError::from_db_error)?;
+{% endif %}    execute(
+        &unit,
+        "INSERT INTO platform.operation_cancellation (job_id, organization_id, api_key_id, user_id) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (job_id) DO NOTHING",
+        params![
+            id => UUID,
+            info.organization_id => UUID,
+            info.api_key_id => UUID,
+            info.user_id => UUID,
+        ],
+    )
+    .await?;
+    unit.commit().await.map_err(AppError::from_db_error)?;
+
+    // The request is recorded: from here a failure only delays the cancelling
+    // to the job's next claim.
+    if let Err(e) = cancel_waiting(state, id).await {
+        tracing::warn!(job_id = %id, "background operation not cancelled yet: {e}");
+    }
+    let found = find(state, info, correlation_id, domain, id).await?;
+    let status = if found.retry_after.is_some() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok(answer(status, domain, found, correlation_id))
+}
+
+/// Cancel job `id` unless a run holds it.
+async fn cancel_waiting(state: &AppState, id: Uuid) -> Result<(), JobError> {
+    let claimed = call(
+        state,
+        "SELECT platform.claim_operation_cancel($1, $2)::text",
+        params![id => UUID, CANCEL_LEASE_SECS => INT4],
+    )
+    .await?;
+    let Some(claimed) = claimed.filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    let job: Job = serde_json::from_value(claimed)?;
+    close_cancelled(state, &job).await
+}
+
+/// Whether someone asked to cancel the job.
+async fn cancel_requested(state: &AppState, job: &Job) -> Result<bool, JobError> {
+    let requested = call(
+        state,
+        "SELECT platform.operation_cancel_requested($1)::text",
+        params![job.id => UUID],
+    )
+    .await?;
+    Ok(requested == Some(serde_json::Value::Bool(true)))
+}
+
+/// Close a claimed job as cancelled. Its record leaves the running state the
+/// way a failed run's does, with [`CANCELLED`] as the reason.
+async fn close_cancelled(state: &AppState, job: &Job) -> Result<(), JobError> {
+    let revoked = !principal_valid(state, job).await?;
+    close(state, job, revoked, "cancelled", CANCELLED).await
+}
+

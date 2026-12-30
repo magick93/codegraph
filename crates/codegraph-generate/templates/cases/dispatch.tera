@@ -22,7 +22,7 @@
 //! - only a DEFINITE transient failure (the operation answered an
 //!   undeclared 5xx — it errored, so its own transaction did not commit)
 //!   clears the marker and retries, backing off exponentially
-//!   ([`backoff_secs`]); an exhausted budget ([`MAX_ATTEMPTS`]) faults
+//!   ([`RETRY`]); an exhausted budget faults
 //!   `RetriesExhausted` without running; a store error loading the case
 //!   counts against the same budget;
 //! - a compare-and-swap conflict on the settle reloads the case and
@@ -66,6 +66,7 @@ use super::executor::{self, OperationVerdict, Settlement, TaskLauncher, TaskOutc
 use super::store::CaseStamp;
 use super::CaseRuntime;
 use crate::app_state::AppState;
+use crate::jobs::{Claimed, Replay, RetryPolicy, Step};
 
 /// How often the dispatcher polls the outbox.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -73,8 +74,15 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Rows claimed per poll.
 pub const BATCH: i64 = 16;
 
-/// Attempts before a transiently failing task faults (without running).
-pub const MAX_ATTEMPTS: i32 = 5;
+/// An operation commits on its own, before the task settles: once it began,
+/// a run nobody heard back from is never repeated.
+pub const RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: 5,
+    first_delay_secs: 5,
+    factor: 2,
+    max_delay_secs: 300,
+    replay: Replay::Never,
+};
 
 /// A `running` claim older than this is reclaimed (longer than the op
 /// timeout, so a live call is never reclaimed under it).
@@ -86,20 +94,6 @@ pub const DEFAULT_TASK_TIMEOUT_SECS: u64 = 120;
 /// Attempts at storing an outcome before the row is abandoned (its marker
 /// then resolves it as `OutcomeLost` on reclaim).
 pub const OUTCOME_STORE_ATTEMPTS: usize = 3;
-
-/// The first retry delay; doubles per attempt.
-pub const BACKOFF_BASE_SECS: i64 = 5;
-
-/// The retry delay cap.
-pub const BACKOFF_MAX_SECS: i64 = 300;
-
-/// The exponential backoff after `attempts` attempts.
-pub fn backoff_secs(attempts: i32) -> i64 {
-    let exponent = attempts.saturating_sub(1).clamp(0, 16) as u32;
-    BACKOFF_BASE_SECS
-        .saturating_mul(1_i64 << exponent)
-        .min(BACKOFF_MAX_SECS)
-}
 
 /// The per-operation timeout: `CASE_TASK_TIMEOUT_SECS`, else the default
 /// (clamped below [`STALE_CLAIM_SECS`]).
@@ -193,13 +187,12 @@ pub enum DispatchStatus {
 pub fn spawn(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     state.case_runtime.as_ref()?;
     Some(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
-        loop {
-            interval.tick().await;
+        crate::jobs::poll(POLL_INTERVAL, None, || async {
             if let Err(error) = dispatch_once(&state).await {
                 tracing::warn!("case task dispatch: {error}");
             }
-        }
+        })
+        .await;
     }))
 }
 
@@ -312,8 +305,13 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     if let Some(outcome) = row.outcome.clone() {
         return settle(runtime, row, true, move |_| outcome.clone()).await;
     }
+    let step = RETRY.step(&Claimed {
+        attempts: row.attempts,
+        started: row.op_started,
+        reported: false,
+    });
     // Invoked before, outcome never stored: UNKNOWN — fault, never re-run.
-    if row.op_started {
+    if step == Step::Lost {
         let outcome = faulted(
             "OutcomeLost",
             "the operation was invoked but its outcome was never stored (a crash, a lost \
@@ -324,10 +322,10 @@ async fn run_dispatch(state: &AppState, runtime: &CaseRuntime, row: &mut Dispatc
     }
     // An exhausted budget faults the task without running it (load errors
     // count against it too).
-    if row.attempts > MAX_ATTEMPTS {
+    if step == Step::Exhausted {
         let outcome = faulted(
             "RetriesExhausted",
-            format!("the task failed transiently {MAX_ATTEMPTS} times"),
+            format!("the task failed transiently {} times", RETRY.max_attempts),
         );
         return commit_and_settle(runtime, row, outcome).await;
     }

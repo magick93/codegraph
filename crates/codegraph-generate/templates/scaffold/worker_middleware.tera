@@ -48,7 +48,7 @@ pub enum AuthMode {
 /// Alias kept for handler ergonomics — generated handlers extract this type.
 pub type ApiKeyInfo = AuthInfo;
 
-#[derive(Deserialize)]
+{% include "scaffold/admin_access.tera" %}#[derive(Deserialize)]
 struct VerifyResult {
     valid: bool,
     api_key_id: Option<Uuid>,

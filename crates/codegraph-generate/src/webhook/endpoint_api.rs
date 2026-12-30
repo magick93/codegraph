@@ -41,19 +41,26 @@ impl GlobalGenerator for WebhookEndpointApiGenerator {
         // declared events; an empty architecture keeps the EXACT pre-#455
         // empty context (byte-identical rendering).
         let architecture = crate::evt_events::architecture_for(db, project, config).await?;
-        // Issue #1076: webhook administration is gated on the same admin-role
-        // floor as API-key administration.
-        let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
+        let background = !crate::ddd::service_ops::job_targets(db, config)
+            .await
+            .is_empty();
         let ctx = if architecture.is_empty() {
-            serde_json::json!({ "admin_roles": admin_roles })
+            serde_json::json!({})
         } else {
             serde_json::json!({
-                "admin_roles": admin_roles,
                 "evt_events": true,
                 "evt_declared_events": architecture
                     .declared_event_names()
                     .into_iter()
                     .map(str::to_string)
+                    .chain(
+                        // What `028000_operation_events.sql` sends.
+                        background
+                            .then_some(["succeeded", "failed", "cancelled"])
+                            .into_iter()
+                            .flatten()
+                            .map(|status| format!("operation_{status}")),
+                    )
                     .collect::<Vec<String>>(),
             })
         };

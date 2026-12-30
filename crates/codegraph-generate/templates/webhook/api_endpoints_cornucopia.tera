@@ -371,7 +371,7 @@ pub async fn retry_delivery(
     let updated = tx
         .execute_typed(
             "UPDATE platform.webhook_delivery \
-             SET next_retry_at = now(), response_status = NULL, response_body = NULL \
+             SET attempt = 1, next_retry_at = now(), response_status = NULL, response_body = NULL \
              WHERE id = $1 AND endpoint_id = $2 AND tenant_id = $3 AND delivered_at IS NULL",
             &[(&delivery_id, Type::UUID), (&endpoint_id, Type::UUID), (&tenant_id, Type::UUID)],
         )

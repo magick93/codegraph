@@ -2107,6 +2107,7 @@ fn check_answers(leg: Leg, document: serde_json::Value) -> Result<(), String> {
     ] {
         wanted.extend([200, 404, 409].map(|status| (decision, status)));
     }
+    wanted.extend([200, 202, 403, 404, 409].map(|status| ("time_operation_cancel", status)));
     if leg.is_worker() {
         wanted.push(("time_task_action_facts", 200));
         wanted.push(("time_task_action_grade", 200));

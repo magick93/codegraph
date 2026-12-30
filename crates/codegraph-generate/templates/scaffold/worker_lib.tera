@@ -19,7 +19,9 @@ pub mod error;
 pub mod openapi;
 {% endif %}/// Request unit of work: one transaction per request (issue #1086).
 pub mod uow;
-{% if operation_queue %}/// Background service operations (issue #1115).
+{% if has_webhooks or has_events or operation_queue %}/// What every background job has in common.
+pub mod jobs;
+{% endif %}{% if operation_queue %}/// Background service operations (issue #1115).
 pub mod operation_jobs;
 {% endif %}pub mod middleware;
 // Routers reference the metrics middleware at the crate root (monolith

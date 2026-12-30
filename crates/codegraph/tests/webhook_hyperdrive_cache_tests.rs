@@ -376,3 +376,168 @@ async fn one_event_gives_one_delivery_and_one_post_under_a_query_cache() {
         assert_eq!(fresh.posts.get(event), Some(&1), "posts: {:?}", fresh.posts);
     }
 }
+
+// ── Live: a delivery that keeps failing ──────────────────────────────────
+
+/// One dispatcher's emitted statements, driven by hand.
+struct Failing<'a> {
+    client: &'a tokio_postgres::Client,
+    claim: &'a str,
+    failed: &'a str,
+    deactivate: &'a str,
+    retry: &'a str,
+    /// The claim takes the lease as a second parameter.
+    leases: bool,
+}
+
+impl Failing<'_> {
+    async fn sql(&self, sql: &str) {
+        self.client.batch_execute(sql).await.expect(sql);
+    }
+
+    async fn claimed(&self) -> Vec<uuid::Uuid> {
+        let (tries, lease) = (5_i32, 0_i32);
+        let mut params: Vec<(&(dyn tokio_postgres::types::ToSql + Sync), Type)> =
+            vec![(&tries, Type::INT4)];
+        if self.leases {
+            params.push((&lease, Type::INT4));
+        }
+        let rows = self
+            .client
+            .query_typed(self.claim, &params)
+            .await
+            .expect("claim");
+        rows.iter().map(|row| row.get(0)).collect()
+    }
+
+    /// Fail try number `attempt` of `delivery`; the next one is due at once.
+    async fn fail(&self, delivery: uuid::Uuid, attempt: i32) {
+        assert_eq!(self.claimed().await, [delivery], "try {attempt}");
+        let (status, body, next) = (503_i32, "down", attempt + 1);
+        let due = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        self.client
+            .execute_typed(
+                self.failed,
+                &[
+                    (&status, Type::INT4),
+                    (&body, Type::TEXT),
+                    (&next, Type::INT4),
+                    (&due, Type::TIMESTAMPTZ),
+                    (&delivery, Type::UUID),
+                ],
+            )
+            .await
+            .expect("record the failure");
+    }
+
+    async fn deactivate(&self, delivery: uuid::Uuid) -> u64 {
+        self.client
+            .execute_typed(
+                self.deactivate,
+                &[
+                    (&uuid::Uuid::from_u128(1), Type::UUID),
+                    (&delivery, Type::UUID),
+                ],
+            )
+            .await
+            .expect("deactivate")
+    }
+}
+
+/// A delivery gets five tries, then its endpoint goes off, unless something
+/// got through meanwhile. Retry starts over, and what an older version left
+/// one try short is not suddenly sent.
+#[tokio::test]
+#[ignore = "needs Postgres (DATABASE_URL); the test-ops-integration lane"]
+async fn an_endpoint_that_stays_down_is_switched_off_after_its_last_try() {
+    let base = resolve_base_target().await.expect("a Postgres base target");
+    for (dispatcher, api, leases) in [
+        (
+            workers_dispatcher(),
+            "webhook/api_endpoints_cornucopia.tera",
+            true,
+        ),
+        (monolith_dispatcher(), "webhook/api_endpoints.tera", false),
+    ] {
+        let statements = sql_statements(&dispatcher);
+        let api = sql_statements(&render(api, serde_json::json!({})));
+        let db = GateDb::create(base.clone()).await.expect("database");
+        let (client, connection) = tokio_postgres::connect(&db.url(), tokio_postgres::NoTls)
+            .await
+            .expect("connect");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let run = Failing {
+            client: &client,
+            claim: statement(&statements, ".attempt < $1"),
+            failed: statement(&statements, "attempt = $3, next_retry_at = $4"),
+            deactivate: statement(&statements, "is_active = false"),
+            retry: statement(&api, "attempt = 1, next_retry_at = now()"),
+            leases,
+        };
+        run.sql(WEBHOOK_TABLES).await;
+        // The monolith's claim joins the subscription.
+        run.sql(
+            "CREATE TABLE platform.event_subscription ( \
+                 id uuid PRIMARY KEY, event_domain text, event_entity text, event_type text); \
+             INSERT INTO platform.event_subscription (id) \
+                 VALUES ('00000000-0000-0000-0000-000000000003'); \
+             INSERT INTO platform.webhook_endpoint (id, url) \
+                 VALUES ('00000000-0000-0000-0000-000000000001', 'x');",
+        )
+        .await;
+        let add = |id: u32, attempt: i32, due: &str, delivered: &str| {
+            format!(
+                "INSERT INTO platform.webhook_delivery \
+                 (id, tenant_id, endpoint_id, subscription_id, event_payload, attempt, next_retry_at, delivered_at) \
+                 VALUES ('00000000-0000-0000-0000-{id:012}', '00000000-0000-0000-0000-000000000002', \
+                 '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000003', \
+                 '{{}}', {attempt}, {due}, {delivered});"
+            )
+        };
+        let id = |id: u32| format!("00000000-0000-0000-0000-{id:012}").parse().unwrap();
+        let (left_behind, failing): (uuid::Uuid, uuid::Uuid) = (id(10), id(11));
+        run.sql(&add(10, 5, "now() - interval '2 days'", "NULL"))
+            .await;
+        run.sql(&add(11, 1, "now()", "NULL")).await;
+
+        for attempt in 1..=5 {
+            run.fail(failing, attempt).await;
+        }
+        assert!(run.claimed().await.is_empty(), "five tries, then none");
+
+        // Something got through while it was failing: the endpoint works.
+        run.sql(&add(12, 1, "NULL", "now() + interval '1 second'"))
+            .await;
+        assert_eq!(run.deactivate(failing).await, 0);
+        run.sql("DELETE FROM platform.webhook_delivery WHERE delivered_at IS NOT NULL")
+            .await;
+        assert_eq!(run.deactivate(failing).await, 1);
+        assert_eq!(run.deactivate(failing).await, 0, "only once");
+
+        // Switched on again, Retry gives either delivery all its tries.
+        run.sql("UPDATE platform.webhook_endpoint SET is_active = true")
+            .await;
+        for delivery in [failing, left_behind] {
+            assert!(run.claimed().await.is_empty());
+            let updated = client
+                .execute_typed(
+                    run.retry,
+                    &[
+                        (&delivery, Type::UUID),
+                        (&uuid::Uuid::from_u128(1), Type::UUID),
+                        (&uuid::Uuid::from_u128(2), Type::UUID),
+                    ],
+                )
+                .await
+                .expect("retry");
+            assert_eq!(updated, 1);
+            for attempt in 1..=5 {
+                run.fail(delivery, attempt).await;
+            }
+        }
+        drop(client);
+        db.cleanup().await;
+    }
+}

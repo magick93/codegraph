@@ -62,7 +62,7 @@ impl std::fmt::Debug for AuthMode {
 /// Legacy alias for backward compatibility with handlers expecting ApiKeyInfo.
 pub type ApiKeyInfo = AuthInfo;
 
-#[derive(Deserialize)]
+{% include "scaffold/admin_access.tera" %}#[derive(Deserialize)]
 struct VerifyResult {
     valid: bool,
     api_key_id: Option<Uuid>,

@@ -35,10 +35,6 @@ use crate::db_client::{DbClient, DbTx, TypedClient};
 use crate::error::AppError;
 use crate::middleware::{AuthInfo, AuthMode};
 
-/// Org roles that may administer API keys: `[rbac] roles_hierarchy` down to
-/// `admin` (or the top role when the hierarchy declares no `admin`).
-const ADMIN_ROLES: &[&str] = &[{% for role in admin_roles %}"{{ role }}"{% if not loop.last %}, {% endif %}{% endfor %}];
-
 /// The routes, at their full `/api/{{ project.api_version }}` paths: static segments win over the
 /// gateway's `/api/v1/{domain}/{*path}` forward.
 pub fn auth_routes() -> axum::Router<AppState> {
@@ -373,32 +369,8 @@ pub async fn revoke_api_key(
 
 /// Whether the session may perform `action` on API keys.
 fn authorize(info: &AuthInfo, action: &str) -> Result<(), AppError> {
-    match info.auth_mode {
-        AuthMode::ApiKey { .. } => {
-            let specific = format!("platform.api_keys.{action}");
-            let held = info.scopes.iter().any(|scope| {
-                scope == "*" || scope == "platform.api_keys.*" || *scope == specific
-            });
-            if held {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the API key lacks the scope `{specific}` (or `platform.api_keys.*`)"
-                )))
-            }
-        }
-        AuthMode::Jwt { .. } => {
-            if ADMIN_ROLES.contains(&info.role.as_str()) {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the role `{}` may not administer API keys (requires one of: {})",
-                    info.role,
-                    ADMIN_ROLES.join(", ")
-                )))
-            }
-        }
-    }
+    info.may_administer("api_keys", "API keys", action)
+        .map_err(AppError::forbidden)
 }
 
 /// Acquire the per-request database client from the gateway's client source.

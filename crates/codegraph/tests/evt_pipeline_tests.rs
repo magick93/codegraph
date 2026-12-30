@@ -277,7 +277,7 @@ async fn evt_input_generates_the_typed_events_plane() {
     // Webhook dispatch drain: the typed-envelope branch plus the
     // dispatch_registered delete condition.
     let dispatch = read_out(&files, "src/webhook_dispatch.rs");
-    assert!(dispatch.contains("is_typed_envelope"), "{dispatch}");
+    assert!(dispatch.contains("EventRef::of(&message)"), "{dispatch}");
     assert!(
         dispatch.contains("dispatch_registered(\n                    self.db.clone(),"),
         "the delete condition extends to consumer dispatches"
@@ -447,10 +447,6 @@ async fn no_evt_input_generates_no_events_plane() {
 
     // Webhook templates render their pre-#455 branches.
     let dispatch_off = read_out(&files_off, "src/webhook_dispatch.rs");
-    assert!(
-        !dispatch_off.contains("is_typed_envelope"),
-        "{dispatch_off}"
-    );
     assert!(!dispatch_off.contains("dispatch_registered"));
     let api_off = read_out(&files_off, "src/webhook_api.rs");
     assert!(!api_off.contains("DECLARED"), "{api_off}");

@@ -20,6 +20,9 @@ pub struct ScaffoldContext {
     /// every configured domain's postgres schema plus `common` (codelists)
     /// and the `platform` infra schema. Rendered into the grant migrations.
     pub grant_schemas: Vec<String>,
+    /// Org roles that may administer the organization
+    /// ([`crate::authz::admin_roles`]); the middleware holds the check.
+    pub admin_roles: Vec<String>,
     pub codegraph_workflow_path: String,
     pub type_contracts_path: String,
     pub domain_types_path: String,
@@ -51,6 +54,8 @@ pub struct ScaffoldContext {
     /// Some operation runs in the background (issue #1115): the
     /// `operation_jobs` module, its migration and its polling loop.
     pub has_operation_jobs: bool,
+    /// Some durable background job runs: `src/jobs.rs` holds its rules.
+    pub has_jobs: bool,
     /// The identity + API-key admin routes are mounted (issue #993).
     pub has_auth_routes: bool,
     /// Whether a case decision task is bound (issue #875) — gates the
@@ -468,6 +473,7 @@ impl GlobalGenerator for ScaffoldGenerator {
         let has_ddd_decisions = crate::ddd::decisions::graph_has_ddd_decisions(db).await;
 
         let ctx = ScaffoldContext {
+            admin_roles: crate::authz::admin_roles(config.rbac.as_ref()),
             app_name: project.identity.app_name.clone(),
             domains,
             grant_schemas,
@@ -487,6 +493,10 @@ impl GlobalGenerator for ScaffoldGenerator {
             has_events,
             has_cases,
             has_operation_jobs: !operation_jobs.is_empty(),
+            has_jobs: self.has_webhooks
+                || has_function_events
+                || has_cases
+                || !operation_jobs.is_empty(),
             has_auth_routes: project.auth_api_routes_enabled(),
             has_case_decisions,
             has_ddd_decisions,
@@ -601,8 +611,15 @@ impl GlobalGenerator for ScaffoldGenerator {
             content: uow,
         });
 
+        if ctx.has_jobs {
+            files.push(super::jobs::module(tera, project, &self.output_dir)?);
+        }
         if !operation_jobs.is_empty() {
-            files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
+            files.extend(super::operation_jobs::migrations(
+                tera,
+                project,
+                &self.output_dir,
+            )?);
             files.push(super::operation_jobs::module(
                 tera,
                 project,
@@ -950,6 +967,7 @@ mod tests {
 
     fn test_ctx() -> ScaffoldContext {
         ScaffoldContext {
+            admin_roles: vec!["owner".to_string()],
             app_name: "onboarding-app".to_string(),
             grant_schemas: vec![
                 "common".to_string(),
@@ -990,6 +1008,7 @@ mod tests {
             has_events: false,
             has_cases: false,
             has_operation_jobs: false,
+            has_jobs: false,
             has_auth_routes: false,
             has_case_decisions: false,
             has_ddd_decisions: false,

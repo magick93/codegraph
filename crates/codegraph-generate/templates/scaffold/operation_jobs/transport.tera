@@ -57,23 +57,26 @@ pub async fn sweep(state: &AppState, domain: &str) -> Result<(), JobError> {
         .filter(|secs| *secs > 0)
         .unwrap_or(5);
     tokio::spawn(async move {
-        loop {
-            for domain in [{% for domain in domains %}"{{ domain }}"{% if not loop.last %}, {% endif %}{% endfor %}] {
-                match due(&state, domain).await {
-                    Ok(ids) => {
-                        for id in ids {
-                            let state = state.clone();
-                            tokio::spawn(async move {
-                                if let Err(e) = run(&state, id).await {
-                                    tracing::error!(job_id = %id, "background operation not settled: {e}");
-                                }
-                            });
+        crate::jobs::poll(std::time::Duration::from_secs(poll), Some(&WAKE), || run_due(&state)).await;
+    })
+}
+
+/// Start every due job, each on its own task.
+{% if worker_queue_binding %}#[cfg(not(target_arch = "wasm32"))]
+{% endif %}async fn run_due(state: &AppState) {
+    for domain in [{% for domain in domains %}"{{ domain }}"{% if not loop.last %}, {% endif %}{% endfor %}] {
+        match due(state, domain).await {
+            Ok(ids) => {
+                for id in ids {
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = run(&state, id).await {
+                            tracing::error!(job_id = %id, "background operation not settled: {e}");
                         }
-                    }
-                    Err(e) => tracing::warn!(domain, "operation job poll failed: {e}"),
+                    });
                 }
             }
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(poll), WAKE.notified()).await;
+            Err(e) => tracing::warn!(domain, "operation job poll failed: {e}"),
         }
-    })
+    }
 }

@@ -102,6 +102,8 @@ fn render<C: serde::Serialize>(template: &str, context: &C, project: &ProjectCon
 /// an empty per-run context is enough.
 fn empty_scaffold_context(has_admin_cli: bool) -> ScaffoldContext {
     ScaffoldContext {
+        admin_roles: vec!["owner".to_string()],
+        has_jobs: false,
         has_cases: false,
         has_operation_jobs: false,
         has_auth_routes: false,

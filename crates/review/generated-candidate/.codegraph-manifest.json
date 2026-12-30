@@ -516,6 +516,7 @@
     "src/entity/rsvp_rsvp_event.rs",
     "src/error.rs",
     "src/integrations.rs",
+    "src/jobs.rs",
     "src/lib.rs",
     "src/main.rs",
     "src/metrics_middleware.rs",
