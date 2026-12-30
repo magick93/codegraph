@@ -35,16 +35,6 @@ use tokio_postgres::types::Type;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Deliveries that all failed deactivate their endpoint. A receiver tells a
-/// repeated delivery by its `X-Webhook-Id`.
-const RETRY: RetryPolicy = RetryPolicy {
-    max_attempts: {{ queue_max_retries }},
-    first_delay_secs: 10,
-    factor: 2,
-    max_delay_secs: 86_400,
-    replay: Replay::Safe,
-};
-
 /// How long a dispatched delivery is left to its consumer before the drain
 /// may dispatch it again (issue #1082). Hosted Queues often take tens of
 /// seconds from enqueue to consumer; the old 10 s window re-sent rows that
@@ -109,7 +99,7 @@ fn outbound_headers(
     headers
 }
 
-{% include "webhook/event_ref.tera" %}#[cfg(not(target_arch = "wasm32"))]
+{% include "webhook/delivery_rules.tera" %}#[cfg(not(target_arch = "wasm32"))]
 async fn http_post(
     url: &str,
     body: Vec<u8>,
@@ -241,14 +231,21 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
             .map_err(|e| e.to_string())?;
 
         if RETRY.spent(attempt) {
-            client
+            let deactivated = client
                 .execute_typed(
-                    "UPDATE platform.webhook_endpoint SET is_active = false WHERE id = $1",
-                    &[(&job.endpoint_id, Type::UUID)],
+                    DEACTIVATE,
+                    &[(&job.endpoint_id, Type::UUID), (&job.delivery_id, Type::UUID)],
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            tracing::warn!(endpoint_id = %job.endpoint_id, "webhook endpoint deactivated after exhausting retries");
+            tracing::warn!(
+                delivery_id = %job.delivery_id,
+                endpoint_id = %job.endpoint_id,
+                status = ?status,
+                endpoint_deactivated = deactivated > 0,
+                "webhook delivery failed for the last time"
+            );
+            return Ok(());
         }
 
         // The failed attempt and its backoff are recorded on the row, and
@@ -269,7 +266,9 @@ pub async fn deliver_job(state: &AppState, job: &DeliveryJob) -> Result<(), Stri
 /// Claim the deliveries that are due for (re)delivery (issue #1082): one
 /// UPDATE moves each claimed row's `next_retry_at` a lease ahead and returns
 /// it, so a row is dispatched once per lease and two concurrent drains never
-/// claim the same row (`FOR UPDATE SKIP LOCKED`). Being a write, it is never
+/// claim the same row (`FOR UPDATE SKIP LOCKED`). A last try that has been due
+/// for over a day is left alone: an older version stopped one try early and
+/// left such rows behind. Being a write, it is never
 /// served from a query cache.
 async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> {
     let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
@@ -281,7 +280,8 @@ async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> 
                  SELECT r.id FROM platform.webhook_delivery r \
                  JOIN platform.webhook_endpoint e ON e.id = r.endpoint_id \
                  WHERE r.delivered_at IS NULL \
-                   AND r.attempt < $1 \
+                   AND (r.attempt < $1 \
+                     OR (r.attempt = $1 AND r.next_retry_at > now() - interval '1 day')) \
                    AND (r.next_retry_at IS NULL OR r.next_retry_at <= now()) \
                    AND e.is_active = true \
                  ORDER BY r.created_at ASC LIMIT 50 \

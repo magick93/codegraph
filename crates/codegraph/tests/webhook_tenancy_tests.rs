@@ -688,7 +688,8 @@ fn a_subscription_is_looked_up_from_either_envelope() {
          [dependencies]\nserde_json = \"1\"\nuuid = \"1\"\n\n[workspace]\n",
     )
     .unwrap();
-    let reading = render("webhook/event_ref.tera", serde_json::json!({}));
+    let rules = render("webhook/delivery_rules.tera", serde_json::json!({}));
+    let reading = &rules[rules.find("/// What a queued event").expect("the reading")..];
     std::fs::write(
         root.join("src/main.rs"),
         format!(

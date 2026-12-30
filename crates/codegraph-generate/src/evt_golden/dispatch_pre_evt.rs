@@ -13,15 +13,25 @@ use crate::jobs::{Replay, RetryPolicy};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Deliveries that all failed deactivate their endpoint. A receiver tells a
-/// repeated delivery by its `X-Webhook-Id`.
+/// When a delivery is tried: at once, then after 1 minute, 6, 36 and about 3.6
+/// hours, so an endpoint may be down for hours. A receiver tells a repeated
+/// delivery by its `X-Webhook-Id`.
 const RETRY: RetryPolicy = RetryPolicy {
     max_attempts: 5,
-    first_delay_secs: 10,
-    factor: 2,
-    max_delay_secs: 86_400,
+    first_delay_secs: 60,
+    factor: 6,
+    max_delay_secs: 4 * 60 * 60,
     replay: Replay::Safe,
 };
+
+/// Switch endpoint `$1` off after delivery `$2` had all its tries, unless
+/// another delivery got through since that one was created: an event the
+/// receiver always refuses does not disable an endpoint that works.
+const DEACTIVATE: &str = "UPDATE platform.webhook_endpoint e SET is_active = false \
+    WHERE e.id = $1 AND e.is_active AND NOT EXISTS ( \
+        SELECT 1 FROM platform.webhook_delivery failed \
+          JOIN platform.webhook_delivery other ON other.endpoint_id = failed.endpoint_id \
+         WHERE failed.id = $2 AND other.delivered_at > failed.created_at)";
 
 /// What a queued event is about, for finding its subscriptions.
 struct EventRef {
@@ -97,6 +107,8 @@ impl WebhookDispatcher {
     /// Also reads new domain events from pgmq and creates delivery records.
     async fn dispatch_pending(&self) -> Result<(), Box<dyn std::error::Error>> {
         // 1. Find undelivered deliveries that are ready for retry
+        // A last try due for over a day is left alone: an older version stopped
+        // one try early and left such rows behind.
         let pending = self
             .db
             .query_all_raw(Statement::from_sql_and_values(
@@ -117,7 +129,8 @@ impl WebhookDispatcher {
                 JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id
                 JOIN platform.event_subscription s ON s.id = d.subscription_id
                 WHERE d.delivered_at IS NULL
-                  AND d.attempt < $1
+                  AND (d.attempt < $1
+                    OR (d.attempt = $1 AND d.next_retry_at > now() - interval '1 day'))
                   AND (d.next_retry_at IS NULL OR d.next_retry_at <= now())
                   AND e.is_active = true
                 ORDER BY d.created_at ASC
@@ -452,26 +465,24 @@ impl WebhookDispatcher {
                 ))
                 .await;
 
-            // Auto-deactivate endpoint after exhausting retries
             if RETRY.spent(attempt) {
-                let _ = self
+                let deactivated = self
                     .db
                     .execute_raw(Statement::from_sql_and_values(
                         DatabaseBackend::Postgres,
-                        r#"
-                        UPDATE platform.webhook_endpoint
-                        SET is_active = false
-                        WHERE id = $1
-                        "#,
-                        [endpoint_id.into()],
+                        DEACTIVATE,
+                        [endpoint_id.into(), delivery_id.into()],
                     ))
-                    .await;
-
-                metrics::counter!("webhook_endpoint_deactivated",
-                    "endpoint" => endpoint_id.to_string(),
-                )
-                .increment(1);
-                tracing::warn!(endpoint_id = %endpoint_id, "webhook endpoint deactivated after exhausting retries");
+                    .await
+                    .is_ok_and(|result| result.rows_affected() > 0);
+                tracing::warn!(delivery_id = %delivery_id, endpoint_id = %endpoint_id, "webhook delivery failed for the last time");
+                if deactivated {
+                    metrics::counter!("webhook_endpoint_deactivated",
+                        "endpoint" => endpoint_id.to_string(),
+                    )
+                    .increment(1);
+                    tracing::warn!(endpoint_id = %endpoint_id, "webhook endpoint deactivated: nothing got through while it was retried");
+                }
             }
         }
     }
@@ -561,8 +572,7 @@ async fn dead_letter(
     }
 }
 {% endif %}
-/// Compute next retry delay with exponential backoff + jitter.
-/// Attempt 1: ~10s, 2: ~20s, 3: ~40s, 4: ~80s, 5: ~160s
+/// When the try after `attempt` is due: [`RETRY`] plus jitter.
 fn delay_for_attempt(attempt: i32) -> chrono::DateTime<chrono::Utc> {
     let base_secs = RETRY.delay_secs(attempt);
     let jitter = fastrand::i64(0..=base_secs / 4);
@@ -574,47 +584,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_delay_for_attempt_1() {
-        let delay = delay_for_attempt(1);
+    fn an_endpoint_has_hours_to_come_back() {
         let now = chrono::Utc::now();
-        let secs = (delay - now).num_seconds();
-        // Base 10s, jitter 0..=2, so range 10..=12
-        assert!(secs >= 10 && secs <= 13, "attempt 1 delay {secs}s out of range [10,13]");
-    }
-
-    #[test]
-    fn test_delay_for_attempt_2() {
-        let delay = delay_for_attempt(2);
-        let now = chrono::Utc::now();
-        let secs = (delay - now).num_seconds();
-        // Base 20s, jitter 0..=5, so range 20..=25
-        assert!(secs >= 20 && secs <= 26, "attempt 2 delay {secs}s out of range [20,26]");
-    }
-
-    #[test]
-    fn test_delay_for_attempt_3() {
-        let delay = delay_for_attempt(3);
-        let now = chrono::Utc::now();
-        let secs = (delay - now).num_seconds();
-        // Base 40s, jitter 0..=10, so range 40..=50
-        assert!(secs >= 40 && secs <= 51, "attempt 3 delay {secs}s out of range [40,51]");
-    }
-
-    #[test]
-    fn test_delay_for_attempt_0_saturates() {
-        let delay = delay_for_attempt(0);
-        let now = chrono::Utc::now();
-        let secs = (delay - now).num_seconds();
-        assert!(secs >= 10 && secs <= 13, "attempt 0 should saturate to 1, got {secs}s");
-    }
-
-    #[test]
-    fn test_delay_increases_with_attempt() {
-        let d1 = delay_for_attempt(1);
-        let d2 = delay_for_attempt(2);
-        let d3 = delay_for_attempt(3);
-        assert!(d2 > d1, "attempt 2 should be later than attempt 1");
-        assert!(d3 > d2, "attempt 3 should be later than attempt 2");
+        // The jitter adds at most a quarter.
+        for (attempt, base) in [(0, 60), (1, 60), (2, 360), (3, 2_160), (4, 12_960), (9, 14_400)] {
+            let secs = (delay_for_attempt(attempt) - now).num_seconds();
+            assert!((base..=base + base / 4 + 1).contains(&secs), "attempt {attempt}: {secs}s");
+        }
     }
 
     #[test]

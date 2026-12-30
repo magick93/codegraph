@@ -534,7 +534,7 @@ Top-level tables:
 | `webhooks` | bool | `false` | Webhook CRUD + dispatch + delivery on this domain's worker. |
 | `queue_name` | string | `{app}-{domain}-webhooks` | Cloudflare Queue name for webhook deliveries. |
 | `queue_binding` | string | `"WEBHOOK_QUEUE"` | Queue binding name. |
-| `queue_max_retries` | int | `5` | Delivery attempts before endpoint auto-deactivation. |
+| `queue_max_retries` | int | `5` | Tries a delivery gets (spread over about 4 hours by default) before its endpoint is switched off. |
 | `queue_max_concurrency` | int | unset | Queues consumer `max_concurrency`. |
 | `observability` | bool | `false` | Workers native observability (wrangler block with automatic traces, console panic hook, per-request metrics). |
 | `observability_destinations` | list[string] | unset | Cloudflare OpenTelemetry destinations the worker's logs and traces export to. |

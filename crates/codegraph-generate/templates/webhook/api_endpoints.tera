@@ -796,7 +796,7 @@ pub async fn retry_delivery(
             DatabaseBackend::Postgres,
             r#"
             UPDATE platform.webhook_delivery
-            SET next_retry_at = now(), response_status = NULL, response_body = NULL
+            SET attempt = 1, next_retry_at = now(), response_status = NULL, response_body = NULL
             WHERE id = $1 AND endpoint_id = $2 AND tenant_id = $3 AND delivered_at IS NULL
             "#,
             [delivery_id.into(), endpoint_id.into(), api_key_info.organization_id.into()],

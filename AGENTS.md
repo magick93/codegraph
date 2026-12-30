@@ -2827,6 +2827,11 @@ parse error).
     commits on its own, so it is `Replay::Never` and faults `OutcomeLost`.
   - The tables and claim SQL stay separate: they are applied migrations, and
     their leases differ.
+- **Webhook retries** (`webhook/delivery_rules.tera`, both dispatchers): five
+  tries, waiting 1, 6 and 36 minutes and 3.6 hours in between (plus jitter on
+  the monolith). `POST …/deliveries/{id}/retry` starts over with all of them.
+  - A last try due for over a day is never sent: before this rule the
+    dispatchers stopped one try early, and those rows are still there.
 - **`AuthInfo::may_administer(area, name, action)`** (`scaffold/admin_access.tera`,
   in both middlewares) is the one check for administrative routes. Do not test
   roles or `platform.*` scopes in a handler.
@@ -11198,7 +11203,7 @@ optional (`#[serde(default)]`), so existing domains.toml files parse unchanged:
 | `webhooks` | `Option<bool>` | `false` (via `webhooks_or(default)`) | Enable webhook endpoint/subscription CRUD + dispatch/delivery on this domain's worker |
 | `queue_name` | `Option<String>` | `{app_name}-{domain}-webhooks` (via `queue_name_or()`) | Cloudflare Queue name for webhook delivery jobs (producer + consumer) |
 | `queue_binding` | `Option<String>` | `"WEBHOOK_QUEUE"` (via `queue_binding_or()`) | Cloudflare Queue binding name used in `env.queue(binding)` + wrangler |
-| `queue_max_retries` | `Option<u32>` | `5` (via `queue_max_retries_or()`) | Max delivery attempts before an endpoint is auto-deactivated |
+| `queue_max_retries` | `Option<u32>` | `5` (via `queue_max_retries_or()`) | Tries a delivery gets; after the last one its endpoint is switched off, unless another delivery got through meanwhile |
 | `queue_max_concurrency` | `Option<u32>` | None (omitted from wrangler) | Cloudflare Queues consumer `max_concurrency` |
 | `observability` | `Option<bool>` | `false` (via `observability_or(default)`) | Workers native observability: emits an `[observability]` wrangler block, installs a console panic hook + wasm tracing subscriber, and logs per-request metrics to the console |
 

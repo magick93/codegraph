@@ -1,0 +1,46 @@
+/// When a delivery is tried: at once, then after 1 minute, 6, 36 and about 3.6
+/// hours, so an endpoint may be down for hours. A receiver tells a repeated
+/// delivery by its `X-Webhook-Id`.
+const RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: {{ queue_max_retries | default(value=5) }},
+    first_delay_secs: 60,
+    factor: 6,
+    max_delay_secs: 4 * 60 * 60,
+    replay: Replay::Safe,
+};
+
+/// Switch endpoint `$1` off after delivery `$2` had all its tries, unless
+/// another delivery got through since that one was created: an event the
+/// receiver always refuses does not disable an endpoint that works.
+const DEACTIVATE: &str = "UPDATE platform.webhook_endpoint e SET is_active = false \
+    WHERE e.id = $1 AND e.is_active AND NOT EXISTS ( \
+        SELECT 1 FROM platform.webhook_delivery failed \
+          JOIN platform.webhook_delivery other ON other.endpoint_id = failed.endpoint_id \
+         WHERE failed.id = $2 AND other.delivered_at > failed.created_at)";
+
+/// What a queued event is about, for finding its subscriptions.
+struct EventRef {
+    event_type: String,
+    domain: String,
+    entity: String,
+    tenant_id: Uuid,
+}
+
+impl EventRef {
+    /// Read either envelope: a native one names its event `event` (declared)
+    /// or `event_type` (a record change), a CloudEvents one `type`.
+    fn of(message: &serde_json::Value) -> Self {
+        let text = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| message.get(*key).and_then(|value| value.as_str()))
+                .unwrap_or_default()
+        };
+        Self {
+            event_type: text(&["event", "type", "event_type"]).to_string(),
+            domain: text(&["domain"]).to_string(),
+            entity: text(&["entity_table"]).to_string(),
+            tenant_id: text(&["tenant_id", "tenantid"]).parse().unwrap_or_default(),
+        }
+    }
+}
+
