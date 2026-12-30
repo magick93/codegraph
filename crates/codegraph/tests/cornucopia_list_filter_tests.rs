@@ -83,6 +83,7 @@ description = "cornucopia list filters in SQL"
 
 [profiles.cornucopia-filters.features]
 persistence_provider = "cornucopia"
+ux_rules = true
 deployment_topology = "monolith"
 
 [profiles.cornucopia-filters.api]
@@ -238,6 +239,23 @@ async fn list_and_count_carry_every_filter() {
             "orderable filters take range operators (issue #1001):\n{list}"
         );
     }
+    // `?sort=` (issue #1153): its own statement, one CASE pair per sortable
+    // column, `id` last.
+    let sorted = statement(&sql, "list_shift_sorted");
+    assert!(
+        sorted.starts_with(&format!(
+            "--! list_shift_sorted ({params}, include_deleted, sort, descending, page_size, offset)"
+        )),
+        "the sorted list takes every filter:\n{sorted}"
+    );
+    assert!(
+        sorted.contains(
+            "CASE WHEN :sort::text = 'minutes' AND NOT :descending::bool THEN \"minutes\" END ASC,"
+        ) && sorted.contains(
+            "CASE WHEN :sort::text = 'minutes' AND :descending::bool THEN \"minutes\" END DESC,"
+        ) && sorted.contains("\"id\" ASC\nLIMIT"),
+        "{sorted}"
+    );
     assert!(
         !sql.contains("--! filter_"),
         "no per-filter id queries remain:\n{sql}"
@@ -258,6 +276,12 @@ async fn list_and_count_carry_every_filter() {
             "list_shift().bind(db, {binds}, &page_size_i, &offset)"
         )),
         "the list binds every filter, then page_size and offset:\n{list}"
+    );
+    assert!(
+        list.contains(&format!(
+            "list_shift_sorted().bind(db, {binds}, &include_deleted, &sort, &descending, &page_size_i, &offset)"
+        )),
+        "a sorted request runs the sorted statement:\n{list}"
     );
     assert!(
         list.contains("let f_day__gte: Option<String> = filters.get(\"day[gte]\").cloned();"),
@@ -617,6 +641,7 @@ async fn filtered_pages_partition_the_filtered_set() {
             "range window {window:?} must select a strict subset ({n})"
         );
     }
+    sorted_pages_follow_the_column(&client, &sql, &shifts).await;
     println!(
         "[filters] {combinations} filter combinations over {} shifts: counts and pages match",
         shifts.len()
@@ -624,4 +649,50 @@ async fn filtered_pages_partition_the_filtered_set() {
 
     drop(client);
     db.cleanup().await;
+}
+
+/// `?sort=minutes` both ways (issue #1153): pages follow the column, ties
+/// fall back to `id`, and a filter still applies.
+async fn sorted_pages_follow_the_column(client: &Client, sql: &str, shifts: &[Shift]) {
+    let (sorted_sql, order) = positional(statement(sql, "list_shift_sorted"));
+    let mut expected_order: Vec<&str> = FILTER_PARAMS.to_vec();
+    expected_order.extend([
+        "include_deleted",
+        "sort",
+        "descending",
+        "page_size",
+        "offset",
+    ]);
+    assert_eq!(order, expected_order, "the adapter's bind order");
+    let filter = Filter::from([("f_status", "open".to_string())]);
+    let values = filter_values(&filter);
+    for descending in [false, true] {
+        let mut expected: Vec<&Shift> = shifts.iter().filter(|s| matches(s, &filter)).collect();
+        expected.sort_by(|a, b| {
+            let by_minutes = a.minutes.cmp(&b.minutes);
+            let by_minutes = if descending {
+                by_minutes.reverse()
+            } else {
+                by_minutes
+            };
+            by_minutes.then(a.id.cmp(&b.id))
+        });
+        let mut seen = Vec::new();
+        for page in 0..10i64 {
+            let offset = page * 7;
+            let mut binds: Vec<&(dyn ToSql + Sync)> =
+                values.iter().map(|v| v as &(dyn ToSql + Sync)).collect();
+            binds.extend([
+                &false as &(dyn ToSql + Sync),
+                &"minutes",
+                &descending,
+                &7i64,
+                &offset,
+            ]);
+            let rows = client.query(&sorted_sql, &binds).await.expect("sorted");
+            seen.extend(rows.iter().map(|r| r.get::<_, Uuid>("id")));
+        }
+        let expected: Vec<Uuid> = expected.iter().map(|s| s.id).collect();
+        assert_eq!(seen, expected, "descending = {descending}");
+    }
 }

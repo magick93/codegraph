@@ -178,7 +178,7 @@ fn list_sql(tree: &EntityTree) -> String {
 
 fn list_body(tree: &EntityTree) -> String {
     let mut code = CodeWriter::new();
-    emit_adapter_list(tree, &mut code, false);
+    emit_adapter_list(tree, &mut code, ListSort::default());
     code.as_str().to_string()
 }
 

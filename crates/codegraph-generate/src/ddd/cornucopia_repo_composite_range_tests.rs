@@ -7,7 +7,14 @@ use super::*;
 
 fn adapter() -> String {
     let tree = crate::composite_range::fixtures::employment();
-    emit_adapter(&tree, "common", &ProjectConfig::default(), false, &[], &[])
+    emit_adapter(
+        &tree,
+        "common",
+        &ProjectConfig::default(),
+        ListSort::default(),
+        &[],
+        &[],
+    )
 }
 
 #[test]
@@ -70,7 +77,14 @@ fn reads_split_the_range_and_the_file_imports_the_codec() {
 #[test]
 fn update_binds_value_then_clear_flag() {
     let tree = crate::composite_range::fixtures::employment_clearable();
-    let code = emit_adapter(&tree, "common", &ProjectConfig::default(), false, &[], &[]);
+    let code = emit_adapter(
+        &tree,
+        "common",
+        &ProjectConfig::default(),
+        ListSort::default(),
+        &[],
+        &[],
+    );
     assert!(
         code.contains("if let (Some(s), Some(Some(e))) = (&cmd.valid_from, &cmd.valid_to) {"),
         "{code}"

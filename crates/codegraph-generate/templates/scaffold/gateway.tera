@@ -85,7 +85,9 @@ mod worker_impl {
     async fn version(State(state): State<GatewayState>) -> Json<serde_json::Value> {
         Json(serde_json::json!({
             "name": "{{ gateway_name }}",
-            "version": "0.1.0",
+            "version": env!("CARGO_PKG_VERSION"),
+            "git_commit": option_env!("BUILD_GIT_COMMIT"),
+            "build_time": env!("BUILD_TIME"),
             "upstreams": bound_upstreams(&state.env)
                 .into_iter()
                 .map(|(binding, worker_name)| serde_json::json!({

@@ -441,7 +441,7 @@ fn has_field(props: &[PropertyNode], name: &str) -> bool {
 /// The schema of `title` when the router of `domain` mounts it: a generated
 /// entity of the domain (see `ordering::compute_generation_order`) whose
 /// generation mode emits routes.
-async fn mounted_schema(
+pub(crate) async fn mounted_schema(
     db: &dyn GraphQuerier,
     config: &DomainConfig,
     domain: &str,

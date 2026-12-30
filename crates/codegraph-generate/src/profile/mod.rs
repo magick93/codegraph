@@ -11,7 +11,7 @@ pub use capabilities::{
 };
 pub use plan::BuildPlan;
 pub use resolve::{
-    IfmlFrameworkTarget, ProfileDef, ProfileIfmlConfig, ProfileMeta, ProfileScripts,
+    CliSettings, IfmlFrameworkTarget, ProfileDef, ProfileIfmlConfig, ProfileMeta, ProfileScripts,
     ProfileSection, ProfileVariant, ProfilesConfig, ResolvedProfile, ResolvedSection,
     load_and_resolve_profile,
 };

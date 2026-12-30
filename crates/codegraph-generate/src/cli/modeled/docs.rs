@@ -68,35 +68,45 @@ fn commands_md(plan: &CliCommandPlan, program: &str) -> String {
             synopsis(node, program)
         );
         if !node.arguments.is_empty() {
-            out.push_str("\n### Arguments\n\n| Argument | Type |\n| --- | --- |\n");
+            out.push_str(
+                "\n### Arguments\n\n| Argument | Type | Description |\n| --- | --- | --- |\n",
+            );
             for a in &node.arguments {
-                let _ = writeln!(out, "| `{}` | `{}` |", a.name, a.type_ref);
-            }
-        }
-        if !node.options.is_empty() {
-            out.push_str("\n### Options\n\n| Option | Type | Default |\n| --- | --- | --- |\n");
-            for o in &node.options {
                 let _ = writeln!(
                     out,
                     "| `{}` | `{}` | {} |",
+                    a.name,
+                    a.type_ref,
+                    md_help(node, &a.name)
+                );
+            }
+        }
+        if !node.options.is_empty() {
+            out.push_str("\n### Options\n\n| Option | Type | Default | Description |\n| --- | --- | --- | --- |\n");
+            for o in &node.options {
+                let _ = writeln!(
+                    out,
+                    "| `{}` | `{}` | {} | {} |",
                     flag(&o.name),
                     o.type_ref,
-                    md_default(o.default.as_ref())
+                    md_default(o.default.as_ref()),
+                    md_help(node, &o.name)
                 );
             }
         }
         if !node.prompts.is_empty() {
             out.push_str(
-                "\n### Prompts\n\n| Prompt | Kind | Default | Flag |\n| --- | --- | --- | --- |\n",
+                "\n### Prompts\n\n| Prompt | Kind | Default | Flag | Description |\n| --- | --- | --- | --- | --- |\n",
             );
             for p in &node.prompts {
                 let _ = writeln!(
                     out,
-                    "| `{}` | `{}` | {} | `{}` |",
+                    "| `{}` | `{}` | {} | `{}` | {} |",
                     p.name,
                     kind_name(&p.kind),
                     md_default(p.default.as_ref()),
-                    flag(&p.name)
+                    flag(&p.name),
+                    md_help(node, &p.name)
                 );
             }
         }
@@ -118,7 +128,10 @@ fn commands_md(plan: &CliCommandPlan, program: &str) -> String {
         if !node.children.is_empty() {
             out.push_str("\n### Subcommands\n\n");
             for child in &node.children {
-                let _ = writeln!(out, "- `{}`", child.path.join(" "));
+                let _ = match &child.description {
+                    Some(text) => writeln!(out, "- `{}`: {text}", child.path.join(" ")),
+                    None => writeln!(out, "- `{}`", child.path.join(" ")),
+                };
             }
         }
     }
@@ -140,7 +153,13 @@ fn help_txt(plan: &CliCommandPlan, program: &str) -> String {
             if !node.arguments.is_empty() {
                 block.push_str("\nArguments:\n");
                 for a in &node.arguments {
-                    let _ = writeln!(block, "  <{}> {}", a.name, a.type_ref);
+                    let _ = writeln!(
+                        block,
+                        "  <{}> {}{}",
+                        a.name,
+                        a.type_ref,
+                        help_text(node, &a.name)
+                    );
                 }
             }
             if !node.options.is_empty() {
@@ -148,10 +167,11 @@ fn help_txt(plan: &CliCommandPlan, program: &str) -> String {
                 for o in &node.options {
                     let _ = writeln!(
                         block,
-                        "  {} <{}>{}",
+                        "  {} <{}>{}{}",
                         flag(&o.name),
                         o.type_ref,
-                        help_default(o.default.as_ref())
+                        help_default(o.default.as_ref()),
+                        help_text(node, &o.name)
                     );
                 }
             }
@@ -160,10 +180,11 @@ fn help_txt(plan: &CliCommandPlan, program: &str) -> String {
                 for p in &node.prompts {
                     let _ = writeln!(
                         block,
-                        "  {} <{}>{}",
+                        "  {} <{}>{}{}",
                         flag(&p.name),
                         kind_name(&p.kind),
-                        help_default(p.default.as_ref())
+                        help_default(p.default.as_ref()),
+                        help_text(node, &p.name)
                     );
                 }
             }
@@ -181,7 +202,10 @@ fn help_txt(plan: &CliCommandPlan, program: &str) -> String {
             if !node.children.is_empty() {
                 block.push_str("\nCommands:\n");
                 for child in &node.children {
-                    let _ = writeln!(block, "  {}", child.name());
+                    let _ = match &child.description {
+                        Some(text) => writeln!(block, "  {}  {text}", child.name()),
+                        None => writeln!(block, "  {}", child.name()),
+                    };
                 }
             }
             block
@@ -410,6 +434,21 @@ fn help_default(value: Option<&ValueExpression>) -> String {
     value
         .and_then(default_text)
         .map_or_else(String::new, |v| format!(" (default: {v})"))
+}
+
+/// An input's description as a table cell.
+fn md_help(node: &CliCommandNode, name: &str) -> String {
+    node.input_help
+        .get(name)
+        .map_or_else(|| "-".to_string(), |text| text.replace('|', "\\|"))
+}
+
+/// An input's description after its type: two spaces set it apart (the ops
+/// `cli` suite reads the types back out of `help.txt`).
+fn help_text(node: &CliCommandNode, name: &str) -> String {
+    node.input_help
+        .get(name)
+        .map_or_else(String::new, |text| format!("  {text}"))
 }
 
 /// A shell function name fragment.

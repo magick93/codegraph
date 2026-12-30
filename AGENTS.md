@@ -134,8 +134,7 @@ the column unexposed, never a DTO field nothing stores.
   whose kept bound inverts the range, a bad date, an overflow) is
   Unprocessable too instead of 500.
 - `?sort=` on a bound orders by `lower(..)`/`upper(..)` of the column
-  (SeaORM; the cornucopia list ignores sort, as before). Includes of a ranged
-  target split its range (both providers).
+  on both providers. Includes of a ranged target split its range too.
 - **Clearing an optional bound (issue #1056)**: an optional end (or start) is
   a clearable update field (see "Update DTOs are merge patches" below):
   `{"valid_to": null}` opens that side of the range. SeaORM binds a present
@@ -7132,6 +7131,36 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     the bash function driven for real), and `cli_modeled_commands_tests`
     (emission, sweep, and — ignored — every flag a completion offers is in
     the built binary's `--help`).
+- **Entity commands (#1147–#1155)**: `cli/surface.rs` resolves what the CLI
+  offers for one entity, and `command.rs`, `domain.rs` and `scaffold.rs` all
+  read it. Never decide a menu entry, route or field anywhere else.
+  - **Offered**: an entity the router mounts that has at least one operation.
+    A nested record takes `--{parent}-id` and calls the nested route; that id
+    also fills the reference in the `create` body.
+  - **Input.** Flags come from `build_dto_context`. A field's type decides the
+    JSON (`Field::parse` in `cli/util.tera`), never its text. `--set-json`
+    takes `null` and nested values. A flag another flag already has becomes
+    `--field-{name}`. Refusals exit 2 and send nothing.
+  - **Output.** A table shows `data`; `json` keeps the envelope; `jsonl` is one
+    record per line. List columns: the first `.ifml` list over the entity, else
+    `id` and the UI's list columns. Cells are measured in terminal columns.
+  - **Lists.** `--all` and `--limit` read pages of the `.ddd` search's `max`
+    (else 100). `--sort` offers the API's allow-list, narrowed to the search's
+    `sort { … }` (`cli/listing.tera`).
+  - **Help.** `SchemaNode::summary()`, else `Manage {plural}`
+    (`codegraph_naming::plural`). Do not widen `sanitize_description` for this:
+    descriptions are column comments in applied migrations.
+  - **Settings.** `[profiles.<name>.cli]` takes `default_url` (default: port
+    8787 on Workers, 3000 on the monolith) and `domains`. Commands of a domain
+    left out are swept; its modeled commands are dropped with a warning.
+  - **`/version`** of the gateway and workers carries `git_commit` and
+    `build_time` from their `build.rs` (`scaffold/worker_build_rs.tera`).
+  - An unused helper in the CLI is a dead-code warning: gate it on `CliUses`.
+  - **Gates.** `cargo test -p codegraph --test cli_entity_commands_tests`, and
+    `-- --ignored` (`ops-core`: the built CLI against a stub API).
+- **Input help (#1157)**: `CliCommandNode.input_help`, from the record field
+  the input feeds. The `description:` of an input itself waits for
+  yestechgroup/pherolang#537.
 - **testkit `cli` (#996, landed)**: `codegraph-ops/src/suites/cli.rs`
   drives the generated CLI in an isolated home (`{APP}_NO_KEYRING=1`, the
   CLI env variables removed): help/version, the connect lifecycle (login
@@ -9124,8 +9153,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `40` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v40.md`.
+  `41` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v41.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -9139,7 +9168,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 41` while the constant is 40), NOT derived from
+  (`formatVersion 42` while the constant is 41), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9212,7 +9241,9 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   38→39 the experimental AT Protocol plane is removed (four node and four
   edge types),
   39→40 `.mox` vocabularies also land as codelists, with an edge from every
-  property typed with one (issue #1047) —
+  property typed with one (issue #1047),
+  40→41 `:Schema` annotations carry the description's first sentence when it
+  spans lines (`SchemaNode::summary`, issue #1154) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`
@@ -9614,6 +9645,16 @@ and its inputs and its write were not one snapshot or one rollback scope.
   round-trip-counting gate, hosted-Hyperdrive pipelining verification (the
   `db_pipelining = false` escape hatch exists for it), and grandchild levels
   of sibling children joined across siblings.
+
+## Sorted lists on cornucopia (issue #1153)
+
+`?sort=` runs its own query, `list_{e}_sorted`
+(`cornucopia_queries.rs::write_sorted_list_query`), so the default list and the
+statement function built from it keep their text. Each sortable column is a pair
+of `CASE` terms and `id` ends the order, as on SeaORM. Both providers sort by
+`sort_columns_for_tree`. With `db_statement_functions` a sorted request takes
+the expanded path. Gate: `cornucopia_list_filter_tests` (`-- --ignored`
+compares the pages with Postgres).
 
 ## Batched child hydration on cornucopia (issue #997)
 

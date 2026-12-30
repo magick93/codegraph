@@ -460,6 +460,14 @@ pub async fn run_generators_with_opts(opts: GeneratorOpts<'_>) -> Result<report:
         crate::cli::modeled::generator::sweep_unemitted_modules(ctx.output_dir, &emitted);
     }
 
+    // Issue #1154: the modules of a domain or an entity the CLI no longer
+    // offers.
+    if ctx.plan_has_entity("cli_command") && ctx.plan_has_domain("cli_domain") {
+        let emitted: std::collections::HashSet<std::path::PathBuf> =
+            report.files.iter().map(|file| file.path.clone()).collect();
+        crate::cli::sweep_unemitted_commands(ctx.output_dir, &emitted);
+    }
+
     // Issue #1130: gated like the sweeps above, on the plan carrying the
     // generator that used to write the files.
     if ctx.workers_topology && ctx.plan_has_global("openapi") {

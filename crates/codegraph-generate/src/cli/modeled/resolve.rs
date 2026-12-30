@@ -36,6 +36,17 @@ pub enum InputSource {
     Literal(String),
 }
 
+impl InputSource {
+    /// The command input it reads, unless it is a literal.
+    #[must_use]
+    pub fn input_name(&self) -> Option<&str> {
+        match self {
+            Self::Argument(name) | Self::Option(name) | Self::Prompt(name) => Some(name),
+            Self::Literal(_) => None,
+        }
+    }
+}
+
 /// One request body field and its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyField {

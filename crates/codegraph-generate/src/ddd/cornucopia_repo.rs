@@ -98,11 +98,19 @@ impl EntityGenerator for CornucopiaRepoGenerator {
 
         // ux sort plane (issue #306): must agree with the trait (rendered
         // by the repository generator) — same resolver, same flag.
-        let ux_sort =
-            crate::ux::sort::resolve_ux_sort_plan(db, config, project, schema_title, domain)
-                .await
-                .map(|plan| !plan.is_empty())
-                .unwrap_or(false);
+        let (ux_sort, sort_columns) = crate::ddd::repository_emitter::sort_columns_for_tree(
+            &tree,
+            project,
+            db,
+            config,
+            schema_title,
+            domain,
+        )
+        .await?;
+        let sort = ListSort {
+            param: ux_sort,
+            query: !sort_columns.is_empty(),
+        };
 
         // `?include=` hydration (issue #781 P1, default ON): resolve the
         // SAME path set the handler plans against, keep the shapes the plane
@@ -176,7 +184,7 @@ impl EntityGenerator for CornucopiaRepoGenerator {
         )
         .await;
         let code = crate::rust_usage::prune_imports_by(
-            &emit_adapter(&tree, domain, project, ux_sort, &include_plans, &gathers),
+            &emit_adapter(&tree, domain, project, sort, &include_plans, &gathers),
             crate::rust_usage::generated_import_used,
         );
 
@@ -211,12 +219,22 @@ fn query_module(tree: &EntityTree) -> String {
 pub(super) const SERIALIZATION_ERROR_MAP: &str =
     "|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) }";
 
+/// The sort surface of an entity's `list`.
+#[derive(Debug, Clone, Copy, Default)]
+struct ListSort {
+    /// The repository trait's `list` takes a `sort` (the ux sort plan is not
+    /// empty).
+    param: bool,
+    /// `list_{e}_sorted` exists: some sortable field maps to a column.
+    query: bool,
+}
+
 /// Emit the complete adapter file for one entity.
 fn emit_adapter(
     tree: &EntityTree,
     domain: &str,
     project: &ProjectConfig,
-    ux_sort: bool,
+    sort: ListSort,
     includes: &[IncludeAdapterPlan<'_>],
     gathers: &[crate::db::statement_fns_gather::GatherPlan],
 ) -> String {
@@ -400,7 +418,7 @@ fn emit_adapter(
     // ── list (only when the trait declares it — matches the SeaORM
     // implementation) ─────────────────────────────────────────────────────
     if tree.has_list {
-        emit_adapter_list(tree, &mut code, ux_sort);
+        emit_adapter_list(tree, &mut code, sort);
     }
     let one_statement_list = crate::db::statement_fns::serves_list(project, tree.has_list);
     if one_statement_list {
@@ -408,7 +426,7 @@ fn emit_adapter(
             super::cornucopia_repo_aggregate::Plane::Cornucopia,
             tree,
             &mut code,
-            ux_sort,
+            sort.param,
         );
     }
 
@@ -1006,8 +1024,8 @@ fn emit_adapter_delete(tree: &EntityTree, code: &mut CodeWriter) {
     wln!(code, "    }}");
 }
 
-/// Emit list: paged rows + count, with in-memory filters.
-fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
+/// Emit list: paged rows + count.
+fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, sort: ListSort) {
     let entity_name = &tree.entity_name;
     let qmod = qmod(tree);
     wln!(code);
@@ -1023,7 +1041,7 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
     if tree.is_auditable {
         wln!(code, "        include_deleted: bool,");
     }
-    if ux_sort {
+    if sort.param {
         wln!(code, "        sort: Option<(String, bool)>,");
     }
     wln!(
@@ -1034,10 +1052,9 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
         code,
         "    ) -> Result<(Vec<{entity_name}Response>, u64), Box<dyn std::error::Error + Send + Sync>> {{"
     );
-    if ux_sort {
-        // Trait parity only: the static cornucopia list SQL cannot take a
-        // dynamic ORDER BY, so the sort spec is accepted and ignored —
-        // matches the includes precedent on this provider.
+    if sort.param && !sort.query {
+        // No sortable field maps to a column: accepted and ignored, as on
+        // SeaORM.
         wln!(code, "        let _ = sort;");
     }
     // Issue #999: `page` is 0-based (the handler's default, and SeaORM's
@@ -1082,6 +1099,9 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
         wln!(code, "        let total = {};", count_call(""));
     }
     wln!(code, "        let mut items = Vec::new();");
+    if sort.query {
+        emit_sorted_page(tree, code, &filter_binds);
+    }
     if tree.is_auditable {
         wln!(code, "        if include_deleted {{");
         emit_list_page_loop_head(
@@ -1129,6 +1149,44 @@ fn emit_adapter_list(tree: &EntityTree, code: &mut CodeWriter, ux_sort: bool) {
     }
     wln!(code, "        Ok((items, total))");
     wln!(code, "    }}");
+}
+
+/// Emit the sorted page (issue #1153): `list_{e}_sorted` binds in
+/// first-occurrence order — filters, `include_deleted`, `sort`,
+/// `descending`, `page_size`, `offset`.
+fn emit_sorted_page(tree: &EntityTree, code: &mut CodeWriter, filter_binds: &str) {
+    let qmod = qmod(tree);
+    let snake = &tree.table_name;
+    let deleted_bind = if tree.soft_delete().is_some() {
+        ", &include_deleted"
+    } else {
+        ""
+    };
+    wln!(code, "        if let Some((sort, descending)) = sort {{");
+    wln!(
+        code,
+        "            let rows = {qmod}::list_{snake}_sorted().bind(db{filter_binds}{deleted_bind}, &sort, &descending, &page_size_i, &offset).all().await.map_err(db_err)?;"
+    );
+    super::cornucopia_repo_hydrate::emit_rows_prefetch_gated(
+        tree,
+        code,
+        "rows",
+        "            ",
+        "children",
+    );
+    wln!(code, "            for row in rows {{");
+    emit_response_expr_prefetched(
+        tree,
+        code,
+        "row",
+        "                ",
+        "                let resp = ",
+    );
+    wln!(code, "                ;");
+    wln!(code, "                items.push(resp);");
+    wln!(code, "            }}");
+    wln!(code, "            return Ok((items, total));");
+    wln!(code, "        }}");
 }
 
 /// Emit FTS search: ranked ids + count.

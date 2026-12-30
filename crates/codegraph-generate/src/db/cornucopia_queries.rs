@@ -79,6 +79,21 @@ impl EntityGenerator for CornucopiaQueryGenerator {
 
         let mut sql = render_entity_sql(schema_title, domain, config, &tree, &pg_types);
 
+        // `?sort=` (issue #1153): its own query, so the default list keeps
+        // its statement (and the statement function built from it).
+        if tree.has_list {
+            let (_, sort_columns) = crate::ddd::repository_emitter::sort_columns_for_tree(
+                &tree,
+                project,
+                db,
+                config,
+                schema_title,
+                domain,
+            )
+            .await?;
+            write_sorted_list_query(&mut sql, &tree, &pg_types, &sort_columns);
+        }
+
         // `?include=` hydration queries (issue #781 P1, default ON).
         // Only the shapes the plane implements reach here — every other
         // modelled path stays un-hydratable (the handler answers its guarded
@@ -803,6 +818,73 @@ pub(crate) fn write_list_queries(
              FROM {table}{where_clause};\n\n",
         ));
     }
+}
+
+/// `list_{e}_sorted`: the list ordered by one of `columns`, chosen at run
+/// time by `:sort` (a `?sort=` key) and `:descending`.
+///
+/// A static statement cannot take a column name, so each column has an
+/// ascending and a descending `CASE` term; the terms of the other columns
+/// are NULL for every row and order nothing. `id` ends the order, as on
+/// SeaORM (`emit_sort_ordering`). Nothing is emitted without columns.
+pub(crate) fn write_sorted_list_query(
+    sql: &mut String,
+    tree: &EntityTree,
+    pg_types: &std::collections::HashMap<String, String>,
+    columns: &[crate::ddd::repository_emitter::UxSortColumn],
+) {
+    if columns.is_empty() {
+        return;
+    }
+    let table = format!("\"{}\".\"{}\"", tree.schema_name, tree.table_name);
+    let entity_name = snake_name(tree);
+    let row_cols: Vec<&TreeColumn> = tree
+        .direct_columns
+        .iter()
+        .filter(|c| !c.is_composite_range || c.range_bounds.is_some())
+        .collect();
+    let tail = RowTail::of(tree);
+    let cols = row_col_list(&row_cols, pg_types, tail);
+    let hints = row_hints(&row_cols, tail);
+    let filters = super::cornucopia_list_filters::list_filter_params(tree);
+    let mut params = super::cornucopia_list_filters::param_annotations(&filters);
+    let mut where_clause = super::cornucopia_list_filters::list_where_clause(None, &filters);
+    if let Some(marker) = tree.soft_delete() {
+        where_clause.push_str(if where_clause.is_empty() {
+            "\n  WHERE "
+        } else {
+            "\n    AND "
+        });
+        where_clause.push_str(&format!(
+            "(:include_deleted::bool OR {})",
+            marker.sql_live(&format!("\"{}\"", marker.column))
+        ));
+        params.push("include_deleted".to_string());
+    }
+    params.extend(["sort", "descending", "page_size", "offset"].map(String::from));
+    let terms: String = columns
+        .iter()
+        .map(|col| {
+            let value = match col.range_bound {
+                Some(bound) => format!("{bound}(\"{}\")", col.column),
+                None => format!("\"{}\"", col.column),
+            };
+            let key = &col.key;
+            format!(
+                "    CASE WHEN :sort::text = '{key}' AND NOT :descending::bool THEN {value} END ASC,\n\
+                 \x20   CASE WHEN :sort::text = '{key}' AND :descending::bool THEN {value} END DESC,\n"
+            )
+        })
+        .collect();
+    sql.push_str(&format!(
+        "--! list_{entity_name}_sorted ({params}) : ({hints})\n\
+         --- List {entity_name} records ordered by one sortable column.\n\
+         SELECT {cols}\n\
+         FROM {table}{where_clause}\n\
+         ORDER BY\n{terms}    \"id\" ASC\n\
+         LIMIT :page_size OFFSET :offset;\n\n",
+        params = params.join(", "),
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]

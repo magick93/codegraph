@@ -557,6 +557,17 @@ async fn run_boot_and_tests(
         Ok(status) => counters.fail_test(format!("gateway /version -> {status} (want 200)")),
         Err(e) => counters.fail_test(format!("gateway /version: {e}")),
     }
+    // Issue #1155: a person can tell which build answers.
+    let version_url = format!("http://127.0.0.1:{gateway_port}/version");
+    match crate::suites::smoke::get_json(&version_url).await {
+        Ok(Some(info)) if info["git_commit"].is_string() && info["build_time"].is_string() => {
+            counters.pass("gateway /version names its commit and build time");
+        }
+        Ok(info) => counters.fail_test(format!(
+            "gateway /version names no commit or build time: {info:?}"
+        )),
+        Err(e) => counters.fail_test(format!("gateway /version: {e}")),
+    }
 
     let workers_dir = config.root_dir.join(&plan.output_dir).join(WORKERS_SUBDIR);
     if workers_dir.join("openapi-dump").is_dir() {

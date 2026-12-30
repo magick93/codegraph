@@ -59,6 +59,7 @@ pub(super) fn resolve_run_profile(
         let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
 
         check_ui_package_scope(&resolved.meta)?;
+        check_cli_domains(&resolved.cli, domain_config)?;
         let domain_types_base_path = resolved
             .meta
             .domain_types_base
@@ -215,6 +216,7 @@ fn project_config_from_profile(
             emdash_site_e2e_base: String::new(),
         },
         ux: UxConfig { ux: None },
+        cli: resolved.cli.clone(),
     }
 }
 
@@ -332,6 +334,30 @@ fn check_ui_package_scope(meta: &crate::profile::ProfileMeta) -> Result<()> {
         crate::generate::validate_ui_package_scope(scope).map_err(crate::error::Error::Config)?;
     }
     Ok(())
+}
+
+/// Every domain the profile's `[cli]` section names must exist.
+fn check_cli_domains(
+    cli: &crate::profile::CliSettings,
+    config: &codegraph_config::config::DomainConfig,
+) -> Result<()> {
+    let unknown: Vec<&str> = cli
+        .domains
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|domain| !config.domains.contains_key(*domain))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let mut known: Vec<&str> = config.domains.keys().map(String::as_str).collect();
+    known.sort_unstable();
+    Err(crate::error::Error::Config(format!(
+        "the profile's `[cli]` domains name no domain of domains.toml: {} (known: {})",
+        unknown.join(", "),
+        known.join(", ")
+    )))
 }
 
 #[cfg(test)]

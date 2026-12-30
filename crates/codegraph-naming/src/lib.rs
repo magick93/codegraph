@@ -1,5 +1,7 @@
 mod tokens;
 pub use tokens::NameTokens;
+mod words;
+pub use words::{first_sentence, plural, to_words};
 
 /// Strip a configurable suffix from schema titles for cleaner generated names.
 ///

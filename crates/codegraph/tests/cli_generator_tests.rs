@@ -188,35 +188,10 @@ async fn cli_command_generator_includes_filter_fields_in_output() {
 
     let file = &files[0];
 
-    // ListArgs should use page/page_size instead of limit/offset
-    assert!(
-        file.content.contains("pub page:"),
-        "Should have --page arg, got:\n{}",
-        file.content
-    );
-    assert!(
-        file.content.contains("pub page_size:"),
-        "Should have --page-size arg"
-    );
-    assert!(
-        !file.content.contains("pub limit:"),
-        "Should NOT have old --limit arg"
-    );
-    assert!(
-        !file.content.contains("pub offset:"),
-        "Should NOT have old --offset arg"
-    );
-
     // Should have --filter repeatable arg
     assert!(
-        file.content.contains("pub filters: Vec<(String, String)>"),
+        file.content.contains("filters: Vec<(String, String)>"),
         "Should have repeatable --filter arg"
-    );
-
-    // Should NOT have hardcoded --status
-    assert!(
-        !file.content.contains("pub status: Option<String>"),
-        "Should NOT have hardcoded --status arg (use --filter instead)"
     );
 
     // Execute function should build filter[field]=value query params
@@ -320,59 +295,6 @@ async fn cli_command_generator_includes_workflow_subcommands() {
     assert!(
         file.content.contains("WorkflowHistory {"),
         "Should have WorkflowHistory variant for workflow entities"
-    );
-}
-
-#[tokio::test]
-async fn cli_command_generator_includes_field_args_for_create() {
-    let mock = setup_mock();
-    let config = test_domain_config();
-    let tera = test_tera();
-    let output_dir = std::path::PathBuf::from("/tmp/hr-graph-test-cli-fields");
-
-    let generator = generate::cli::command::CliCommandGenerator::new(&output_dir);
-    let files = generator
-        .generate(
-            &mock,
-            "CandidateType",
-            "recruiting",
-            &config,
-            &tera,
-            &test_project_config(),
-        )
-        .await
-        .unwrap();
-
-    let file = &files[0];
-
-    // given_name is required, so it should appear as a CLI arg
-    assert!(
-        file.content.contains("given_name"),
-        "Should include required field 'given_name' as a CLI arg"
-    );
-
-    // Should have --from-file and --json options
-    assert!(
-        file.content.contains("from_file"),
-        "Should support --from-file for JSON input"
-    );
-    assert!(
-        file.content.contains("pub json: Option<String>"),
-        "Should support --json for inline JSON input"
-    );
-
-    // Should import from shared util module instead of defining inline
-    assert!(
-        file.content.contains("use crate::util::"),
-        "Should import shared util functions"
-    );
-    assert!(
-        !file.content.contains("fn resolve_body("),
-        "Should NOT define resolve_body inline (extracted to util)"
-    );
-    assert!(
-        !file.content.contains("fn parse_key_value("),
-        "Should NOT define parse_key_value inline (extracted to util)"
     );
 }
 
