@@ -66,6 +66,10 @@ impl Cors {
 pub const ALLOW_HEADERS: &str =
     "authorization, content-type, apikey, x-api-key, prefer, x-correlation-id, traceparent, x-organization-id";
 
+/// The response headers a cross-origin caller may read: a browser hides
+/// every other one.
+pub const EXPOSE_HEADERS: &str = "location, retry-after, etag";
+
 /// The CORS response headers for a request, when CORS is enabled and the
 /// request origin is allowed. `Vary: Origin` rides every allowed response
 /// so caches do not collapse origins.
@@ -84,6 +88,10 @@ pub fn cors_headers(
         out.push((
             header::ACCESS_CONTROL_ALLOW_HEADERS,
             HeaderValue::from_static(ALLOW_HEADERS),
+        ));
+        out.push((
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(EXPOSE_HEADERS),
         ));
         out.push((
             header::ACCESS_CONTROL_MAX_AGE,

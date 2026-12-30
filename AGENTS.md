@@ -2803,6 +2803,20 @@ parse error).
     `on_failure`, a failure transition that does not leave the entered state,
     a reason that is not a writable optional `String`, a nested child entity,
     a SQLite target.
+- **Status of a background run**: `GET /api/{v}/{domain}/operations/{job_id}`
+  answers `status` (`pending`, `running`, `succeeded`, `failed`), `error`,
+  `record_url` and the timestamps.
+  - The starting 202 sends it as `Location` and `meta.status_url`, with
+    `Retry-After`.
+  - It is per domain because a worker serves only its own domain. The route file
+    is `src/api/{domain}/operations.rs` (`api/operations.tera`); the read is
+    `operation_jobs::status`.
+  - The organization's row-level security applies. Within it, the session that
+    started the run may read it, and so may one that can read the record.
+  - An entity mounted at `/operations` in such a domain is a named refusal.
+  - A workflow transition's 202 sends `Location` too: the record's `/workflow`.
+    It has no `Retry-After`, because people decide.
+  - Both CORS layers expose `Location`, `Retry-After` and `ETag`.
 - **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
   refusal above) + `service_ops_compile_gate -- --ignored
   generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
@@ -2814,9 +2828,8 @@ parse error).
   run, a revoked key, a changed role. The function legs write 2 or 10 records in the same number of
   statements. The worker legs also check the crate for wasm32.
 - **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
-  compile-checked). **Deferred**: background ops on nested child entities, a
-  job-status route, retention of finished job rows (each keeps its request
-  body), a Workflow transport, `.ddd` syntax for these settings.
+  compile-checked). **Deferred**: background ops on nested child entities,
+  retention of finished job rows (each keeps its request body), a Workflow transport, `.ddd` syntax for these settings.
 
 ### The collection add loads the parent first (issue #692)
 

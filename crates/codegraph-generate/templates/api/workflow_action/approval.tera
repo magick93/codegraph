@@ -5,7 +5,7 @@
         is_terminal: ws.is_terminal,
         available_transitions: ws.available_transitions,
     };
-    Ok((status, Json(serde_json::json!({
+    Ok((status, answer, Json(serde_json::json!({
         "data": response,
         "meta": { "correlation_id": correlation_id.to_string() }
     }))))

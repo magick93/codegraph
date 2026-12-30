@@ -855,3 +855,30 @@ fn manual_leg(op: &crate::ddd::service_ops::ServiceOpRoute) -> OpLeg {
         ..OpLeg::unknown_record(op)
     }
 }
+
+/// The status route of the domain's background operations. Whether a started
+/// one succeeds is the hand-written body's business, so only an unknown id is
+/// pinned.
+pub(super) fn unknown_operation_leg(
+    ops: &[crate::ddd::service_ops::ServiceOpRoute],
+    api_version: &str,
+    domain: &str,
+) -> Option<OpLeg> {
+    ops.iter()
+        .any(|op| {
+            matches!(
+                op.execution,
+                ExecutionKind::Manual {
+                    background: Some(_),
+                    ..
+                }
+            )
+        })
+        .then(|| {
+            OpLeg::raw(format!(
+                "# The status of a background operation: an unknown id\n\
+                 GET {{{{base_url}}}}/api/{api_version}/{domain}/operations/00000000-0000-0000-0000-000000000000\n\
+                 Authorization: Bearer {{{{api_key}}}}\n\nHTTP 404"
+            ))
+        })
+}

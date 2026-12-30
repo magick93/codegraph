@@ -844,9 +844,13 @@ impl ValidationPass {
         else {
             return Vec::new();
         };
+        let routes = codegraph_generate::ddd::service_ops::operations_route_refusals(db, config)
+            .await
+            .unwrap_or_else(|e| vec![e.to_string()]);
         // Issue #1115: the config half of a background operation.
         refusals
             .into_iter()
+            .chain(routes)
             .chain(
                 codegraph_generate::ddd::service_ops::background_config_refusals(config, postgres),
             )

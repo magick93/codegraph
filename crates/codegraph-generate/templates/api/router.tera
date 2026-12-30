@@ -22,6 +22,10 @@ pub fn router() -> Router<AppState> {
         // from the shared /api middleware layer that nests this router.
         .merge(crate::api::{{ domain }}::functions_api::functions_routes())
 {%- endif %}
+{%- if has_operations %}
+        // The status of a background operation, which its 202 points at.
+        .route("/operations/{id}", axum::routing::get(super::operations::get_operation))
+{%- endif %}
 }
 {% for entity in entities %}
 

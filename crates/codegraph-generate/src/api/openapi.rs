@@ -725,6 +725,11 @@ fn unlisted_paths(domain: &str, router: &super::router::RouterContext) -> Vec<St
                 .into_iter()
                 .map(move |handler| format!("api::{domain}::{}_{handler}", entity.module_name))
         })
+        .chain(
+            router
+                .has_operations
+                .then(|| format!("api::{domain}::operations::get_operation")),
+        )
         .collect()
 }
 

@@ -537,6 +537,7 @@ mod tests {
             has_permission_middleware: false,
             has_custom_routes: false,
             has_functions_http: false,
+            has_operations: false,
         };
         let contract = build_api_contract(&ctx);
         assert_eq!(contract.base_path, "/api/v1/community_graph");
@@ -574,6 +575,7 @@ mod tests {
             has_permission_middleware: false,
             has_custom_routes: false,
             has_functions_http: false,
+            has_operations: false,
         };
         let contract = build_api_contract(&ctx);
         let note = contract.entities.get("note").unwrap();
@@ -594,6 +596,7 @@ mod tests {
             has_permission_middleware: false,
             has_custom_routes: false,
             has_functions_http: false,
+            has_operations: false,
         };
         let json = serde_json::to_value(build_api_contract(&ctx)).unwrap();
         assert_eq!(json["basePath"], "/api/v1/events");
