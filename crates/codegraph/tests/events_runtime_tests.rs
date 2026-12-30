@@ -650,7 +650,7 @@ async fn run_scenarios(target: &PgTarget) -> anyhow::Result<()> {
         tera.render(
             "scaffold/jobs.tera",
             &tera::Context::from_serialize(
-                serde_json::json!({ "project": { "generator_name": "codegraph" } }),
+                &serde_json::json!({ "project": { "generator_name": "codegraph" } }),
             )
             .unwrap(),
         )
