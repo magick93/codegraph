@@ -42,8 +42,9 @@ pub struct CliCommandNode {
     pub arguments: Vec<CommandArgument>,
     pub options: Vec<CommandOption>,
     pub prompts: Vec<CommandPrompt>,
-    /// What an argument, option or prompt is, by its name. Filled from the
-    /// record field the input feeds; an input without one is not listed.
+    /// What an argument, option or prompt is, by its name: its own
+    /// `description:`, else the text of the record field it feeds. An input
+    /// with neither is not listed.
     pub input_help: BTreeMap<String, String>,
     /// `requires:` on the command, for help text.
     pub requires: Vec<String>,
@@ -155,13 +156,28 @@ fn node_for(
         arguments: command.arguments.clone(),
         options: command.options.clone(),
         prompts: command.prompts.clone(),
-        input_help: BTreeMap::new(),
+        input_help: authored_help(command),
         requires: command.requires.clone(),
         condition: command.condition.as_ref().map(render_expression),
         output,
         run,
         children: Vec::new(),
     }
+}
+
+/// The `description:` of each input that has one, by input name.
+fn authored_help(command: &ManifestCommand) -> BTreeMap<String, String> {
+    let arguments = command.arguments.iter().map(|i| (&i.name, &i.description));
+    let options = command.options.iter().map(|i| (&i.name, &i.description));
+    let prompts = command.prompts.iter().map(|i| (&i.name, &i.description));
+    arguments
+        .chain(options)
+        .chain(prompts)
+        .filter_map(|(name, text)| {
+            let text = text.as_deref()?.trim();
+            (!text.is_empty()).then(|| (name.clone(), text.to_string()))
+        })
+        .collect()
 }
 
 /// The children list of the node at `parent_path`, if that node exists.

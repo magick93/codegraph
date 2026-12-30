@@ -8,16 +8,13 @@ use crate::output::OutputFormat;
 
 pub mod public_event;
 
-
 #[derive(Subcommand)]
 pub enum EventsCommand {
-
-    /// Manage public_events
+    /// A public event (entity)
     PublicEvent {
         #[command(subcommand)]
         command: public_event::PublicEventCommand,
     },
-
 }
 
 pub async fn execute(
@@ -26,10 +23,8 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-
         EventsCommand::PublicEvent { command } => {
             public_event::execute(command, client, format).await
         }
-
     }
 }

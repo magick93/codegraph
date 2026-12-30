@@ -384,6 +384,12 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
         .with_events(events.clone());
     let model =
         crate::ingest::compiler_stack::compile_deploy_str(&deploy_path, &source, &inputs).model;
+    if let Some(reason) = model.as_ref().and_then(left_out_components) {
+        return Err(Error::DeployModel {
+            file: deploy_path,
+            reason,
+        });
+    }
     Ok(DeployCompiled {
         path: deploy_path,
         source,
@@ -394,6 +400,19 @@ pub fn read_and_resolve_deploy(path: &Path) -> Result<DeployCompiled> {
         graph,
         model,
     })
+}
+
+/// The refusal for a deployment that leaves components out (`without a, b`,
+/// pherolang#538). Nothing here reads that list yet, so generating would
+/// deploy the components the model says do not run.
+fn left_out_components(model: &phero_ir::deploy::DeployModel) -> Option<String> {
+    let deployment = model.deployments.iter().find(|d| !d.without.is_empty())?;
+    Some(format!(
+        "deployment '{}' leaves out {} (`without`), which codegraph does not support yet; \
+         list the domains it deploys in `[workers.environments.<name>] domains` instead",
+        deployment.name,
+        deployment.without.join(", "),
+    ))
 }
 
 // ── Diagnostics rendering ───────────────────────────────────────────────────

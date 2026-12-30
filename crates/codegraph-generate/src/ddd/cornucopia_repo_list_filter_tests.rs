@@ -164,7 +164,7 @@ fn filtered_tree(is_auditable: bool) -> EntityTree {
 fn list_sql(tree: &EntityTree) -> String {
     let mut sql = String::new();
     let marker = tree.soft_delete();
-    crate::db::cornucopia_queries::write_list_queries(
+    crate::db::cornucopia_list_queries::write_list_queries(
         &mut sql,
         "\"time\".\"timecard\"",
         "timecard",

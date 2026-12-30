@@ -8,16 +8,13 @@ use crate::output::OutputFormat;
 
 pub mod pay_run;
 
-
 #[derive(Subcommand)]
 pub enum CompensationCommand {
-
-    /// Manage pay_runs
+    /// A payroll run
     PayRun {
         #[command(subcommand)]
         command: pay_run::PayRunCommand,
     },
-
 }
 
 pub async fn execute(
@@ -26,10 +23,8 @@ pub async fn execute(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match cmd {
-
         CompensationCommand::PayRun { command } => {
             pay_run::execute(command, client, format).await
         }
-
     }
 }

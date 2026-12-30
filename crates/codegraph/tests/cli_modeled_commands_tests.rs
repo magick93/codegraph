@@ -41,9 +41,9 @@ command "payrun" {
         description: "Apply a total to a pay run";
         requires: [SubmitPayRun];
 
-        argument run: PayRunType;
+        argument run: PayRunType { description: "The pay run to change"; }
         option total: Int = 100;
-        prompt note: text;
+        prompt note: text { description: "Why the total changes"; }
         prompt confirm: confirm = false;
 
         output: details;
@@ -141,7 +141,9 @@ async fn modeled_commands_mount_in_the_generated_cli() {
         "pub command: PayrunCommand,",
         r#"#[command(name = "apply", about = "Apply a total to a pay run", long_about = "#,
         "Apply(PayrunApplyArgs),",
+        "/// The pay run to change",
         "/// The pay run's ID",
+        "/// Why the total changes (asked when omitted)",
         "/// The run's pay, in cents",
         r#"#[arg(value_name = "RUN")]"#,
         "pub run: uuid::Uuid,",
@@ -176,12 +178,13 @@ async fn modeled_commands_mount_in_the_generated_cli() {
         "{commands}"
     );
     assert!(
-        commands.contains("| `note` | `text` | - | `--note` | - |"),
+        commands.contains("| `note` | `text` | - | `--note` | Why the total changes |"),
         "{commands}"
     );
     let help = read(&output, "cli/docs/help.txt");
     assert!(help.contains("Condition: total > 0"), "{help}");
     for needle in [
+        "  <run> PayRunType  The pay run to change\n",
         "  <run> PayRunType  The pay run's ID\n",
         "  --total <Int> (default: 100)  The run's pay, in cents\n",
         "  apply  Apply a total to a pay run\n",

@@ -110,8 +110,9 @@ impl Modeled {
         })
     }
 
-    /// Describe each input by the record field it feeds: the model's text
-    /// for that field, or whose id it is.
+    /// Describe each input that has no `description:` of its own by the
+    /// record field it feeds: the model's text for that field, or whose id
+    /// it is.
     async fn describe_inputs(&mut self, db: &dyn GraphQuerier) -> Result<()> {
         let mut help: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
         for call in &self.calls {
@@ -143,8 +144,8 @@ impl Modeled {
             }
         }
         self.plan.for_each_mut(|node| {
-            if let Some(help) = help.remove(&node.path) {
-                node.input_help = help;
+            for (name, text) in help.remove(&node.path).unwrap_or_default() {
+                node.input_help.entry(name).or_insert(text);
             }
         });
         Ok(())
