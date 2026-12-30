@@ -423,8 +423,15 @@ impl RequestFields<'_> {
         for field in fields {
             let name = bare(&field.field_name);
             let values = self.choices(name).await;
+            // The API's own type: a filter on a reference may call itself text.
+            let rust_type = self
+                .dto
+                .fields
+                .iter()
+                .find(|f| bare(&f.name) == name)
+                .map_or(&field.rust_type, |f| &f.rust_type);
             let kind = if values.is_empty() {
-                value_kind(&field.rust_type)
+                value_kind(rust_type)
             } else {
                 "choice"
             };
