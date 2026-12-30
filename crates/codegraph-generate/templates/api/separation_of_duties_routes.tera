@@ -4,7 +4,7 @@
 // - `GET /separation-of-duties`        — the rules, as they bind the organization.
 // - `PUT /separation-of-duties/{rule}` — switch a tenant-configurable rule.
 //
-// Both admit the roles in `ADMIN_ROLES`, or an API key holding `*`,
+// Both admit an administrator, or an API key holding `*`,
 // `platform.separation_of_duties.*` or `….read` / `….update`. Every change is
 // logged in `platform.separation_of_duties_setting_change`.
 
@@ -194,30 +194,6 @@ pub async fn set_separation_rule(
 
 /// Whether the session may perform `action` (`read`, `update`) on the rules.
 fn authorize_duty_rules(info: &AuthInfo, action: &str) -> Result<(), AppError> {
-    match info.auth_mode {
-        AuthMode::ApiKey { .. } => {
-            let specific = format!("platform.separation_of_duties.{action}");
-            let held = info.scopes.iter().any(|scope| {
-                scope == "*" || scope == "platform.separation_of_duties.*" || *scope == specific
-            });
-            if held {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the API key lacks the scope `{specific}` (or `platform.separation_of_duties.*`)"
-                )))
-            }
-        }
-        AuthMode::Jwt { .. } => {
-            if ADMIN_ROLES.contains(&info.role.as_str()) {
-                Ok(())
-            } else {
-                Err(AppError::forbidden(format!(
-                    "the role `{}` may not administer separation of duties (requires one of: {})",
-                    info.role,
-                    ADMIN_ROLES.join(", ")
-                )))
-            }
-        }
-    }
+    info.may_administer("separation_of_duties", "separation of duties", action)
+        .map_err(AppError::forbidden)
 }

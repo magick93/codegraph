@@ -1,27 +1,9 @@
-/// Org roles that may cancel an operation someone else started.
-const ADMIN_ROLES: &[&str] = &[{% for role in admin_roles %}"{{ role }}"{% if not loop.last %}, {% endif %}{% endfor %}];
-
 /// How long cancelling a job nobody runs may take. Past it the next claim
 /// sees the request and cancels the job.
 const CANCEL_LEASE_SECS: i32 = 60;
 
 /// What a cancelled operation leaves as its reason.
 const CANCELLED: &str = "The operation was cancelled";
-
-/// Whether the session may cancel an operation it did not start: an
-/// [`ADMIN_ROLES`] role, or an API key holding `*`, `platform.operations.*`
-/// or `platform.operations.cancel`.
-fn may_cancel_any(info: &ApiKeyInfo) -> bool {
-    match info.auth_mode {
-        AuthMode::ApiKey { .. } => info.scopes.iter().any(|scope| {
-            matches!(
-                scope.as_str(),
-                "*" | "platform.operations.*" | "platform.operations.cancel"
-            )
-        }),
-        AuthMode::Jwt { .. } => ADMIN_ROLES.contains(&info.role.as_str()),
-    }
-}
 
 /// Cancel `domain`'s job `id`. One that waits is cancelled at once (200). One
 /// that runs is asked to stop (202): the run looks for the request before it
@@ -50,7 +32,8 @@ async fn cancel_inner(
     use axum::http::StatusCode;
 
     let found = find(state, info, correlation_id, domain, id).await?;
-    if !found.own && !may_cancel_any(info) {
+    // An operation someone else started takes an administrator.
+    if !found.own && info.may_administer("operations", "operations", "cancel").is_err() {
         return Err(AppError::forbidden(
             "only the session that started the operation, or an administrator, may cancel it",
         ));

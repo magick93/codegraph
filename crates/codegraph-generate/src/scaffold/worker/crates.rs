@@ -151,6 +151,7 @@ pub(super) fn gateway_platform_files(
         // use `AppError`.
         "is_gateway": true,
         "gateway_auth_routes": ctx.gateway_auth_routes,
+        "admin_roles": crate::authz::admin_roles(config.rbac.as_ref()),
         "separation_of_duties":
             !crate::separation_of_duties::rules(config.rbac.as_ref()).is_empty(),
     });
@@ -329,7 +330,6 @@ pub(super) fn worker_crate_files(
                 tera,
                 project,
                 &targets,
-                &domain.webhook_admin_roles,
                 base,
                 Some(crate::scaffold::operation_jobs::QUEUE_BINDING),
             )?);

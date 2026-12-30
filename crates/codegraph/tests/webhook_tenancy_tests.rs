@@ -60,8 +60,13 @@ fn render(template: &str, extra: serde_json::Value) -> String {
 }
 
 fn monolith_api() -> String {
+    render("webhook/api_endpoints.tera", serde_json::json!({}))
+}
+
+/// The check every administrative route asks, part of the middleware.
+fn admin_access() -> String {
     render(
-        "webhook/api_endpoints.tera",
+        "scaffold/admin_access.tera",
         serde_json::json!({ "admin_roles": ["owner", "admin"] }),
     )
 }
@@ -69,7 +74,7 @@ fn monolith_api() -> String {
 fn workers_api() -> String {
     render(
         "webhook/api_endpoints_cornucopia.tera",
-        serde_json::json!({ "webhook_admin_roles": ["owner", "admin"] }),
+        serde_json::json!({}),
     )
 }
 
@@ -270,11 +275,9 @@ fn every_handler_authorizes_and_runs_in_the_scoped_transaction() {
 fn the_admin_gate_follows_the_role_floor_and_scopes() {
     for source in [monolith_api(), workers_api()] {
         assert!(
-            source.contains(r#"const ADMIN_ROLES: &[&str] = &["owner", "admin"];"#),
+            source.contains(r#"info.may_administer("webhooks", "webhooks", action)"#),
             "{source}"
         );
-        assert!(source.contains("scope == \"platform.webhooks.*\""));
-        assert!(source.contains("format!(\"platform.webhooks.{action}\")"));
         // Foreign or unknown ids answer 404; database detail is not echoed.
         assert!(source.contains("not_found(\"webhook endpoint\")"));
         assert!(
@@ -288,6 +291,62 @@ fn the_admin_gate_follows_the_role_floor_and_scopes() {
         vec!["owner".to_string()],
         "the default hierarchy declares no `admin`"
     );
+}
+
+/// The emitted check, run: who may administer what.
+#[test]
+fn the_admin_check_admits_the_role_floor_and_the_areas_scopes() {
+    const STUB: &str = r##"
+pub enum AuthMode { Jwt { user_id: u8 }, ApiKey { api_key_id: u8 } }
+pub struct AuthInfo { pub auth_mode: AuthMode, pub role: String, pub scopes: Vec<String> }
+
+fn user(role: &str) -> AuthInfo {
+    AuthInfo { auth_mode: AuthMode::Jwt { user_id: 1 }, role: role.into(), scopes: vec!["*".into()] }
+}
+fn key(scope: &str) -> AuthInfo {
+    AuthInfo { auth_mode: AuthMode::ApiKey { api_key_id: 1 }, role: "owner".into(), scopes: vec![scope.into()] }
+}
+
+fn main() {
+    let may = |info: AuthInfo| info.may_administer("api_keys", "API keys", "read");
+    assert!(may(user("owner")).is_ok() && may(user("admin")).is_ok());
+    // A user's scopes and a key's role decide nothing.
+    assert_eq!(
+        may(user("member")).unwrap_err(),
+        "the role `member` may not administer API keys (requires one of: owner, admin)"
+    );
+    for scope in ["*", "platform.api_keys.*", "platform.api_keys.read"] {
+        assert!(may(key(scope)).is_ok(), "{scope}");
+    }
+    for scope in ["platform.api_keys.create", "platform.webhooks.*", "platform.*", "api_keys.read", ""] {
+        assert_eq!(
+            may(key(scope)).unwrap_err(),
+            "the API key lacks the scope `platform.api_keys.read` (or `platform.api_keys.*`)",
+            "{scope}"
+        );
+    }
+}
+"##;
+    let scratch = tempfile::tempdir().expect("scratch dir");
+    let source = scratch.path().join("main.rs");
+    std::fs::write(&source, format!("{STUB}{}", admin_access())).expect("source");
+    let bin = scratch.path().join("check");
+    for mut command in [
+        {
+            let mut rustc = std::process::Command::new("rustc");
+            rustc.args(["--edition", "2021", "-A", "dead_code", "-o"]);
+            rustc.arg(&bin).arg(&source);
+            rustc
+        },
+        std::process::Command::new(&bin),
+    ] {
+        let out = command.output().expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]
@@ -593,7 +652,7 @@ fn check_monolith_api(label: &str, api_rs: String) {
         )),
         ("src/lib.rs", "pub mod app_state;\npub mod middleware;\npub mod webhook_api;\npub mod webhook_router;\n".to_string()),
         ("src/app_state.rs", PIN_APP_STATE_RS.to_string()),
-        ("src/middleware.rs", PIN_MIDDLEWARE_RS.to_string()),
+        ("src/middleware.rs", format!("{PIN_MIDDLEWARE_RS}{}", admin_access())),
         ("src/webhook_api.rs", api_rs),
         ("src/webhook_router.rs", router_rs),
     ];
@@ -624,7 +683,6 @@ fn the_monolith_webhook_api_compiles() {
         render(
             "webhook/api_endpoints.tera",
             serde_json::json!({
-                "admin_roles": ["owner"],
                 "evt_events": true,
                 "evt_declared_events": ["OrderPlaced"],
             }),

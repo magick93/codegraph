@@ -145,8 +145,7 @@ async fn auth_api_routes_ship_with_the_default_profile() {
         "axum::routing::get(list_api_keys).post(create_api_key)",
         r#".route("/api-keys/{id}", axum::routing::delete(revoke_api_key))"#,
         "public.mint_api_key($1, $2::jsonb, $3::text::timestamptz)",
-        // The default `[rbac]` hierarchy declares no `admin`: the top role.
-        r#"const ADMIN_ROLES: &[&str] = &["owner"];"#,
+        r#"info.may_administer("api_keys", "API keys", action)"#,
     ] {
         assert!(
             routes.contains(needle),
@@ -198,6 +197,8 @@ async fn active_organization_selector_is_wired_end_to_end() {
     let (_root, output) = generate(false).await;
 
     let middleware = read(&output, "src/middleware/mod.rs");
+    // The default `[rbac]` hierarchy declares no `admin`: the top role.
+    assert!(middleware.contains(r#"const ADMIN_ROLES: &[&str] = &["owner"];"#));
     for needle in [
         r#"pub const ORGANIZATION_HEADER: &str = "x-organization-id";"#,
         "let requested_org = requested_organization(request.headers())?;",
@@ -322,6 +323,13 @@ async fn emitted_auth_routes_compile_in_isolation() {
         &project,
     )
     .unwrap();
+    let admin = codegraph_generate::render_template_with_project(
+        &tera,
+        "scaffold/admin_access.tera",
+        &serde_json::json!({ "admin_roles": ["owner", "manager"] }),
+        &project,
+    )
+    .unwrap();
     let empty = serde_json::Map::new();
     let error_rs = codegraph_generate::render_template_with_project(
         &tera,
@@ -341,7 +349,7 @@ async fn emitted_auth_routes_compile_in_isolation() {
                 .to_string(),
         ),
         ("src/app_state.rs", PIN_APP_STATE_RS.to_string()),
-        ("src/middleware.rs", PIN_MIDDLEWARE_RS.to_string()),
+        ("src/middleware.rs", format!("{PIN_MIDDLEWARE_RS}{admin}")),
         ("src/error.rs", error_rs),
         ("src/api/auth_routes.rs", routes),
         ("src/openapi_probe.rs", OPENAPI_PROBE_RS.to_string()),
@@ -402,7 +410,7 @@ async fn workers_gateway_serves_the_auth_routes() {
         r#""/api/v1/api-keys""#,
         r#""/api/v1/api-keys/{id}""#,
         "SELECT public.list_user_memberships() AS row",
-        r#"const ADMIN_ROLES: &[&str] = &["owner"];"#,
+        r#"info.may_administer("api_keys", "API keys", action)"#,
     ] {
         assert!(
             routes.contains(needle),
@@ -455,6 +463,8 @@ async fn workers_auth_reads_the_cache_disabled_source() {
         "{wrangler}"
     );
     let middleware = read(&output, "workers/gateway/src/middleware.rs");
+    // The default `[rbac]` hierarchy declares no `admin`: the top role.
+    assert!(middleware.contains(r#"const ADMIN_ROLES: &[&str] = &["owner"];"#));
     assert!(
         !middleware.contains(".client_source\n") && middleware.contains(".fresh_client_source"),
         "{middleware}"

@@ -744,6 +744,7 @@ fn api_endpoints_template_flag_off_is_byte_identical_to_pre_evt() {
 
 fn scaffold_ctx(has_events: bool) -> ScaffoldContext {
     ScaffoldContext {
+        admin_roles: vec!["owner".to_string()],
         has_cases: false,
         has_auth_routes: false,
         has_case_decisions: false,

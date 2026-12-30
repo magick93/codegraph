@@ -89,9 +89,9 @@ pub struct WorkerDomain {
     /// endpoint/subscription API, emits a cron drain handler, and declares a
     /// Cloudflare Queues producer + consumer for delivery jobs.
     pub has_webhooks: bool,
-    /// Org roles that may administer webhooks (issue #1076): the shared
-    /// `authz::admin_roles` floor the monolith's webhook API uses too.
-    pub webhook_admin_roles: Vec<String>,
+    /// Org roles that may administer the organization
+    /// ([`crate::authz::admin_roles`]); the middleware holds the check.
+    pub admin_roles: Vec<String>,
     /// Whether any machine IR names a guard (issue #816): the AppState's
     /// workflow service registers the generated machines module's
     /// `DefaultMachineGuards` (`with_guards`).
@@ -409,7 +409,7 @@ pub fn build_worker_domains(
                 cron_triggers,
                 has_workflow_timers,
                 has_webhooks,
-                webhook_admin_roles: crate::authz::admin_roles(config.rbac.as_ref()),
+                admin_roles: crate::authz::admin_roles(config.rbac.as_ref()),
                 // The guard seam (issue #816): the AppState's workflow
                 // service registers the generated machines module's
                 // `DefaultMachineGuards` when any machine names a guard.

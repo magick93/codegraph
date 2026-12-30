@@ -52,7 +52,6 @@ pub fn module(
     tera: &tera::Tera,
     project: &ProjectConfig,
     targets: &[JobTarget],
-    admin_roles: &[String],
     crate_root: &Path,
     queue_binding: Option<&str>,
 ) -> Result<GeneratedFile> {
@@ -65,7 +64,6 @@ pub fn module(
             &serde_json::json!({
                 "targets": targets,
                 "domains": domains,
-                "admin_roles": admin_roles,
                 "worker_queue_binding": queue_binding,
             }),
             project,

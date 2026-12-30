@@ -20,6 +20,9 @@ pub struct ScaffoldContext {
     /// every configured domain's postgres schema plus `common` (codelists)
     /// and the `platform` infra schema. Rendered into the grant migrations.
     pub grant_schemas: Vec<String>,
+    /// Org roles that may administer the organization
+    /// ([`crate::authz::admin_roles`]); the middleware holds the check.
+    pub admin_roles: Vec<String>,
     pub codegraph_workflow_path: String,
     pub type_contracts_path: String,
     pub domain_types_path: String,
@@ -468,6 +471,7 @@ impl GlobalGenerator for ScaffoldGenerator {
         let has_ddd_decisions = crate::ddd::decisions::graph_has_ddd_decisions(db).await;
 
         let ctx = ScaffoldContext {
+            admin_roles: crate::authz::admin_roles(config.rbac.as_ref()),
             app_name: project.identity.app_name.clone(),
             domains,
             grant_schemas,
@@ -611,7 +615,6 @@ impl GlobalGenerator for ScaffoldGenerator {
                 tera,
                 project,
                 &operation_jobs,
-                &crate::authz::admin_roles(config.rbac.as_ref()),
                 &self.output_dir,
                 None,
             )?);
@@ -955,6 +958,7 @@ mod tests {
 
     fn test_ctx() -> ScaffoldContext {
         ScaffoldContext {
+            admin_roles: vec!["owner".to_string()],
             app_name: "onboarding-app".to_string(),
             grant_schemas: vec![
                 "common".to_string(),
