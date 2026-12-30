@@ -1052,7 +1052,11 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
         let mut files = auth_migrations(tera, project, &self.output_dir, grant_schemas)?;
 
         if !operation_jobs.is_empty() {
-            files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
+            files.extend(super::operation_jobs::migrations(
+                tera,
+                project,
+                &self.output_dir,
+            )?);
         }
         // Issue #968: the duties ledger and its functions.
         files.extend(crate::separation_of_duties::migration(
@@ -1276,6 +1280,7 @@ fn worker_crate_files(
                 tera,
                 project,
                 &targets,
+                &domain.webhook_admin_roles,
                 base,
                 Some(super::operation_jobs::QUEUE_BINDING),
             )?);

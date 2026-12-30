@@ -2804,7 +2804,8 @@ parse error).
     a reason that is not a writable optional `String`, a nested child entity,
     a SQLite target.
 - **Status of a background run**: `GET /api/{v}/{domain}/operations/{job_id}`
-  answers `status` (`pending`, `running`, `succeeded`, `failed`), `error`,
+  answers `status` (`pending`, `running`, `succeeded`, `failed`,
+  `cancelled`), `cancel_requested_at`, `error`,
   `record_url` and the timestamps.
   - The starting 202 sends it as `Location` and `meta.status_url`, with
     `Retry-After`.
@@ -2817,6 +2818,31 @@ parse error).
   - A workflow transition's 202 sends `Location` too: the record's `/workflow`.
     It has no `Retry-After`, because people decide.
   - Both CORS layers expose `Location`, `Retry-After` and `ETag`.
+- **Cancelling a background run**: `POST …/operations/{job_id}/cancel`
+  (`operation_jobs/cancel.tera`).
+  - A waiting job is cancelled at once (200). A running one answers 202: the
+    run asks `platform.operation_cancel_requested` before it commits, and rolls
+    back. The body is not interrupted, so it still runs to its end. A job that
+    succeeded or failed is 409; repeating a cancel is 200.
+  - The session that started the run may cancel it, and so may an
+    `authz::admin_roles` role or a key holding `platform.operations.cancel`.
+    Another session that can read it gets 403.
+  - The record takes the `on_failure` transition, with "The operation was
+    cancelled" as the reason. There is no separate `on_cancel`.
+  - The request is a row in `platform.operation_cancellation`, not a column of
+    the job: a run holds its job row locked until it ends. Do not add a foreign
+    key to it; that check waits for the same lock.
+- **Finished-run webhooks**: subscribe with `event_entity =
+  "background_operation"`. `event_type` is `operation_succeeded`,
+  `operation_failed` or `operation_cancelled`.
+  - A trigger on the job row queues the event on `events_{domain}` in the
+    transaction that finishes the job, only when a webhook subscribes to it. The
+    normal webhook dispatcher signs and sends it. `payload` (`data` under
+    CloudEvents) is the operation as the status route gives it, without
+    `record_url`. The job's input is never sent.
+  - On Workers the domain needs `webhooks = true`, like for record events.
+- Both came after `026000_operation_jobs.sql` had been applied, so they ride
+  `028000_operation_events.sql`.
 - **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
   refusal above) + `service_ops_compile_gate -- --ignored
   generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
@@ -2825,7 +2851,8 @@ parse error).
   `tests/fixtures/manual_op_gate` over HTTP and Postgres: rollback after a
   write, a failing bulk item, two organizations' jobs at once, a lease
   that ran out under a live run, a refusal, three crashes, an interrupted
-  run, a revoked key, a changed role. The function legs write 2 or 10 records in the same number of
+  run, a revoked key, a changed role, a cancelled waiting and running job, one
+  event per finished job. The function legs write 2 or 10 records in the same number of
   statements. The worker legs also check the crate for wasm32.
 - **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
   compile-checked). **Deferred**: background ops on nested child entities,

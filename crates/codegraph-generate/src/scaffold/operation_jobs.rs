@@ -17,16 +17,33 @@ pub const QUEUE_BINDING: &str = "OPERATION_QUEUE";
 /// The job table's migration: a static file after the case bands.
 const MIGRATION_FILE: &str = "026000_operation_jobs.sql";
 
-/// The job table and the runner's functions.
-pub fn migration(tera: &tera::Tera, output_dir: &Path) -> Result<GeneratedFile> {
-    Ok(GeneratedFile {
-        path: crate::db::migrations_root(output_dir).join(MIGRATION_FILE),
-        content: render_template(
-            tera,
-            "db/operation_jobs_migration.tera",
-            &serde_json::json!({}),
-        )?,
-    })
+/// Cancelling and the finished event, which came after [`MIGRATION_FILE`] had
+/// been applied.
+const EVENTS_MIGRATION_FILE: &str = "028000_operation_events.sql";
+
+/// The job table with the runner's functions, and what later joined it.
+pub fn migrations(
+    tera: &tera::Tera,
+    project: &ProjectConfig,
+    output_dir: &Path,
+) -> Result<Vec<GeneratedFile>> {
+    let root = crate::db::migrations_root(output_dir);
+    let ctx = serde_json::json!({});
+    Ok(vec![
+        GeneratedFile {
+            path: root.join(MIGRATION_FILE),
+            content: render_template(tera, "db/operation_jobs_migration.tera", &ctx)?,
+        },
+        GeneratedFile {
+            path: root.join(EVENTS_MIGRATION_FILE),
+            content: render_template_with_project(
+                tera,
+                "db/operation_events_migration.tera",
+                &ctx,
+                project,
+            )?,
+        },
+    ])
 }
 
 /// `src/operation_jobs.rs` of one crate. `queue_binding` is set for a domain
@@ -35,6 +52,7 @@ pub fn module(
     tera: &tera::Tera,
     project: &ProjectConfig,
     targets: &[JobTarget],
+    admin_roles: &[String],
     crate_root: &Path,
     queue_binding: Option<&str>,
 ) -> Result<GeneratedFile> {
@@ -47,6 +65,7 @@ pub fn module(
             &serde_json::json!({
                 "targets": targets,
                 "domains": domains,
+                "admin_roles": admin_roles,
                 "worker_queue_binding": queue_binding,
             }),
             project,

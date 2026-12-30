@@ -14,6 +14,8 @@
 //!   membership or its role does not run.
 //! - A 4xx is final. Anything else is retried, [`MAX_ATTEMPTS`] in all. A run
 //!   that cannot finish moves the record along `on_failure` with the reason.
+//! - A caller may cancel it ([`cancel`]). A run looks for the request before
+//!   it starts the body and before it commits; its record takes `on_failure`.
 {% if worker_queue_binding %}//!
 //! On Workers a Cloudflare Queue message carries the job id and the consumer
 //! runs it; the cron re-sends due jobs, which covers a lost send and the
@@ -113,117 +115,7 @@ fn unit_session(info: &ApiKeyInfo, correlation_id: Uuid) -> Session {
     )
 }
 
-{% if project.persistence_provider == "cornucopia" %}/// Call one of the job functions of the migration; each answers one JSON value
-/// (or no row). It carries no session: the functions scope themselves.
-async fn call(
-    state: &AppState,
-    sql: &str,
-    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
-) -> Result<Option<serde_json::Value>, JobError> {
-    use crate::db_client::TypedClient;
-{% if worker_queue_binding %}    // Never through the Hyperdrive query cache: a cached claim would not run.
-    let client = state.fresh_client_source.client().await?;
-{% else %}    let client = state.client_source.client().await?;
-{% endif %}    let row = client.query_typed_opt(sql, params).await?;
-    let text: Option<String> = match row {
-        Some(row) => row.try_get(0)?,
-        None => None,
-    };
-    Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
-}
-
-/// Run one statement on the unit's transaction; the rows it changed.
-async fn execute(
-    unit: &Tx<'_>,
-    sql: &str,
-    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
-) -> Result<u64, AppError> {
-    crate::db_client::TypedClient::execute_typed(unit.conn(), sql, params)
-        .await
-        .map_err(AppError::from_db_error)
-}
-
-/// Read one text value on the unit's transaction; `None` without a row.
-async fn query_text(
-    unit: &Tx<'_>,
-    sql: &str,
-    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type)],
-) -> Result<Option<String>, AppError> {
-    crate::db_client::TypedClient::query_typed_opt(unit.conn(), sql, params)
-        .await
-        .map_err(AppError::from_db_error)?
-        .map(|row| row.try_get(0).map_err(AppError::from_db_error))
-        .transpose()
-}
-
-/// The statement parameters, each with its explicit type (issue #964).
-macro_rules! params {
-    ($($value:expr => $ty:ident),* $(,)?) => {
-        &[$((&$value as &(dyn tokio_postgres::types::ToSql + Sync), tokio_postgres::types::Type::$ty)),*]
-    };
-}
-{% else %}/// Call one of the job functions of the migration; each answers one JSON value
-/// (or no row). It carries no session: the functions scope themselves.
-async fn call(
-    state: &AppState,
-    sql: &str,
-    params: Vec<sea_orm::Value>,
-) -> Result<Option<serde_json::Value>, JobError> {
-    let row = sea_orm::ConnectionTrait::query_one_raw(
-        &state.db,
-        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
-    )
-    .await?;
-    let text: Option<String> = match row {
-        Some(row) => row.try_get_by_index(0)?,
-        None => None,
-    };
-    Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
-}
-
-/// Run one statement on the unit's transaction; the rows it changed.
-async fn execute(
-    unit: &Tx<'_>,
-    sql: &str,
-    params: Vec<sea_orm::Value>,
-) -> Result<u64, AppError> {
-{% if project.db_statement_functions %}    let conn = unit.conn().await.map_err(AppError::from_db_error)?;
-{% else %}    let conn = unit.conn();
-{% endif %}    sea_orm::ConnectionTrait::execute_raw(
-        conn,
-        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
-    )
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(AppError::from_db_error)
-}
-
-/// Read one text value on the unit's transaction; `None` without a row.
-async fn query_text(
-    unit: &Tx<'_>,
-    sql: &str,
-    params: Vec<sea_orm::Value>,
-) -> Result<Option<String>, AppError> {
-{% if project.db_statement_functions %}    let conn = unit.conn().await.map_err(AppError::from_db_error)?;
-{% else %}    let conn = unit.conn();
-{% endif %}    sea_orm::ConnectionTrait::query_one_raw(
-        conn,
-        sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, params),
-    )
-    .await
-    .map_err(AppError::from_db_error)?
-    .map(|row| row.try_get_by_index(0).map_err(AppError::from_db_error))
-    .transpose()
-}
-
-/// The statement parameters.
-macro_rules! params {
-    ($($value:expr => $ty:ident),* $(,)?) => {
-        vec![$($value.clone().into()),*]
-    };
-}
-{% endif %}
-/// Record a run of `operation` over `record_id` in the request's transaction,
+{% include "scaffold/operation_jobs/db.tera" %}/// Record a run of `operation` over `record_id` in the request's transaction,
 /// carrying the request's session. The job starts once the request commits.
 pub async fn enqueue(
     unit: &Tx<'_>,
@@ -260,7 +152,7 @@ pub async fn enqueue(
     Ok(id)
 }
 
-{% include "scaffold/operation_jobs/status.tera" %}/// Run job `id` if it is due. `Ok` once the job is settled or put back (its
+{% include "scaffold/operation_jobs/status.tera" %}{% include "scaffold/operation_jobs/cancel.tera" %}/// Run job `id` if it is due. `Ok` once the job is settled or put back (its
 /// own row holds what happened); `Err` only when the job table could not be
 /// reached, and the caller tries again.
 pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {
@@ -277,43 +169,45 @@ pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {
     let job: Job = serde_json::from_value(claimed)?;
     tracing::info!(job_id = %job.id, operation = %job.operation, attempt = job.attempts, "background operation claimed");
 
+    if cancel_requested(state, &job).await? {
+        return close_cancelled(state, &job).await;
+    }
     // The last allowed run ended without a word: its process was stopped.
     if job.attempts > MAX_ATTEMPTS {
-        return fail(state, &job, false, "The operation was interrupted and did not finish").await;
+        return close(state, &job, false, "failed", "The operation was interrupted and did not finish").await;
     }
-    let valid = call(
-        state,
-        "SELECT platform.operation_job_principal_valid($1, $2, $3, $4)::text",
-        params![
-            job.api_key_id => UUID,
-            job.user_id => UUID,
-            job.organization_id => UUID,
-            job.role => TEXT,
-        ],
-    )
-    .await?;
-    if valid != Some(serde_json::Value::Bool(true)) {
-        return fail(
+    if !principal_valid(state, &job).await? {
+        return close(
             state,
             &job,
             true,
+            "failed",
             "The session that started the operation is no longer valid (its key was revoked, or its membership or role changed)",
         )
         .await;
     }
 
-    let Err(error) = attempt(state, &job).await else {
+    let outcome = attempt(state, &job).await;
+    if matches!(outcome, Ok(Attempt::Finished)) {
         tracing::info!(job_id = %job.id, operation = %job.operation, "background operation finished");
+        return Ok(());
+    }
+    // Everything the body did is rolled back. A cancelled job is not tried
+    // again, whatever stopped it.
+    if cancel_requested(state, &job).await? {
+        return close_cancelled(state, &job).await;
+    }
+    let Err(error) = outcome else {
         return Ok(());
     };
     tracing::warn!(job_id = %job.id, operation = %job.operation, attempt = job.attempts, status = %error.status, code = error.code, "background operation failed: {}", error.message);
     if error.status.is_client_error() {
-        return fail(state, &job, false, &error.message).await;
+        return close(state, &job, false, "failed", &error.message).await;
     }
     if job.attempts >= MAX_ATTEMPTS {
         // An internal error's detail stays in the log.
         let reason = format!("The operation failed {MAX_ATTEMPTS} times ({})", error.code);
-        return fail(state, &job, false, &reason).await;
+        return close(state, &job, false, "failed", &reason).await;
     }
     let delay = 10 * 6_i32.pow(job.attempts.clamp(1, 3) as u32 - 1);
     call(
@@ -325,9 +219,32 @@ pub async fn run(state: &AppState, id: Uuid) -> Result<(), JobError> {
     Ok(())
 }
 
+/// Whether the principal still holds the session it started the job with.
+async fn principal_valid(state: &AppState, job: &Job) -> Result<bool, JobError> {
+    let valid = call(
+        state,
+        "SELECT platform.operation_job_principal_valid($1, $2, $3, $4)::text",
+        params![
+            job.api_key_id => UUID,
+            job.user_id => UUID,
+            job.organization_id => UUID,
+            job.role => TEXT,
+        ],
+    )
+    .await?;
+    Ok(valid == Some(serde_json::Value::Bool(true)))
+}
+
+/// How a run that met no error ended.
+enum Attempt {
+    Finished,
+    /// Someone asked to cancel it: nothing was committed.
+    Cancelled,
+}
+
 /// One run of the body and its success mark, in one transaction under the
 /// job's session.
-async fn attempt(state: &AppState, job: &Job) -> Result<(), AppError> {
+async fn attempt(state: &AppState, job: &Job) -> Result<Attempt, AppError> {
     let info = job.session();
     let headers = job.headers();
     let unit_db = state.uow_client().await.map_err(AppError::from_db_error)?;
@@ -347,8 +264,18 @@ async fn attempt(state: &AppState, job: &Job) -> Result<(), AppError> {
             return Err(AppError::internal(format!("no background operation `{other}`")));
         }
     }
+    let cancelled = query_text(
+        &unit,
+        "SELECT platform.operation_cancel_requested($1)::text",
+        params![job.id => UUID],
+    )
+    .await?;
+    if cancelled.as_deref() == Some("true") {
+        return Ok(Attempt::Cancelled);
+    }
     settle(&unit, job, "succeeded", None).await?;
-    unit.commit().await.map_err(AppError::from_db_error)
+    unit.commit().await.map_err(AppError::from_db_error)?;
+    Ok(Attempt::Finished)
 }
 
 /// Lock the job row until the unit ends, fenced on the attempt: no other run
@@ -391,11 +318,18 @@ async fn settle(
     }
 }
 
-/// Record a run that cannot finish: the record's failure transition with the
-/// reason, and the job, in one transaction. The recorded session writes it
+/// Close a job that will not succeed as `status` (`failed` or `cancelled`):
+/// the record's failure transition with the reason, and the job, in one
+/// transaction. The recorded session writes it
 /// while it is valid; otherwise, or when that session is refused the write,
 /// the job's organization alone does.
-async fn fail(state: &AppState, job: &Job, revoked: bool, reason: &str) -> Result<(), JobError> {
+async fn close(
+    state: &AppState,
+    job: &Job,
+    revoked: bool,
+    status: &'static str,
+    reason: &str,
+) -> Result<(), JobError> {
     let reason: String = reason.chars().take(500).collect();
     let mut sessions = vec![job.failure_session()];
     if !revoked {
@@ -403,13 +337,13 @@ async fn fail(state: &AppState, job: &Job, revoked: bool, reason: &str) -> Resul
     }
     let mut last = None;
     for info in sessions {
-        match record_failure(state, job, &info, &reason).await {
+        match record_end(state, job, &info, status, &reason).await {
             Ok(()) => {
-                tracing::warn!(job_id = %job.id, operation = %job.operation, record_id = %job.record_id, "background operation recorded as failed: {reason}");
+                tracing::warn!(job_id = %job.id, operation = %job.operation, record_id = %job.record_id, "background operation recorded as {status}: {reason}");
                 return Ok(());
             }
             Err(error) => {
-                tracing::error!(job_id = %job.id, status = %error.status, "recording the failure was refused: {}", error.message);
+                tracing::error!(job_id = %job.id, status = %error.status, "recording it as {status} was refused: {}", error.message);
                 last = Some(error.message);
             }
         }
@@ -418,10 +352,11 @@ async fn fail(state: &AppState, job: &Job, revoked: bool, reason: &str) -> Resul
     Err(last.unwrap_or_default().into())
 }
 
-async fn record_failure(
+async fn record_end(
     state: &AppState,
     job: &Job,
     info: &ApiKeyInfo,
+    status: &'static str,
     reason: &str,
 ) -> Result<(), AppError> {
     let headers = job.headers();
@@ -443,7 +378,7 @@ async fn record_failure(
         Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {}
         moved => moved?,
     }
-    settle(&unit, job, "failed", Some(reason.to_string())).await?;
+    settle(&unit, job, status, Some(reason.to_string())).await?;
     unit.commit().await.map_err(AppError::from_db_error)
 }
 

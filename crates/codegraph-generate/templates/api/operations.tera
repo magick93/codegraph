@@ -34,3 +34,33 @@ pub async fn get_operation(
 ) -> Result<Response, AppError> {
     crate::operation_jobs::status(&state, &api_key_info, &headers, "{{ domain }}", id).await
 }
+
+/// Cancel a background operation
+///
+/// One that waits is cancelled at once (200). One that runs is asked to stop
+/// (202) and rolls back what it did; one that is already committing still
+/// succeeds, so read its status afterwards. The record leaves its running
+/// state as it does when the operation fails. Repeating the request is
+/// harmless.
+#[utoipa::path(
+    post,
+    path = "/api/{{ project.api_version }}/{{ domain }}/operations/{id}/cancel",
+    params(("id" = Uuid, Path, description = "The `job_id` of the 202 that started the operation")),
+    tag = "operations",
+    operation_id = "{{ domain }}_operation_cancel",
+    responses(
+        (status = 200, description = "Cancelled", body = crate::operation_jobs::BackgroundOperationEnvelope),
+        (status = 202, description = "Asked to stop; it is still running", body = crate::operation_jobs::BackgroundOperationEnvelope, headers(("Location" = String, description = "Where to read its status"), ("Retry-After" = u32, description = "Seconds to wait before reading it"))),
+        (status = 403, description = "The caller did not start the operation and is no administrator"),
+        (status = 404, description = "No such operation, or not one the caller may see"),
+        (status = 409, description = "It has already succeeded or failed"),
+    )
+)]
+pub async fn cancel_operation(
+    State(state): State<AppState>,
+    Extension(api_key_info): Extension<ApiKeyInfo>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    crate::operation_jobs::cancel(&state, &api_key_info, &headers, "{{ domain }}", id).await
+}

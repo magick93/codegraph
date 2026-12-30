@@ -7,6 +7,7 @@ pub enum BackgroundOperationStatus {
     Running,
     Succeeded,
     Failed,
+    Cancelled,
 }
 
 /// A background operation.
@@ -22,12 +23,15 @@ pub struct BackgroundOperation {
     /// has succeeded.
     #[serde(default)]
     pub record_url: Option<String>,
-    /// Why it failed.
+    /// When someone asked to cancel it. It keeps running until it can stop.
+    #[serde(default)]
+    pub cancel_requested_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Why it failed or was cancelled.
     pub error: Option<String>,
     /// The runs so far.
     pub attempts: i32,
     pub created_at: chrono::DateTime<chrono::Utc>,
-    /// When it succeeded or failed.
+    /// When it succeeded, failed or was cancelled.
     pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -63,28 +67,48 @@ pub async fn status(
     domain: &'static str,
     id: Uuid,
 ) -> Result<axum::response::Response, AppError> {
-    let correlation_id = headers
-        .get("x-correlation-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(Uuid::new_v4);
+    let correlation_id = request_correlation_id(headers);
     let found = find(state, info, correlation_id, domain, id)
         .await
         .map_err(|error| error.with_correlation_id(correlation_id))?;
+    Ok(answer(axum::http::StatusCode::OK, domain, found, correlation_id))
+}
+
+fn request_correlation_id(headers: &HeaderMap) -> Uuid {
+    headers
+        .get("x-correlation-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(Uuid::new_v4)
+}
+
+/// The job as a response. One accepted for later says where to read it.
+fn answer(
+    status: axum::http::StatusCode,
+    domain: &str,
+    found: JobStatus,
+    correlation_id: Uuid,
+) -> axum::response::Response {
+    let location = status_url(domain, found.operation.id);
     let body = BackgroundOperationEnvelope {
         data: found.operation,
         meta: crate::api::meta::Meta { correlation_id: correlation_id.to_string() },
     };
-    let mut response = axum::response::IntoResponse::into_response(axum::Json(body));
-    let answer = response.headers_mut();
-    answer.insert(
+    let mut response = axum::response::IntoResponse::into_response((status, axum::Json(body)));
+    let headers = response.headers_mut();
+    headers.insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
     );
     if let Some(seconds) = found.retry_after {
-        answer.insert(axum::http::header::RETRY_AFTER, seconds.into());
+        headers.insert(axum::http::header::RETRY_AFTER, seconds.into());
     }
-    Ok(response)
+    if status == axum::http::StatusCode::ACCEPTED {
+        if let Ok(location) = axum::http::HeaderValue::from_str(&location) {
+            headers.insert(axum::http::header::LOCATION, location);
+        }
+    }
+    response
 }
 
 async fn find(
@@ -106,7 +130,9 @@ async fn find(
         "SELECT json_build_object( \
              'id', j.id, 'operation', j.operation, 'status', j.status, \
              'record_id', j.record_id, 'attempts', j.attempts, \
-             'error', CASE WHEN j.status = 'failed' THEN j.error END, \
+             'error', CASE WHEN j.status IN ('failed', 'cancelled') THEN j.error END, \
+             'cancel_requested_at', (SELECT c.requested_at \
+                 FROM platform.operation_cancellation c WHERE c.job_id = j.id), \
              'created_at', j.created_at, 'finished_at', j.finished_at, \
              'own', j.api_key_id = $3 AND j.user_id = $4, \
              'retry_after', CASE j.status \

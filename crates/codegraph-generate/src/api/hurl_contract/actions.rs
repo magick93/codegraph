@@ -876,8 +876,10 @@ pub(super) fn unknown_operation_leg(
         })
         .then(|| {
             OpLeg::raw(format!(
-                "# The status of a background operation: an unknown id\n\
+                "# A background operation: reading or cancelling an unknown id\n\
                  GET {{{{base_url}}}}/api/{api_version}/{domain}/operations/00000000-0000-0000-0000-000000000000\n\
+                 Authorization: Bearer {{{{api_key}}}}\n\nHTTP 404\n\n\
+                 POST {{{{base_url}}}}/api/{api_version}/{domain}/operations/00000000-0000-0000-0000-000000000000/cancel\n\
                  Authorization: Bearer {{{{api_key}}}}\n\nHTTP 404"
             ))
         })

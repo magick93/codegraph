@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
 {%- if has_operations %}
         // The status of a background operation, which its 202 points at.
         .route("/operations/{id}", axum::routing::get(super::operations::get_operation))
+        .route("/operations/{id}/cancel", axum::routing::post(super::operations::cancel_operation))
 {%- endif %}
 }
 {% for entity in entities %}

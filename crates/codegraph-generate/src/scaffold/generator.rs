@@ -602,11 +602,16 @@ impl GlobalGenerator for ScaffoldGenerator {
         });
 
         if !operation_jobs.is_empty() {
-            files.push(super::operation_jobs::migration(tera, &self.output_dir)?);
+            files.extend(super::operation_jobs::migrations(
+                tera,
+                project,
+                &self.output_dir,
+            )?);
             files.push(super::operation_jobs::module(
                 tera,
                 project,
                 &operation_jobs,
+                &crate::authz::admin_roles(config.rbac.as_ref()),
                 &self.output_dir,
                 None,
             )?);

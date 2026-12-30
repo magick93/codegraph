@@ -44,6 +44,9 @@ impl GlobalGenerator for WebhookEndpointApiGenerator {
         // Issue #1076: webhook administration is gated on the same admin-role
         // floor as API-key administration.
         let admin_roles = crate::authz::admin_roles(config.rbac.as_ref());
+        let background = !crate::ddd::service_ops::job_targets(db, config)
+            .await
+            .is_empty();
         let ctx = if architecture.is_empty() {
             serde_json::json!({ "admin_roles": admin_roles })
         } else {
@@ -54,6 +57,14 @@ impl GlobalGenerator for WebhookEndpointApiGenerator {
                     .declared_event_names()
                     .into_iter()
                     .map(str::to_string)
+                    .chain(
+                        // What `028000_operation_events.sql` sends.
+                        background
+                            .then_some(["succeeded", "failed", "cancelled"])
+                            .into_iter()
+                            .flatten()
+                            .map(|status| format!("operation_{status}")),
+                    )
                     .collect::<Vec<String>>(),
             })
         };
