@@ -118,7 +118,7 @@ pub use relationship::{
 };
 pub use rule::{RuleKind, RuleNode, RuleRefRecord};
 pub use schema::{
-    Access, MOX_CLASS_KIND, MOX_CLASS_KIND_REGISTER, MOX_SOURCE, SCHEMA_SUMMARY,
+    Access, FIELD_SUMMARIES, MOX_CLASS_KIND, MOX_CLASS_KIND_REGISTER, MOX_SOURCE, SCHEMA_SUMMARY,
     SchemaClassificationData, SchemaNode,
 };
 pub use security::{

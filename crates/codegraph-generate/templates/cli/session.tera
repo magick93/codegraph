@@ -6,7 +6,7 @@ use std::io::{BufRead, IsTerminal};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::client::{ApiClient, ApiError};
+use crate::client::ApiClient;
 use crate::config::CliConfig;
 use crate::credentials::Credentials;
 use crate::output::OutputFormat;
@@ -91,18 +91,23 @@ fn read_key(from_stdin: bool) -> anyhow::Result<Zeroizing<String>> {
 }
 
 /// Remove the profile's stored key; its URL is kept.
-pub fn logout(config: &mut CliConfig, credentials: &Credentials, profile: &str) -> anyhow::Result<()> {
+pub fn logout(
+    config: &mut CliConfig,
+    credentials: &Credentials,
+    profile: &str,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
     let removed = credentials.delete(profile)?;
     if let Some(entry) = config.profiles.get_mut(profile) {
         entry.key_ref = None;
         config.save()?;
     }
-    if removed {
-        println!("Signed out of profile `{profile}`.");
+    let words = if removed {
+        format!("Signed out of profile `{profile}`.")
     } else {
-        println!("Profile `{profile}` had no stored key.");
-    }
-    Ok(())
+        format!("Profile `{profile}` had no stored key.")
+    };
+    format.done(&words, json!({ "profile": profile, "signed_out": removed }))
 }
 
 pub async fn whoami(client: &ApiClient, format: OutputFormat) -> anyhow::Result<()> {
@@ -127,7 +132,7 @@ pub fn profile_list(config: &CliConfig, format: OutputFormat) -> anyhow::Result<
     format.print(&Value::Array(rows))
 }
 
-pub fn profile_use(config: &mut CliConfig, name: &str) -> anyhow::Result<()> {
+pub fn profile_use(config: &mut CliConfig, name: &str, format: OutputFormat) -> anyhow::Result<()> {
     if !config.profiles.contains_key(name) {
         return Err(UsageError(format!(
             "no profile `{name}` — sign in with `{{ app_name }} login --profile {name}`"
@@ -136,8 +141,7 @@ pub fn profile_use(config: &mut CliConfig, name: &str) -> anyhow::Result<()> {
     }
     config.current_profile = Some(name.to_string());
     config.save()?;
-    println!("Using profile `{name}`.");
-    Ok(())
+    format.done(&format!("Using profile `{name}`."), json!({ "current_profile": name }))
 }
 
 pub fn profile_show(
@@ -163,6 +167,7 @@ pub fn profile_remove(
     config: &mut CliConfig,
     credentials: &Credentials,
     name: &str,
+    format: OutputFormat,
 ) -> anyhow::Result<()> {
     credentials.delete(name)?;
     if config.profiles.remove(name).is_none() {
@@ -172,8 +177,7 @@ pub fn profile_remove(
         config.current_profile = None;
     }
     config.save()?;
-    println!("Removed profile `{name}`.");
-    Ok(())
+    format.done(&format!("Removed profile `{name}`."), json!({ "removed": name }))
 }
 
 pub async fn keys_list(client: &ApiClient, format: OutputFormat) -> anyhow::Result<()> {
@@ -199,10 +203,7 @@ pub async fn keys_create(
         OutputFormat::Table => {
             let key = created["data"]["key"]
                 .as_str()
-                .ok_or_else(|| ApiError::Invalid {
-                    status: 201,
-                    message: "the response carries no key".to_string(),
-                })?;
+                .ok_or_else(|| anyhow::anyhow!("the API answered without a key"))?;
             println!("{key}");
             eprintln!("Store this key now: it is not shown again.");
         }
@@ -211,8 +212,7 @@ pub async fn keys_create(
     Ok(())
 }
 
-pub async fn keys_revoke(client: &ApiClient, id: &str) -> anyhow::Result<()> {
+pub async fn keys_revoke(client: &ApiClient, id: &str, format: OutputFormat) -> anyhow::Result<()> {
     client.delete(&format!("{API_KEYS}/{id}")).await?;
-    println!("Revoked key {id}.");
-    Ok(())
+    format.done(&format!("Revoked key {id}."), json!({ "revoked": id }))
 }

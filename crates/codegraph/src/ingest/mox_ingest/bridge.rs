@@ -421,6 +421,12 @@ impl<'a> MoxBridge<'a> {
 
     /// ── Bridge pass 1: SchemaNodes for classes matching no ingested schema.
     pub(super) async fn bridge_class_schemas(&mut self) -> Result<()> {
+        let class_map: HashMap<&str, &phero_ir::ClassDef> = self
+            .class_index
+            .iter()
+            .map(|entry| (entry.class.name.as_str(), entry.class))
+            .collect();
+        let all_classes: HashSet<String> = class_map.keys().map(|n| n.to_string()).collect();
         for entry in &self.class_index {
             let class = entry.class;
             if self.known_titles.contains(&class.name) {
@@ -453,7 +459,11 @@ impl<'a> MoxBridge<'a> {
                         || self.refers_targets.contains(&class.name),
                 }
             };
-            let node = class_schema_node(entry, bridge, self.type_suffix);
+            let node = class_schema_node(entry, bridge, self.type_suffix).with_field_summaries(
+                ordered_bridge_features(class, &class_map, &all_classes)
+                    .into_iter()
+                    .map(|f| (f.name.as_str(), f.description.as_deref())),
+            );
             self.ingestor
                 .ingest_schema(&node)
                 .await

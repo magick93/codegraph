@@ -79,8 +79,8 @@ impl Ctx<'_> {
 fn print_details(value: &Value) {
     match value {
         Value::Object(map) => {
-            let width = map.keys().map(String::len).max().unwrap_or(0);
-            for (key, value) in map {
+            let width = crate::output::fields(map).map(|(k, _)| k.len()).max().unwrap_or(0);
+            for (key, value) in crate::output::fields(map) {
                 let text = match value {
                     Value::String(s) => s.clone(),
                     Value::Null => String::new(),

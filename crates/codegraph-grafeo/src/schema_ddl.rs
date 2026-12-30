@@ -233,7 +233,10 @@
 /// Bumped to 41 for the schema summary (issue #1154): `:Schema` annotations
 /// carry the description's first sentence when it spans lines. A pre-v41
 /// cached graph has only the first line, which the CLI help would cut.
-pub const GRAPH_FORMAT_VERSION: u32 = 41;
+///
+/// Bumped to 42 for the field summaries (issue #1160): the same for the
+/// descriptions of a schema's fields.
+pub const GRAPH_FORMAT_VERSION: u32 = 42;
 
 /// Generation of the grafeo storage engine's on-disk format, distinct from
 /// [`GRAPH_FORMAT_VERSION`] (which versions codegraph's own artifact

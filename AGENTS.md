@@ -7070,8 +7070,9 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     - `completions <shell>`, `#[command(version)]`, and the kept
       `config set-url|set-token|show`.
   - **Exit codes.** `client::ApiError` maps 401 → 3, 403 → 4, 404 → 5,
-    other 4xx → 6, 5xx/network → 7. Usage errors exit 2 and anything else
-    exits 1. They are listed in `--help`.
+    other 4xx → 6, 5xx/network → 7, refused items of a bulk create → 8. Its
+    text names each field of the API's `error.details`. Usage errors exit 2
+    and anything else exits 1. They are listed in `--help`.
   - **Gates.** `cargo test -p codegraph --test cli_connect_lifecycle_tests
     -- --ignored` (the `ops-core` shard) builds the review fixture's CLI and
     drives it against a stub API: migration, login/whoami/logout, the
@@ -7131,7 +7132,7 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     the bash function driven for real), and `cli_modeled_commands_tests`
     (emission, sweep, and — ignored — every flag a completion offers is in
     the built binary's `--help`).
-- **Entity commands (#1147–#1155)**: `cli/surface.rs` resolves what the CLI
+- **Entity commands (#1147–#1160)**: `cli/surface.rs` resolves what the CLI
   offers for one entity, and `command.rs`, `domain.rs` and `scaffold.rs` all
   read it. Never decide a menu entry, route or field anywhere else.
   - **Offered**: an entity the router mounts that has at least one operation.
@@ -7140,16 +7141,23 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   - **Input.** Flags come from `build_dto_context`. A field's type decides the
     JSON (`Field::parse` in `cli/util.tera`), never its text. `--set-json`
     takes `null` and nested values. A flag another flag already has becomes
-    `--field-{name}`. Refusals exit 2 and send nothing.
+    `--field-{name}`. Refusals exit 2 and send nothing. The record's own
+    UUID business id (`sole_identity_column`) is optional: `create` makes one.
   - **Output.** A table shows `data`; `json` keeps the envelope; `jsonl` is one
-    record per line. List columns: the first `.ifml` list over the entity, else
-    `id` and the UI's list columns. Cells are measured in terminal columns.
+    record per line. List columns: `id`, then the first `.ifml` list over the
+    entity, else the UI's list columns. Cells are measured in terminal columns.
+    `_links` shows in the JSON formats only.
+  - **JSON for scripts.** With a JSON `--output`, every command prints JSON on
+    stdout (one without a result through `OutputFormat::done`) and a failure is
+    JSON on stderr (`main.rs::error_json`). Never `println!` words in a command.
   - **Lists.** `--all` and `--limit` read pages of the `.ddd` search's `max`
     (else 100). `--sort` offers the API's allow-list, narrowed to the search's
-    `sort { … }` (`cli/listing.tera`).
+    `sort { … }` (`cli/listing.tera`). A list or nested record is never
+    sortable (`ColumnResolution::single_value`), in the API and the UI too.
   - **Help.** `SchemaNode::summary()`, else `Manage {plural}`
-    (`codegraph_naming::plural`). Do not widen `sanitize_description` for this:
-    descriptions are column comments in applied migrations.
+    (`codegraph_naming::plural`); a flag's is `SchemaNode::field_summary()`. Do
+    not widen `sanitize_description` for this: descriptions are column comments
+    in applied migrations.
   - **Settings.** `[profiles.<name>.cli]` takes `default_url` (default: port
     8787 on Workers, 3000 on the monolith) and `domains`. Commands of a domain
     left out are swept; its modeled commands are dropped with a warning.
@@ -7165,7 +7173,8 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
   CLI env variables removed): help/version, the connect lifecycle (login
   `--with-key-stdin`, whoami, profile list, a malformed key exits 2, keys
   create/list/revoke, the revoked key exits 3), CRUD on the stored key
-  (`list --page-size`, a missing id exits 5), every modeled command's
+  (`list --page-size`, a missing id exits 5, a partial `bulk-create` exits
+  8), the JSON of every command it runs, every modeled command's
   `--help` plus the `--no-input` refusal (commands read back from
   `cli/docs/help.txt`), and logout (whoami then exits 3). Gate:
   `cli_modeled_commands_tests -- --ignored
@@ -9152,8 +9161,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
 - **Format bump discipline + doctor signal (P2) — the canonical
   "what is it now" lookup**: `GRAPH_FORMAT_VERSION` (codegraph-grafeo
   `schema_ddl.rs`) versions codegraph's graph artifact schema. **It is
-  `41` today**, and the committed artifact-kit conformance fixture is
-  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v41.md`.
+  `42` today**, and the committed artifact-kit conformance fixture is
+  `crates/codegraph/tests/fixtures/artifact_kit/graph_document_v42.md`.
   Bump it whenever the node/edge/property shape changes. The constant and
   the fixture move TOGETHER in ONE change: bump the constant, rename the
   fixture, update its canonical + `accepted` bodies, and move its
@@ -9167,7 +9176,7 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   so the bump checklist must list all five (a missed `include_str!` is a
   compile error; a missed doc comment goes stale silently). The
   `format_version_too_new` value is also a LITERAL in the fixture
-  (`formatVersion 42` while the constant is 41), NOT derived from
+  (`formatVersion 43` while the constant is 42), NOT derived from
   `GRAPH_FORMAT_VERSION`; so are the IN-CRATE kit KAT literals
   (`crates/codegraph/src/artifact/kit.rs`
   `tests::kit_case_rejects_canonical_drift` — a `#cfg(test)`
@@ -9242,7 +9251,8 @@ Measured on the crewbase consumer loop (9 mox packages, ~38 entities,
   39→40 `.mox` vocabularies also land as codelists, with an edge from every
   property typed with one (issue #1047),
   40→41 `:Schema` annotations carry the description's first sentence when it
-  spans lines (`SchemaNode::summary`, issue #1154) —
+  spans lines (`SchemaNode::summary`, issue #1154),
+  41→42 the same for its fields (`SchemaNode::field_summary`, issue #1160) —
   the 2→3
   and 5→6 steps were never written up, so the lineage is only partially
   recorded). `GRAFEO_STORAGE_GENERATION`

@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use service_ops_fixture::{PAYROLL_DDD, write_mox_first_fixture_in};
 
 const CLI_IFML: &str = r#"
@@ -402,9 +403,10 @@ async fn modeled_command_sends_the_bound_request() {
 
 /// A stateful stub of the generated API's session surface (issue #996):
 /// `/health`, `GET /api/v1/auth/whoami` (401 for no key or a revoked one),
-/// `GET|POST /api/v1/api-keys`, `DELETE /api/v1/api-keys/{id}`; anything
-/// else answers 200 with a pay run.
+/// `GET|POST /api/v1/api-keys`, `DELETE /api/v1/api-keys/{id}`, and the pay
+/// runs ([`PayRuns`]); anything else answers 200 with a pay run.
 fn spawn_session_stub() -> (String, u16) {
+    let mut pay_runs = PayRuns::default();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let revoked: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -472,6 +474,10 @@ fn spawn_session_stub() -> (String, u16) {
                     }
                     ("204 No Content", String::new())
                 }
+                (method, p) if p.starts_with("/api/v1/payroll/pay-run") => {
+                    let body = serde_json::from_slice(&body).unwrap_or_default();
+                    pay_runs.answer(method, p, &body)
+                }
                 _ => (
                     "200 OK",
                     r#"{"data":{"id":"7d7c0c70-8c4c-4a8e-9a4e-000000000001","total":42}}"#.into(),
@@ -488,10 +494,82 @@ fn spawn_session_stub() -> (String, u16) {
     (format!("http://127.0.0.1:{port}"), port)
 }
 
+/// Pay runs with a unique `code`, which a deleted one keeps (issue #1156).
+#[derive(Default)]
+struct PayRuns {
+    codes: Vec<String>,
+    live: Vec<usize>,
+}
+
+impl PayRuns {
+    fn record(&self, n: usize) -> Value {
+        json!({ "id": format!("7d7c0c70-8c4c-4a8e-9a4e-{n:012}"), "code": self.codes[n] })
+    }
+
+    fn create(&mut self, item: &Value) -> Result<Value, &'static str> {
+        let code = item["code"].as_str().ok_or("missing field `code`")?;
+        if self.codes.iter().any(|c| c == code) {
+            return Err("Failed to create PayRun: Conflict");
+        }
+        self.codes.push(code.to_string());
+        self.live.push(self.codes.len() - 1);
+        Ok(self.record(self.codes.len() - 1))
+    }
+
+    fn answer(&mut self, method: &str, path: &str, body: &Value) -> (&'static str, String) {
+        let path = path.split('?').next().unwrap_or(path);
+        let id = path.strip_prefix("/api/v1/payroll/pay-run/");
+        let found = self
+            .live
+            .iter()
+            .position(|n| Some(self.record(*n)["id"].as_str().unwrap()) == id);
+        let error = |status, message: &str| {
+            (
+                status,
+                json!({ "error": { "code": "REFUSED", "message": message } }),
+            )
+        };
+        let (status, reply) = match (method, id, found) {
+            ("POST", None, _) => match body.as_array() {
+                Some(items) => {
+                    let (mut success, mut failed) = (Vec::new(), Vec::new());
+                    for (index, item) in items.iter().enumerate() {
+                        match self.create(item) {
+                            Ok(record) => success.push(record),
+                            Err(e) => failed.push(json!({ "index": index, "error": e })),
+                        }
+                    }
+                    (
+                        "207 Multi-Status",
+                        json!({ "success": success, "failed": failed }),
+                    )
+                }
+                None => match self.create(body) {
+                    Ok(record) => ("201 Created", json!({ "data": record })),
+                    Err(e) => error("409 Conflict", e),
+                },
+            },
+            ("GET", None, _) => {
+                let rows: Vec<Value> = self.live.iter().map(|n| self.record(*n)).collect();
+                ("200 OK", json!({ "total": rows.len(), "data": rows }))
+            }
+            ("GET", _, Some(at)) => ("200 OK", json!({ "data": self.record(self.live[at]) })),
+            ("DELETE", _, Some(at)) => {
+                self.live.remove(at);
+                return ("204 No Content", String::new());
+            }
+            _ => error("404 Not Found", "PayRun not found"),
+        };
+        (status, reply.to_string())
+    }
+}
+
 /// The testkit `cli` suite (issue #996) over the generated CLI and a stub
 /// API: the connect lifecycle (login, whoami, profiles, a malformed key,
 /// keys create/list/revoke, the revoked key's exit 3), every modeled
-/// command's `--help`, the `--no-input` refusal, and logout.
+/// command's `--help`, the `--no-input` refusal, and logout. It runs twice
+/// against the same records: `{{uuid}}` in the smoke body makes each create
+/// a new one (issue #1156).
 #[tokio::test]
 #[ignore = "builds the generated CLI (cargo build, network for crates)"]
 async fn testkit_cli_suite_drives_the_connect_lifecycle() {
@@ -528,6 +606,10 @@ user = "postgres"
 password = "postgres"
 database = "unused"
 
+[smoke]
+entity = "payroll/pay-run"
+create_body = '{{"code":"{{{{uuid}}}}"}}'
+
 [capabilities]
 has_cli = true
 has_ui = false
@@ -546,7 +628,9 @@ persistence_provider = "sea_orm"
         verbose: true,
         api_key: Some("sk_ops_key".to_string()),
     };
-    codegraph_ops::suites::cli::run_cli(&config, &args)
-        .await
-        .expect("the testkit cli suite passes against the stub API");
+    for run in ["first", "second"] {
+        codegraph_ops::suites::cli::run_cli(&config, &args)
+            .await
+            .unwrap_or_else(|e| panic!("the {run} run of the testkit cli suite: {e}"));
+    }
 }
