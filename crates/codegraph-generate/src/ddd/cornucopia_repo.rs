@@ -227,7 +227,7 @@ fn emit_adapter(
     project: &ProjectConfig,
     sort: ListSort,
     includes: &[IncludeAdapterPlan<'_>],
-    gathers: &[crate::db::statement_fns_gather::GatherPlan],
+    gathers: &crate::db::statement_fns_batch::EntityGathers,
 ) -> String {
     let entity_name = &tree.entity_name;
     let mut code = CodeWriter::new();
@@ -346,7 +346,7 @@ fn emit_adapter(
             tree,
             &mut code,
         );
-        super::cornucopia_repo_gather::emit_adapter_gathers(tree, gathers, &mut code);
+        super::cornucopia_repo_gather::emit_adapter_gathers(tree, &gathers.plans, &mut code);
     }
 
     // ── find_by_id_scoped ───────────────────────────────────────────────
@@ -378,6 +378,9 @@ fn emit_adapter(
             tree,
             &mut code,
         );
+        if gathers.batch {
+            super::cornucopia_repo_batch::emit_adapter_batch(tree, &mut code);
+        }
     }
 
     let one_statement_create = crate::db::statement_fns::serves_create(project, tree);
@@ -469,7 +472,7 @@ fn emit_adapter(
             tree,
             &mut code,
         );
-        super::cornucopia_repo_gather::emit_gather_structs(tree, gathers, &mut code);
+        super::cornucopia_repo_gather::emit_gather_structs(tree, &gathers.plans, &mut code);
     }
     if one_statement_list {
         super::cornucopia_repo_aggregate::emit_list_aggregate_struct(

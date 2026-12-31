@@ -535,3 +535,39 @@ fn builders_for_an_entity_with_nothing_to_write_are_warning_free() {
         assert!(!rust.contains("let mut"), "{rust}");
     }
 }
+
+/// Many updates are the single update function per item, each rolling back
+/// alone; a versioned entity's unconditional update passes no version.
+#[test]
+fn the_bulk_update_calls_the_update_function_per_item() {
+    use crate::db::statement_fns_batch::{bulk_update_function, bulk_update_query_sql};
+    let update = "\"time\".\"cg_update_timecard_v1\"";
+    let mut tree = timecard();
+    tree.optimistic_lock = false;
+    let (name, plain) = bulk_update_function(&tree, update);
+    tree.optimistic_lock = true;
+    let (_, versioned) = bulk_update_function(&tree, update);
+
+    assert!(
+        name.starts_with("\"time\".\"cg_bulk_update_timecard_v"),
+        "{name}"
+    );
+    assert!(
+        plain.contains("(p_session, (p_items->i->>'id')::uuid, p_items->i->'patch', false)"),
+        "{plain}"
+    );
+    assert!(
+        versioned.contains("p_items->i->'patch', NULL, false)"),
+        "{versioned}"
+    );
+    let begin = plain.find("        BEGIN\n").expect("per-item block");
+    let call = plain.find(update).expect("the update");
+    let except = plain.find("EXCEPTION WHEN OTHERS THEN").expect("handler");
+    assert!(begin < call && call < except, "{plain}");
+    assert!(plain.contains("RETURN v_out;"), "{plain}");
+    let query = bulk_update_query_sql(&tree, &name);
+    assert!(
+        query.starts_with("--! cg_bulk_update_timecard (session, items) : (results)\n"),
+        "{query}"
+    );
+}

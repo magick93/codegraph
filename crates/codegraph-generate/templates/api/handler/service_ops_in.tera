@@ -1,0 +1,85 @@
+{% set loaded = true %}
+/// What `{{ op.op_name }}` decides for one loaded record: the gates, the
+/// decisions, the transition and the invariants of [`{{ op.fn_name }}_in`],
+/// without its load and its write. The request is `None` when there is
+/// nothing to change.
+#[allow(clippy::too_many_arguments, unused_mut, unused_variables)]
+async fn service_ops_{{ op.snake }}_decide(
+    unit: &crate::uow::Tx<'_>,
+    state: &AppState,
+    api_key_info: &ApiKeyInfo,
+    correlation_id: Uuid,
+    {{ param_name }}: Uuid,
+    response: crate::domain::{{ domain }}::{{ module_name }}::dto_response::{{ entity_name }}Response,
+{% if op.gather %}    mut gathered: crate::domain::{{ domain }}::{{ module_name }}::repository::{{ entity_name }}{{ op.gather.op_snake | pascal_case }}Gathered,
+{% endif %}    body: Option<Json<serde_json::Value>>,
+) -> Result<(crate::domain::{{ domain }}::{{ module_name }}::dto_response::{{ entity_name }}Response, Option<crate::domain::{{ domain }}::{{ module_name }}::dto_update::Update{{ entity_name }}Request>), AppError> {
+{% include "api/handler/service_op_prelude.tera" %}
+{{ op.decide_block }}
+}
+
+/// Service operation `{{ op.op_name }}` on many records of the CALLER's unit
+/// of work: [`{{ op.fn_name }}_in`] of each `(id, body)`, answered in order,
+/// in one statement that loads them all and one that writes them all. A
+/// record that is refused leaves the others alone; the caller decides whether
+/// the unit goes on. Every record is read before any is written, so an id may
+/// be named once.
+pub async fn service_ops_{{ op.snake }}_in(
+    unit: &crate::uow::Tx<'_>,
+    state: &AppState,
+    api_key_info: &ApiKeyInfo,
+    headers: &HeaderMap,
+    items: Vec<(Uuid, Option<serde_json::Value>)>,
+) -> Result<Vec<Result<crate::domain::{{ domain }}::{{ module_name }}::dto_response::{{ entity_name }}Response, AppError>>, AppError> {
+    let correlation_id = extract_correlation_id(headers);
+    let ids: Vec<Uuid> = items.iter().map(|(id, _)| *id).collect();
+    if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
+        return Err(AppError::internal("`{{ op.snake }}` was asked twice for one {{ entity_name }}").with_correlation_id(correlation_id));
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let not_found = || AppError::not_found("{{ entity_name }} not found").with_correlation_id(correlation_id);
+    let loaded = state.{{ domain }}_{{ module_name }}_queries
+        .{% if op.gather %}gathers_{{ op.gather.op_snake }}_in{% else %}find_all_by_id_in{% endif %}(unit, &ids)
+        .await
+        .map_err(|e: {{ domain | pascal_case }}Error| {
+            AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to find {{ entity_name }}")
+                .with_correlation_id(correlation_id)
+        })?;
+    let mut answers = Vec::with_capacity(ids.len());
+    // The answers still waiting for their write, and the writes, in step.
+    let mut waiting = Vec::new();
+    let mut writes = Vec::new();
+    for ((id, body), record) in items.into_iter().zip(loaded) {
+        let decided = match record {
+            Some({% if op.gather %}(response, gathered){% else %}response{% endif %}) => service_ops_{{ op.snake }}_decide(unit, state, api_key_info, correlation_id, id, response, {% if op.gather %}gathered, {% endif %}body.map(Json)).await,
+            None => Err(not_found()),
+        };
+        answers.push(match decided {
+            Ok((response, None)) => Ok(response),
+            Ok((_, Some(cmd))) => {
+                waiting.push(answers.len());
+                writes.push((id, cmd));
+                Err(not_found())
+            }
+            Err(e) => Err(e),
+        });
+    }
+    let written = state.{{ domain }}_{{ module_name }}_commands
+        .update_all_returning_in(unit, writes, {{ project.domain_types_crate }}::SourceContext::api())
+        .await
+        .map_err(|e: {{ domain | pascal_case }}Error| {
+            AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
+                .with_correlation_id(correlation_id)
+        })?;
+    for (place, outcome) in waiting.into_iter().zip(written) {
+        answers[place] = match outcome {
+            Ok(updated) => updated.ok_or_else(not_found),
+            Err(e) => Err(AppError::from_domain_error(e.http_status(), e.to_string(), "Failed to update {{ entity_name }}")
+                .with_correlation_id(correlation_id)),
+        };
+    }
+    Ok(answers)
+}
+{% set loaded = false %}

@@ -377,7 +377,7 @@ async fn invoked_decision_reads_history_through_a_manual_function() {
             "00000000-0000-0000-0000-00000000000a",
             "00000000-0000-0000-0000-00000000000b",
         ] {
-            let path = route.replace("{pay_run_id}", id);
+            let path = route.replace("{id}", id);
             let url = format!("http://127.0.0.1:{}/api/v1/payroll{}", server.port, path);
             let answer = curl("POST", &url, &api_key, Some("{}"))?;
             println!("gate: POST {path} -> {answer}");

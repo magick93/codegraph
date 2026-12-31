@@ -56,6 +56,10 @@ pub struct GatherPlan {
     pub op_snake: String,
     /// The read models, in the op's first-use order.
     pub reads: Vec<GatherRead>,
+    /// The op also runs on many records: its gather is served for a list of
+    /// ids in one statement ([`super::statement_fns_batch`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 impl GatherPlan {
@@ -69,6 +73,19 @@ impl GatherPlan {
     #[must_use]
     pub fn query_name(&self, tree: &EntityTree) -> String {
         format!("cg_gather_{}_{}", tree.table_name, self.op_snake)
+    }
+
+    /// The repository and query-handler method answering a list of ids
+    /// (`gathers_extras`; no op's own gather can take that name).
+    #[must_use]
+    pub fn many_method(&self) -> String {
+        format!("gathers_{}", self.op_snake)
+    }
+
+    /// The cornucopia query running the function for a list of ids.
+    #[must_use]
+    pub fn many_query_name(&self, tree: &EntityTree) -> String {
+        format!("cg_gathers_{}_{}", tree.table_name, self.op_snake)
     }
 
     /// The struct holding the gathered read-model rows.
@@ -110,6 +127,7 @@ pub fn plan_for_route(
     (!reads.is_empty()).then(|| GatherPlan {
         op_snake: op_snake.to_string(),
         reads,
+        all: false,
     })
 }
 
@@ -232,24 +250,29 @@ pub fn gather_query_sql(tree: &EntityTree, plan: &GatherPlan, qualified_name: &s
     out
 }
 
-/// The gather plans of an entity's service ops — read back from the route
-/// plane, which owns the decision (empty when the flag is off or on a
-/// non-cornucopia provider).
+/// The gather plans of an entity's service ops, and whether some op runs on
+/// many records — read back from the route plane, which owns the decision
+/// (empty when the flag is off or on a non-cornucopia provider).
 pub async fn gather_plans(
     db: &dyn codegraph_core::traits::GraphQuerier,
     config: &codegraph_config::DomainConfig,
     project: &crate::ProjectConfig,
     domain: &str,
     schema_title: &str,
-) -> Vec<GatherPlan> {
+) -> super::statement_fns_batch::EntityGathers {
     let body = crate::ddd::service_ops::BodyRenderContext::from_project(project);
     if !body.gather {
-        return Vec::new();
+        return super::statement_fns_batch::EntityGathers::default();
     }
-    crate::ddd::service_ops::routes_for_entity(db, config, domain, schema_title, &body)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|route| route.gather)
-        .collect()
+    let routes =
+        crate::ddd::service_ops::routes_for_entity(db, config, domain, schema_title, &body)
+            .await
+            .unwrap_or_default();
+    super::statement_fns_batch::EntityGathers {
+        batch: routes.iter().any(|route| route.all_in),
+        plans: routes
+            .into_iter()
+            .filter_map(|route| route.gather)
+            .collect(),
+    }
 }

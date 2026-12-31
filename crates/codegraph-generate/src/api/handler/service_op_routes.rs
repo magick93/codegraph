@@ -132,6 +132,8 @@ pub(super) async fn finish_routes(
         if composable {
             route.in_block =
                 crate::ddd::service_ops::render::render_in_block(route).unwrap_or_default();
+            route.decide_block =
+                crate::ddd::service_ops::render::render_decide_block(route).unwrap_or_default();
         }
     }
     // Host-raised case listeners (pherolang#452): an operation a
@@ -150,6 +152,8 @@ pub(super) async fn finish_routes(
                     &events,
                     crate::cases::events::SignalledAnswer::Response,
                 );
+                // Each record's success would have to signal its own event.
+                route.decide_block = String::new();
                 if !route.in_block.is_empty() {
                     route.in_block = crate::cases::events::wrap_with_signals(
                         &route.in_block,

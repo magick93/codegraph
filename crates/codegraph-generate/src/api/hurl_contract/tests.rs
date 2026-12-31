@@ -421,6 +421,8 @@ fn child_op_boundary_payload_drives_the_contract_body() {
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
     };
     let legs = actions::child_action_legs(
@@ -564,6 +566,8 @@ fn create_payload_with_a_required_entity_ref_emits_no_create_leg() {
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
     };
     let legs = actions::state_aware_legs(
@@ -637,6 +641,8 @@ fn child_payload_with_a_required_entity_ref_keeps_the_failure_footprint() {
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
     };
     let legs = actions::child_action_legs(

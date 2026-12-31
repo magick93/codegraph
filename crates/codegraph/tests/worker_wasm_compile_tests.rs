@@ -4008,6 +4008,9 @@ struct StubTables<'a> {
     create_tables: &'a [(String, bool)],
     delete_tables: &'a [String],
     gathers: &'a [(String, String)],
+    /// The gathers of many records, and the tables with such an op.
+    gathers_all: &'a [(String, String)],
+    many_tables: &'a [String],
 }
 
 /// The stub surface the flag-on worker adds: per `cg_get_{t}` query its
@@ -4024,7 +4027,21 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
         create_tables,
         delete_tables,
         gathers,
+        gathers_all,
+        many_tables,
     } = *tables;
+    // What a service op loads (issue #1091 Phase 3), of one record or of many:
+    // (module, query, many).
+    let one = gathers
+        .iter()
+        .map(|(table, op)| (table.clone(), format!("cg_gather_{table}_{op}"), false));
+    let all = gathers_all
+        .iter()
+        .map(|(table, op)| (table.clone(), format!("cg_gathers_{table}_{op}"), true));
+    let gets = many_tables
+        .iter()
+        .map(|table| (table.clone(), format!("cg_gets_{table}"), true));
+    let loads: Vec<(String, String, bool)> = one.chain(all).chain(gets).collect();
     let mut text = QUERIES_RS.replace("#[derive(Debug)]", "#[derive(Debug, serde::Deserialize)]");
     // (query, struct stem, bind parameters, `one()` result) per stub.
     let mut extra: Vec<(String, String, String, &str)> = Vec::new();
@@ -4071,6 +4088,14 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
             table.clone(),
             "CgBulkCreate".to_string(),
             format!("_session: &'a S, _items: &'a String{parent}"),
+            "serde_json::Value",
+        ));
+    }
+    for table in many_tables {
+        extra.push((
+            table.clone(),
+            "CgBulkUpdate".to_string(),
+            "_session: &'a S, _items: &'a String".to_string(),
             "serde_json::Value",
         ));
     }
@@ -4121,25 +4146,29 @@ fn statement_fns_queries_rs(tables: &StubTables<'_>) -> String {
         );
         text = text.replacen(&marker, &format!("{marker}{items}"), 1);
     }
-    // A decision op's gather (issue #1091 Phase 3): `cg_gather_{table}_{op}`.
-    for (table, op) in gathers {
-        let pascal = codegraph_naming::to_pascal_case(&format!("{table}_{op}"));
+    for (table, name, many) in &loads {
+        let stem = codegraph_naming::to_pascal_case(name);
+        let (param, method, result) = if *many {
+            ("_ids: &'a String", "all", "Vec<Option<serde_json::Value>>")
+        } else {
+            ("_id: &'a uuid::Uuid", "one", "Option<serde_json::Value>")
+        };
         let marker = format!("    pub mod {table} {{\n");
         let items = format!(
-            "        pub struct CgGather{pascal}Stmt;\n\
-             \x20       pub fn cg_gather_{table}_{op}() -> CgGather{pascal}Stmt {{\n\
-             \x20           CgGather{pascal}Stmt\n\
+            "        pub struct {stem}Stmt;\n\
+             \x20       pub fn {name}() -> {stem}Stmt {{\n\
+             \x20           {stem}Stmt\n\
              \x20       }}\n\
-             \x20       pub struct CgGather{pascal}Query<'c, C: crate::client::GenericClient> {{\n\
+             \x20       pub struct {stem}Query<'c, C: crate::client::GenericClient> {{\n\
              \x20           _marker: std::marker::PhantomData<&'c C>,\n\
              \x20       }}\n\
-             \x20       impl CgGather{pascal}Stmt {{\n\
-             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(&self, _client: &'c C, _session: &'a S, _id: &'a uuid::Uuid) -> CgGather{pascal}Query<'c, C> {{\n\
-             \x20               CgGather{pascal}Query {{ _marker: std::marker::PhantomData }}\n\
+             \x20       impl {stem}Stmt {{\n\
+             \x20           pub fn bind<'c, 'a, C: crate::client::GenericClient, S: ?Sized>(&self, _client: &'c C, _session: &'a S, {param}) -> {stem}Query<'c, C> {{\n\
+             \x20               {stem}Query {{ _marker: std::marker::PhantomData }}\n\
              \x20           }}\n\
              \x20       }}\n\
-             \x20       impl<'c, C: crate::client::GenericClient> CgGather{pascal}Query<'c, C> {{\n\
-             \x20           pub async fn one(&self) -> Result<Option<serde_json::Value>, tokio_postgres::Error> {{\n\
+             \x20       impl<'c, C: crate::client::GenericClient> {stem}Query<'c, C> {{\n\
+             \x20           pub async fn {method}(&self) -> Result<{result}, tokio_postgres::Error> {{\n\
              \x20               unreachable!(\"check stub never executes\")\n\
              \x20           }}\n\
              \x20       }}\n"
@@ -4372,6 +4401,19 @@ async fn generated_worker_with_statement_functions_checks() {
         ["grade", "preview_grade"].map(|op| (TABLE.to_string(), op.to_string())),
         "the decision op over a read model must be gathered: {emitted:?}"
     );
+    // The domain holds a hand-written body, so `grade` also runs on many
+    // records. The preview writes nothing and has no such form.
+    let gathers_all: Vec<(String, String)> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix(&format!("cg_gathers_{TABLE}_")))
+        .map(|op| (TABLE.to_string(), op.to_string()))
+        .collect();
+    assert_eq!(gathers_all, [(TABLE.to_string(), "grade".to_string())]);
+    let many_tables: Vec<String> = emitted
+        .iter()
+        .filter_map(|name| name.strip_prefix("cg_bulk_update_").map(str::to_string))
+        .collect();
+    assert_eq!(many_tables, [TABLE]);
     assert!(
         cg_tables.contains(&TABLE.to_string()),
         "the root entity must be served by a statement function: {emitted:?}"
@@ -4463,6 +4505,8 @@ async fn generated_worker_with_statement_functions_checks() {
         create_tables: &create_tables,
         delete_tables: &delete_tables,
         gathers: &gathers,
+        gathers_all: &gathers_all,
+        many_tables: &many_tables,
     });
     fs::write(queries_dir.join("src").join("queries.rs"), &stub).unwrap();
     let mut expected = stub_query_fns();
@@ -4479,6 +4523,13 @@ async fn generated_worker_with_statement_functions_checks() {
     );
     expected.extend(delete_tables.iter().map(|t| format!("cg_delete_{t}")));
     expected.extend(gathers.iter().map(|(t, op)| format!("cg_gather_{t}_{op}")));
+    expected.extend(
+        gathers_all
+            .iter()
+            .map(|(t, op)| format!("cg_gathers_{t}_{op}")),
+    );
+    expected.extend(many_tables.iter().map(|t| format!("cg_gets_{t}")));
+    expected.extend(many_tables.iter().map(|t| format!("cg_bulk_update_{t}")));
     expected.sort();
     assert_eq!(
         emitted, expected,

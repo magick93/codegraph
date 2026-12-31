@@ -13,7 +13,7 @@ fn adapter() -> String {
         &ProjectConfig::default(),
         ListSort::default(),
         &[],
-        &[],
+        &Default::default(),
     )
 }
 
@@ -83,7 +83,7 @@ fn update_binds_value_then_clear_flag() {
         &ProjectConfig::default(),
         ListSort::default(),
         &[],
-        &[],
+        &Default::default(),
     );
     assert!(
         code.contains("if let (Some(s), Some(Some(e))) = (&cmd.valid_from, &cmd.valid_to) {"),

@@ -483,8 +483,36 @@ pub(super) async fn routes_for_entity_inner(
     if facts.schema.is_entity {
         super::contained::contained_child_routes(child_ctx, &mut seen, &mut routes).await?;
     }
+    if facts.gather_tree.is_some()
+        && routes.iter().any(|route| !route.decision_calls.is_empty())
+        && super::self_guard::domain_has_manual_op(db, config, domain).await
+    {
+        for route in &mut routes {
+            route.all_in = runs_on_many(route);
+            if let Some(gather) = &mut route.gather {
+                gather.all = route.all_in;
+            }
+        }
+    }
 
     Ok(routes)
+}
+
+/// Whether an operation has the many-record form `service_ops_{op}_in`: an update
+/// whose load and write are one statement each. Read models outside the
+/// gather would cost a statement per record, so such an op keeps the single
+/// form.
+fn runs_on_many(route: &ServiceOpRoute) -> bool {
+    matches!(route.execution, ExecutionKind::Update { .. })
+        && route.record_load
+        && route.render_facts.update_returning
+        && !route.render_facts.nested_child
+        && (route.gather.is_some()
+            || route
+                .decision_calls
+                .iter()
+                .flat_map(|call| &call.providers)
+                .all(|provider| provider.sql_members.is_empty()))
 }
 
 /// The entity side a service operation's route is planned against.
@@ -732,6 +760,8 @@ async fn service_op_route(
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
         decision_calls,
     };
@@ -1750,6 +1780,8 @@ async fn child_op_routes(
                     exec_in_block: String::new(),
                     in_block: String::new(),
                     job_fns: String::new(),
+                    all_in: false,
+                    decide_block: String::new(),
                     doc: Default::default(),
                 };
                 super::separation::attach_to_root(&mut route, &ctx, parent_title).await?;

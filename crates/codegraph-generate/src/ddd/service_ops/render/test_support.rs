@@ -72,6 +72,8 @@ pub(in crate::ddd::service_ops) fn route(
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
     }
 }

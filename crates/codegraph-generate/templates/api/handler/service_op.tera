@@ -199,5 +199,5 @@ pub async fn {{ op.fn_name }}_in(
 {% include "api/handler/service_op_prelude.tera" %}
 {{ op.in_block }}
 }
-{% endif %}{% if op.job_fns | default(value="") | length > 0 %}{{ op.job_fns }}{% endif %}{% endfor %}
+{% endif %}{% if op.decide_block | default(value="") | length > 0 %}{% include "api/handler/service_ops_in.tera" %}{% endif %}{% if op.job_fns | default(value="") | length > 0 %}{{ op.job_fns }}{% endif %}{% endfor %}
 {% endif %}

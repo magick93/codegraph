@@ -14,6 +14,8 @@ async fn agent_mode_key_verdict_decides_the_action_legs() {
 
     let db = MockEngine::builder().build();
     let mut route = crate::ddd::service_ops::ServiceOpRoute {
+        all_in: false,
+        decide_block: String::new(),
         service: "PayRunService".to_string(),
         op_name: "approve".to_string(),
         snake: "approve".to_string(),

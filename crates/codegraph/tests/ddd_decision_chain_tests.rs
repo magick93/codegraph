@@ -523,6 +523,81 @@ async fn decision_ops_gather_their_read_models_with_statement_functions() {
     }
     let holiday = exec_fn(&handler, "holiday");
     assert!(!holiday.contains("gather"), "{holiday}");
+    // Nothing here runs an op on many records.
+    assert!(!handler.contains("service_ops_"), "{handler}");
+    assert!(!queries.contains("cg_bulk_update"), "{queries}");
+}
+
+/// With statement functions on, a domain that holds a hand-written body
+/// gains the many-record form of its decision ops: the single form's
+/// decisions on records loaded in one statement and written in one.
+#[tokio::test]
+async fn a_domain_with_a_hand_written_body_runs_decision_ops_on_many_records() {
+    let ddd = PAY_DDD.replace(
+        "            extras => TimesheetRepository.save invokes extra_service, flag_service;\n",
+        "            extras => TimesheetRepository.save invokes extra_service, flag_service;\n\
+         \x20           calculate => TimesheetRepository.save;\n",
+    );
+    let profiles = PROFILES_TOML.replace(
+        "deployment_topology = \"monolith\"\n",
+        "deployment_topology = \"monolith\"\ndb_statement_functions = true\n",
+    );
+    let domains = format!(
+        "{DOMAINS_TOML}\n[service_ops.\"TimesheetService.calculate\"]\nimplemented = \"manual\"\n"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let output = generate_full(root.path(), &ddd, &profiles, &domains)
+        .await
+        .expect("generates");
+
+    let queries = read(&output, "queries/pay/timesheet.sql");
+    for query in [
+        "--! cg_gathers_timesheet_extras (session, ids) : (aggregate?)",
+        "--! cg_gets_timesheet (session, ids) : (aggregate?)",
+        "--! cg_bulk_update_timesheet (session, items) : (results)",
+    ] {
+        assert!(queries.contains(query), "no `{query}`:\n{queries}");
+    }
+
+    let handler = read(&output, "src/api/pay/timesheet_handler.rs");
+    let part = |start: &str| {
+        let from = &handler[handler
+            .find(start)
+            .unwrap_or_else(|| panic!("no `{start}`:\n{handler}"))..];
+        &from[..from.find("\n}\n").expect("fn end")]
+    };
+    let decide = part("async fn service_ops_extras_decide(");
+    for needle in ["decisions::apply(", "gathered.facts.take()"] {
+        assert!(decide.contains(needle), "no `{needle}`:\n{decide}");
+    }
+    // It neither loads the record nor writes it.
+    for absent in [
+        "gather_extras_in(",
+        "find_by_id_in(",
+        "update_returning_in(",
+    ] {
+        assert!(!decide.contains(absent), "`{absent}`:\n{decide}");
+    }
+    let many = part("pub async fn service_ops_extras_in(");
+    for once in [
+        ".gathers_extras_in(unit, &ids)",
+        ".update_all_returning_in(",
+    ] {
+        assert_eq!(many.matches(once).count(), 1, "`{once}`:\n{many}");
+    }
+    // An op without read models loads with the GET function; the
+    // hand-written op itself has no many-record form.
+    assert!(
+        part("pub async fn service_ops_holiday_in(").contains(".find_all_by_id_in(unit, &ids)")
+    );
+    assert!(!handler.contains("service_ops_calculate_in"), "{handler}");
+
+    // A thread keeps the engine it built.
+    let decisions = read(&output, "src/domain/pay/decisions.rs");
+    assert!(
+        decisions.contains("shared_engine(index)?\n        .evaluate("),
+        "{decisions}"
+    );
 }
 
 /// Issue #1115 item 3: a hand-written operation that `invokes` decision

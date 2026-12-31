@@ -37,6 +37,37 @@ const UPDATE_IDEMPOTENT_READ: &str = concat!(
 /// bakes the candidate targets (issue #818); the design invariants (when the
 /// handler attached a block) evaluate the candidate pre-write.
 pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) -> String {
+    let mut block = update_decision(op, state, UPDATE_IDEMPOTENT_READ);
+    block.push_str(&update_write(op));
+    block.push_str(UPDATED_ENVELOPE);
+    block
+}
+
+/// The per-record part of `service_ops_{op}_in`: the update arm's decision and the
+/// decoded request, answering `(record, Some(request))`, or `(record, None)`
+/// where the arm answers the stored record without a write.
+pub(super) fn decide_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) -> String {
+    let mut block = update_decision(op, state, DECIDED_NOTHING);
+    block.push_str(&request_decode(&op.render_facts));
+    block.push_str("    Ok((response, Some(cmd)))");
+    block
+}
+
+/// [`UPDATE_IDEMPOTENT_READ`] in the many-record form.
+const DECIDED_NOTHING: &str = concat!(
+    "    // Nothing to change: the stored record is the answer.\n",
+    "    if value.as_object().is_some_and(|o| o.is_empty()) {\n",
+    "        return Ok((response, None));\n",
+    "    }",
+);
+
+/// The update arm before its write: the patch, the decisions, the machine
+/// and the invariants. `nothing_to_do` answers an empty patch.
+fn update_decision(
+    op: &ServiceOpRoute,
+    state: Option<&ServiceOpState>,
+    nothing_to_do: &str,
+) -> String {
     let mut block = String::from(UPDATE_HEAD);
     // Issue #671: invoked decision services join the patch first, so the
     // machine arm, the invariants and the DTO decode all see their outputs.
@@ -66,14 +97,28 @@ pub(super) fn update_block(op: &ServiceOpRoute, state: Option<&ServiceOpState>) 
         None => block.push('\n'),
     }
 
-    block.push_str(UPDATE_IDEMPOTENT_READ);
+    block.push_str(nothing_to_do);
     if let Some(invariant) = &op.invariant_block {
         block.push_str(invariant);
     }
     block.push('\n');
-    block.push_str(&update_write(op));
-    block.push_str(UPDATED_ENVELOPE);
     block
+}
+
+/// `cmd`: the patch decoded into the entity's update request.
+fn request_decode(facts: &super::super::types::ExecutionRenderFacts) -> String {
+    format!(
+        concat!(
+            "    let cmd: crate::domain::{domain}::{table}::dto_update::Update{entity}Request =\n",
+            "        serde_json::from_value(value).map_err(|e| {{\n",
+            "            AppError::bad_request(format!(\"invalid {entity} update body: {{e}}\"))\n",
+            "                .with_correlation_id(correlation_id)\n",
+            "        }})?;\n",
+        ),
+        domain = facts.domain,
+        table = facts.entity_table,
+        entity = facts.entity_name,
+    )
 }
 
 /// The update arm's answer: the written record in the data envelope.
@@ -263,11 +308,7 @@ pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
     };
     format!(
         concat!(
-            "    let cmd: crate::domain::{domain}::{table}::dto_update::Update{entity}Request =\n",
-            "        serde_json::from_value(value).map_err(|e| {{\n",
-            "            AppError::bad_request(format!(\"invalid {entity} update body: {{e}}\"))\n",
-            "                .with_correlation_id(correlation_id)\n",
-            "        }})?;\n",
+            "{decode}",
             "    state.{domain}_{table}_commands.{method}_in(&unit, {param}, cmd, {types}::SourceContext::api(){publish_args}).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
             "            .with_correlation_id(correlation_id)\n",
@@ -281,6 +322,7 @@ pub(in crate::ddd::service_ops) fn update_write(op: &ServiceOpRoute) -> String {
             "        }})?\n",
             "        .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
         ),
+        decode = request_decode(facts),
         domain = facts.domain,
         table = facts.entity_table,
         entity = facts.entity_name,
@@ -317,11 +359,7 @@ fn update_returning_tail(
     };
     format!(
         concat!(
-            "    let cmd: crate::domain::{domain}::{table}::dto_update::Update{entity}Request =\n",
-            "        serde_json::from_value(value).map_err(|e| {{\n",
-            "            AppError::bad_request(format!(\"invalid {entity} update body: {{e}}\"))\n",
-            "                .with_correlation_id(correlation_id)\n",
-            "        }})?;\n",
+            "{decode}",
             "    // One statement-function call writes and returns the row (issue #1091).\n",
             "    let updated = state.{domain}_{table}_commands.{method}_in(&unit, {param}, cmd, {expected}{types}::SourceContext::api(){publish_args}).await.map_err(|e: {domain_error}| {{\n",
             "        AppError::from_domain_error(e.http_status(), e.to_string(), \"Failed to update {entity}\")\n",
@@ -329,6 +367,7 @@ fn update_returning_tail(
             "    }})?\n",
             "    .ok_or_else(|| AppError::not_found(\"{entity} not found\").with_correlation_id(correlation_id))?;\n",
         ),
+        decode = request_decode(facts),
         domain = facts.domain,
         table = facts.entity_table,
         entity = facts.entity_name,

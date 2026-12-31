@@ -94,7 +94,36 @@ pub trait {{ entity_name }}Repository<C>: Send + Sync {
         db: &C,
         session: &str,
         id: Uuid,
-    ) -> Result<Option<({{ entity_name }}Response, {{ g.struct_name }})>, Box<dyn std::error::Error + Send + Sync>>;{% endfor %}
+    ) -> Result<Option<({{ entity_name }}Response, {{ g.struct_name }})>, Box<dyn std::error::Error + Send + Sync>>;{% if g.all %}
+
+    /// `{{ g.method }}` of every id in ONE statement, in the ids' order.
+    async fn gathers_{{ g.op_snake }}(
+        &self,
+        db: &C,
+        session: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<Option<({{ entity_name }}Response, {{ g.struct_name }})>>, Box<dyn std::error::Error + Send + Sync>>;{% endif %}{% endfor %}{% if batch %}
+
+    /// `find_aggregate_by_id` of every id in ONE statement, in the ids'
+    /// order; `None` for one the session cannot see.
+    async fn find_all_by_id(
+        &self,
+        db: &C,
+        session: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<Option<{{ entity_name }}Response>>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Every item's `update_aggregate` in ONE statement, each in its own
+    /// subtransaction: one result per item, in order — the updated aggregate
+    /// (`None` when no row was updated), or the item's database error as
+    /// `(SQLSTATE, message, constraint)`.
+    #[allow(clippy::type_complexity)]
+    async fn bulk_update_aggregate(
+        &self,
+        db: &C,
+        session: &str,
+        items: &[(Uuid, Update{{ entity_name }}Request)],
+    ) -> Result<Vec<Result<Option<{{ entity_name }}Response>, (Option<String>, String, Option<String>)>>, Box<dyn std::error::Error + Send + Sync>>;{% endif %}
 {% endif %}{% if has_read or has_find_by_id_scoped %}
 {% if has_find_by_id_scoped %}
 

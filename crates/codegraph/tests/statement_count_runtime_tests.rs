@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use codegraph_ops::pg::PgTarget;
 use test_framework::axum_server;
 use test_framework::openapi_rules::{Conformance, Exchange};
 use test_framework::personas;
@@ -116,6 +117,7 @@ class TaskType {
     String title
     int points
     String[0..1] grade
+    String[0..1] memo
 }
 
 enum RunStatus {
@@ -190,6 +192,7 @@ const WORKER_DESIGN_MEMBERS: &str = r#"        entity TaskType repository TaskRe
             inject TaskRepository;
             inject decision grade_service;
             grade => TaskRepository.save invokes grade_service;
+            rename => TaskRepository.save;
             TaskGrade previewGrade(TaskType task) invokes grade_service;
             facts => TaskRepository.facts;
         }
@@ -407,6 +410,15 @@ on_failure = { transition = "Fail", reason = "failureReason" }
 dir = "{manual_ops_dir}"
 "#;
 
+/// The one-statement worker's hand-written op over many tasks: it runs the
+/// decision op `grade` on each of them (`service_ops_grade_in`), which only
+/// that leg generates.
+const GRADE_EACH_OP: &str = "            gradeEach => TaskRepository.save;\n";
+const GRADE_EACH_CONFIG: &str = r#"
+[service_ops."TaskService.gradeEach"]
+implemented = "manual"
+"#;
+
 const DOMAIN: &str = "time";
 
 /// The logged-in member whose session starts a background operation.
@@ -504,6 +516,9 @@ impl Leg {
         if self.is_worker() {
             ops.push("action-decide");
         }
+        if self == Leg::WorkerFns {
+            ops.extend(["decide-2", "decide-10"]);
+        }
         ops
     }
 }
@@ -574,7 +589,19 @@ async fn generate(leg: Leg) -> PathBuf {
     let bodies = manifest_dir().join("tests/fixtures/manual_op_gate/bodies");
     fs::write(
         &config,
-        DOMAINS_TOML.replace("{manual_ops_dir}", &bodies.display().to_string()),
+        DOMAINS_TOML
+            .replace("{manual_ops_dir}", &bodies.display().to_string())
+            .replace(
+                "\n[manual_ops]\n",
+                &format!(
+                    "{}\n[manual_ops]\n",
+                    if leg == Leg::WorkerFns {
+                        GRADE_EACH_CONFIG
+                    } else {
+                        ""
+                    }
+                ),
+            ),
     )
     .unwrap();
     fs::create_dir_all(scratch.path().join("model")).unwrap();
@@ -597,6 +624,13 @@ async fn generate(leg: Leg) -> PathBuf {
                 1,
             );
         assert_ne!(design, DESIGN_DDD, "the design anchors moved");
+        let design = if leg == Leg::WorkerFns {
+            let anchor = "            rename => TaskRepository.save;\n";
+            assert!(design.contains(anchor), "the design anchors moved");
+            design.replacen(anchor, &format!("{anchor}{GRADE_EACH_OP}"), 1)
+        } else {
+            design
+        };
         fs::write(&ddd, design).unwrap();
         fs::write(rules.join("grade.dmn"), GRADE_DMN).unwrap();
         fs::write(rules.join("tables/grade.md"), GRADE_TABLE).unwrap();
@@ -1953,6 +1987,144 @@ async fn drive_decision(
     Ok(())
 }
 
+/// The decision op on many records of one unit of work: the answers of the
+/// single op, in the order asked, in a number of statements that does not
+/// grow with the records; a refused record leaves the others alone.
+async fn drive_decisions(
+    counter: &StatementCounter,
+    base: &str,
+    db: &PgTarget,
+    api_key: &str,
+    reports: &mut BTreeMap<String, WireReport>,
+) -> Result<(), String> {
+    let tasks = format!("{base}/task");
+    let post = async |url: &str, body: serde_json::Value| {
+        http("POST", url, api_key, Some(&body.to_string())).await
+    };
+    let new_task = async |title: &str| {
+        let (status, body) = post(&tasks, serde_json::json!({"title": title, "points": 3})).await;
+        if status == 201 {
+            Ok(data_id(&body))
+        } else {
+            Err(format!("create task answered {status}: {body}"))
+        }
+    };
+    let grade_each = async |list: Vec<serde_json::Value>| {
+        let holder = new_task("the list").await?;
+        settle().await;
+        let mark = counter.mark();
+        let url = format!("{tasks}/{holder}/actions/grade_each");
+        let (status, body) = post(&url, serde_json::json!({ "tasks": list })).await;
+        settle().await;
+        if status != 200 {
+            return Err(format!("grade_each answered {status}: {body}"));
+        }
+        let answer: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        let memo = answer["data"]["memo"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        Ok::<_, String>((memo, counter.since(mark)))
+    };
+    let stored = async |id: &str| {
+        let (_, body) = http("GET", &format!("{tasks}/{id}"), api_key, None).await;
+        serde_json::from_str::<serde_json::Value>(&body)
+            .map(|v| v["data"]["grade"].as_str().unwrap_or("none").to_string())
+            .map_err(|e| e.to_string())
+    };
+    for count in [2, 10] {
+        // Every other task shares its title, so its grade differs.
+        let shared = format!("shared-{count}");
+        let mut ids = Vec::new();
+        let mut wanted = Vec::new();
+        for n in 0..count {
+            let alone = n % 2 == 1;
+            let title = if alone {
+                format!("alone-{count}-{n}")
+            } else {
+                shared.clone()
+            };
+            ids.push(new_task(&title).await?);
+            wanted.push(if alone || count == 2 { "quiet" } else { "busy" });
+        }
+        let list = ids.iter().map(|id| serde_json::json!({"id": id})).collect();
+        let (memo, report) = grade_each(list).await?;
+        reports.insert(format!("decide-{count}"), report);
+        if memo != wanted.join(",") {
+            return Err(format!("{count} tasks: wanted {wanted:?}, got {memo}"));
+        }
+        for (id, grade) in ids.iter().zip(&wanted) {
+            // The single op answers the same.
+            if stored(id).await? != *grade {
+                return Err(format!("task {id} was not saved as {grade}"));
+            }
+            let url = format!("{tasks}/{id}/actions/grade");
+            let (_, body) = post(&url, serde_json::json!({})).await;
+            expect_grade(&body, grade, "the single op agrees")?;
+        }
+    }
+
+    // Refusals: a record nobody can see, a body that does not decode, and a
+    // write the database refuses. The others are decided and saved; a body's
+    // new title reaches the read model.
+    let sql = async |statement: &str| {
+        codegraph_ops::db::psql_query(db, statement)
+            .await
+            .map_err(|e| format!("{statement}: {e}"))
+    };
+    sql(
+        "CREATE FUNCTION time.refuse_task() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF NEW.title = 'refused' AND NEW.grade IS NOT NULL THEN \
+         RAISE EXCEPTION 'no grade for this one' USING ERRCODE = '23514'; END IF; \
+         RETURN NEW; END $$; \
+         CREATE TRIGGER refuse_task BEFORE UPDATE ON time.task \
+         FOR EACH ROW EXECUTE FUNCTION time.refuse_task();",
+    )
+    .await?;
+    let first = new_task("first").await?;
+    let undecodable = new_task("undecodable").await?;
+    let refused = new_task("refused").await?;
+    let renamed = new_task("renamed").await?;
+    let list = vec![
+        serde_json::json!({"id": first}),
+        serde_json::json!({"id": uuid::Uuid::from_u128(7)}),
+        serde_json::json!({"id": undecodable, "body": {"memo": {"not": "text"}}}),
+        serde_json::json!({"id": refused}),
+        serde_json::json!({"id": renamed, "body": {"title": "shared-10"}}),
+    ];
+    let (memo, _) = grade_each(list).await?;
+    sql("DROP TRIGGER refuse_task ON time.task; DROP FUNCTION time.refuse_task();").await?;
+    let codes: Vec<&str> = memo.split(',').collect();
+    if codes.len() != 5
+        || codes[0] != "quiet"
+        || codes[4] != "busy"
+        || codes[1..4]
+            .iter()
+            .any(|c| ["quiet", "busy", ""].contains(c))
+    {
+        return Err(format!("one answer per task, refusals by code: {memo}"));
+    }
+    for (id, grade) in [
+        (&first, "quiet"),
+        (&undecodable, "none"),
+        (&refused, "none"),
+        (&renamed, "busy"),
+    ] {
+        let found = stored(id).await?;
+        if found != grade {
+            return Err(format!("task {id}: wanted {grade}, stored {found}"));
+        }
+    }
+
+    // Read before any is written, so one record cannot be asked twice.
+    let twice = serde_json::json!({"tasks": [{"id": first}, {"id": first}]});
+    let (status, _) = post(&format!("{tasks}/{first}/actions/grade_each"), twice).await;
+    if status != 500 {
+        return Err(format!("the same task twice answered {status}"));
+    }
+    Ok(())
+}
+
 /// A checked-SQL read, for the document check: the answer, then a 422.
 async fn drive_checked_sql(base: &str, api_key: &str) -> Result<(), String> {
     let facts = format!("{base}/task/actions/facts");
@@ -2249,6 +2421,11 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
             .drive(&mut reports, &mut bodies)
             .await
             .map_err(|e| format!("hand-written operations: {e}"))?;
+            if leg == Leg::WorkerFns {
+                drive_decisions(&counter, &base, &scratch, &api_key, &mut reports)
+                    .await
+                    .map_err(|e| format!("a decision on many records: {e}"))?;
+            }
             workflow::drive(&base, &api_key)
                 .await
                 .map_err(|e| format!("workflow: {e}"))?;
@@ -2411,6 +2588,13 @@ async fn statement_counts_stay_within_the_baseline() {
             leg.name()
         );
     }
+    // So does a decision op on many records.
+    let decide = |op: &str| measured[&(Leg::WorkerFns.name().to_string(), op.to_string())].0;
+    assert_eq!(
+        decide("decide-2"),
+        decide("decide-10"),
+        "a decision op's statements grow with its records"
+    );
     for leg in LEGS {
         gate_reset::reclaim_build_cache_on_ci(&leg.target_dir());
     }

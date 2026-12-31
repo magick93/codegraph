@@ -462,6 +462,13 @@ pub(crate) fn emit_adapter_bulk_create_aggregate(
         args.push(arg("parent_id", "parent_id", "uuid"));
     }
     plane.emit_call(tree, code, Read::BulkCreate, &args);
+    emit_item_outcomes(tree, code);
+}
+
+/// The end of a bulk method: `value`, one `{"ok"}` / `{"err"}` entry per item,
+/// decoded into the outcomes it answers.
+pub(crate) fn emit_item_outcomes(tree: &EntityTree, code: &mut CodeWriter) {
+    let entity = &tree.entity_name;
     let mutability = if aggregate_reads(tree).is_empty() {
         ""
     } else {
@@ -526,7 +533,7 @@ pub(crate) fn emit_adapter_delete_aggregate(
 
 /// `let [mut ]aggregate: {entity}{suffix} = serde_json::from_value(value)?;`
 /// (`mut` when batched reads are taken out of it).
-fn emit_decode(code: &mut CodeWriter, tree: &EntityTree, suffix: &str) {
+pub(crate) fn emit_decode(code: &mut CodeWriter, tree: &EntityTree, suffix: &str) {
     let entity = &tree.entity_name;
     let mutability = if aggregate_reads(tree).is_empty() {
         ""

@@ -109,6 +109,10 @@ pub struct CommandContext {
     /// The repository's `find_by_id` takes `include_deleted`.
     #[serde(default)]
     pub create_all_auditable: bool,
+    /// Emit `update_all_returning_in`: some op of the entity runs on many
+    /// records.
+    #[serde(default)]
+    pub update_all: bool,
     /// `delete_in` runs the delete as ONE generated statement function call
     /// ([`crate::db::statement_fns::serves_delete`]; never with hooks).
     #[serde(default)]
@@ -405,6 +409,16 @@ impl EntityGenerator for CommandGenerator {
                 && crate::ddd::service_ops::domain_has_manual_op(db, config, &domain).await,
             create_all_one_statement: one_statement_create && !create_extras,
             create_all_auditable: lifecycle.auditable,
+            update_all: one_statement_update
+                && crate::db::statement_fns_gather::gather_plans(
+                    db,
+                    config,
+                    project,
+                    &domain,
+                    schema_title,
+                )
+                .await
+                .batch,
             one_statement_delete,
             is_auditable,
             update_extras,

@@ -322,6 +322,8 @@ async fn composite_route(
         exec_in_block: String::new(),
         in_block: String::new(),
         job_fns: String::new(),
+        all_in: false,
+        decide_block: String::new(),
         doc: Default::default(),
     };
     // Issue #968: refused by name — a composite writes several records.
