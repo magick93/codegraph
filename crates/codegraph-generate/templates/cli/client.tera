@@ -100,7 +100,16 @@ impl ApiError {
         }
     }
 
-    /// The error as `--output json` prints it: the API's own body, else one
+{% if uses.lookup %}    pub fn is_not_found(&self) -> bool {
+        self.kind == Failure::NotFound
+    }
+
+    /// The API did not answer, or failed.
+    pub fn is_outage(&self) -> bool {
+        matches!(self.kind, Failure::Server(_) | Failure::Network)
+    }
+
+{% endif %}    /// The error as `--output json` prints it: the API's own body, else one
     /// of the same shape.
     pub fn to_json(&self) -> Value {
         let code = match self.kind {

@@ -1,4 +1,4 @@
-//! The generated CLI's entity commands (issues #1147–#1160),
+//! The generated CLI's entity commands (issues #1147–#1161),
 //! over a real ingested model: flags from the request fields, columns from
 //! the `.ifml`, menus without empty groups, nested routes, lists that read
 //! every page.
@@ -71,6 +71,31 @@ class Customer {
     id readonly Identifier customerId
     String name
 }
+
+/// A place where agents work. Its business id does not end in `_id`.
+class Desk {
+    id readonly Identifier deskNumber
+    String name
+}
+
+/// A shift at a desk.
+class Shift {
+    id readonly Identifier shiftId
+    refers Desk[1..1] desk
+    String name
+}
+
+/// Its lists take no filter.
+class Locker {
+    id readonly Identifier lockerId
+    String name
+}
+
+/// The API lists none of these.
+class Badge {
+    id readonly Identifier badgeId
+    String name
+}
 "#;
 
 const BILLING_MOX: &str = r#"
@@ -91,6 +116,15 @@ application Support {
         entity TicketNote repository TicketNoteRepository { findById; findAll; save; delete; }
         entity Address repository AddressRepository { findAll; }
         entity Customer repository CustomerRepository { findById; findAll; save; delete; }
+        entity Desk repository DeskRepository { findById; findAll; save; delete; }
+        entity Shift repository ShiftRepository { findById; findAll; save; delete; }
+        entity Locker repository LockerRepository { findById; findAll; save; delete; }
+        entity Badge repository BadgeRepository { findById; save; }
+        search DeskSearch {
+            entity Desk
+            text { name }
+            filters { name }
+        }
         search TicketSearch {
             entity Ticket
             text { title }
@@ -133,6 +167,14 @@ postgres_schema = "support"
 role = "child"
 parent = "Ticket"
 parent_ref = "ticket_id"
+
+[domains.support.entity_config.Locker]
+filter_fields = []
+
+[domains.support.entity_config.Shift]
+role = "child"
+parent = "Desk"
+parent_ref = "desk_id"
 
 [domains.billing]
 label = "Billing"
@@ -245,6 +287,38 @@ async fn commands_follow_the_model() {
             r#"columns: &["id", "customer_id", "name"]"#,
         ],
     );
+    // #1161: the business id finds the record, even when the entity's own
+    // search does not name it and its name does not end in `_id`.
+    assert_has(
+        &customer,
+        &["/// The customer's ID, or its customer id\n        id: Uuid,"],
+    );
+    let desk = read(&output, "commands/support/desk.rs");
+    assert_has(
+        &desk,
+        &[
+            "/// The desk's ID, or its desk number\n        id: Uuid,",
+            "const KEY: &str = \"desk_number\";",
+            "#[arg(long = \"desk-number\"",
+        ],
+    );
+    let handler = fs::read_to_string(output.join("src/api/support/desk_handler.rs")).unwrap();
+    assert!(handler.contains("    \"desk_number\",\n"), "{handler}");
+    let contract = fs::read_to_string(output.join("hurl/20_support_desk.hurl")).unwrap();
+    assert_has(
+        &contract,
+        &[
+            "desk_id_business: jsonpath \"$.data.desk_number\"",
+            "&filter[desk_number]={{desk_id_business}}",
+            "jsonpath \"$.data[0].id\" == \"{{desk_id}}\"",
+        ],
+    );
+    let badge = read(&output, "commands/support/badge.rs");
+    assert_has(&badge, &["/// The badge's ID (not its badge id)"]);
+    assert!(!badge.contains("by_either_id"), "{badge}");
+    let locker = read(&output, "commands/support/locker.rs");
+    assert_has(&locker, &["/// The locker's ID (not its locker id)"]);
+    assert!(!ticket.contains("by_either_id"), "{ticket}");
     // #1160: a list has no order; the API refuses it too.
     let address = read(&output, "commands/support/address.rs");
     assert_has(
@@ -388,6 +462,9 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
             "message": "Invalid JSON body",
             "details": [{ "field": "state", "message": "unknown variant" }],
         } })
+    } else if let Some((status_line, reply)) = by_business_id(&request) {
+        status = status_line;
+        reply
     } else if request == "GET /version" {
         json!({ "name": "app-gateway", "version": "0.1.0", "git_commit": null, "upstreams": [] })
     } else if let (Some(page), Some(size)) = (query("page"), query("page_size")) {
@@ -406,6 +483,125 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
         reply.len()
     );
+}
+
+/// Customers and shifts (issue #1161): one record, with `OWN_ID` and
+/// `BUSINESS_ID`. Any other id is a 404.
+fn by_business_id(request: &str) -> Option<(&'static str, Value)> {
+    let (method, path) = request.split_once(' ')?;
+    let of = |base: &str| path.strip_prefix(base).map(str::to_string);
+    let rest = of("/api/v1/support/customer")
+        .or_else(|| of(&format!("/api/v1/support/desk/{TICKET_ID}/shift")))?;
+    if method == "POST" {
+        return None;
+    }
+    let record = json!({ "id": OWN_ID, "customer_id": BUSINESS_ID, "name": "Ana" });
+    if let Some((_, wanted)) = rest.split_once("filter[") {
+        if wanted.ends_with(REFUSED_ID) {
+            return Some((
+                "403 Forbidden",
+                json!({ "error": { "message": "no list" } }),
+            ));
+        }
+        if wanted.ends_with(FAILING_ID) {
+            return Some((
+                "500 Internal Server Error",
+                json!({ "error": { "message": "down" } }),
+            ));
+        }
+        let rows = Vec::from_iter(wanted.ends_with(BUSINESS_ID).then_some(record));
+        return Some(("200 OK", json!({ "total": rows.len(), "data": rows })));
+    }
+    Some(if rest == format!("/{OWN_ID}") {
+        ("200 OK", json!({ "data": record }))
+    } else {
+        let message = format!("Customer {} not found", rest.trim_start_matches('/'));
+        (
+            "404 Not Found",
+            json!({ "error": { "code": "NOT_FOUND", "message": message } }),
+        )
+    })
+}
+
+const OWN_ID: &str = "11111111-0000-4000-8000-000000000001";
+const BUSINESS_ID: &str = "22222222-0000-4000-8000-000000000001";
+const UNKNOWN_ID: &str = "33333333-0000-4000-8000-000000000001";
+const REFUSED_ID: &str = "33333333-0000-4000-8000-000000000403";
+const FAILING_ID: &str = "33333333-0000-4000-8000-000000000500";
+
+fn finds_by_either_id(cli: &Cli) {
+    let customer = "/api/v1/support/customer";
+    let lookup = |base: &str, key: &str| {
+        format!("GET {base}?page=0&page_size=1&filter[{key}]={BUSINESS_ID}")
+    };
+    let lines = |seen: Vec<(String, Value)>| -> Vec<String> {
+        seen.into_iter().map(|(line, _)| line).collect()
+    };
+
+    // `id` wins, and costs no lookup.
+    let (_, seen) = cli.ok(&["support", "customer", "get", OWN_ID]);
+    assert_eq!(lines(seen), [format!("GET {customer}/{OWN_ID}")]);
+
+    let (out, seen) = cli.ok(&["support", "customer", "get", BUSINESS_ID]);
+    assert!(out.contains("Ana"), "{out}");
+    assert_eq!(
+        lines(seen),
+        [
+            format!("GET {customer}/{BUSINESS_ID}"),
+            lookup(customer, "customer_id"),
+            format!("GET {customer}/{OWN_ID}"),
+        ]
+    );
+    let update = [
+        "support",
+        "customer",
+        "update",
+        BUSINESS_ID,
+        "--set",
+        "name=Bo",
+    ];
+    let (_, seen) = cli.ok(&update);
+    assert_eq!(
+        seen[2],
+        (format!("PUT {customer}/{OWN_ID}"), json!({ "name": "Bo" }))
+    );
+    let delete = [
+        "--output",
+        "json",
+        "support",
+        "customer",
+        "delete",
+        BUSINESS_ID,
+    ];
+    let (out, _) = cli.ok(&delete);
+    let deleted: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(deleted, json!({ "deleted": OWN_ID }));
+
+    // A nested record is looked for under its parent.
+    let shifts = format!("/api/v1/support/desk/{TICKET_ID}/shift");
+    let get = [
+        "support",
+        "shift",
+        "get",
+        "--desk-id",
+        TICKET_ID,
+        BUSINESS_ID,
+    ];
+    let (_, seen) = cli.ok(&get);
+    assert_eq!(seen[1].0, lookup(&shifts, "shift_id"));
+    assert_eq!(seen[2].0, format!("GET {shifts}/{OWN_ID}"));
+
+    // The first answer stands when the lookup finds nothing or is refused;
+    // an outage during it does not pass for "not found".
+    for (id, code, naming) in [
+        (UNKNOWN_ID, 5, "not found: Customer 33333333"),
+        (REFUSED_ID, 5, "not found: Customer 33333333"),
+        (FAILING_ID, 7, "server error (500): down"),
+    ] {
+        let (exit, _, err) = cli.run(&["support", "customer", "delete", id]);
+        assert_eq!(exit, code, "{err}");
+        assert!(err.contains(naming), "{err}");
+    }
 }
 
 struct Cli {
@@ -496,6 +692,7 @@ async fn the_built_cli_reads_and_writes_records() {
     lists_every_page(&cli, &with);
     failures_name_what_is_wrong(&cli, &with);
     json_output_is_json(&cli, &with);
+    finds_by_either_id(&cli);
 
     // #1159: a new business id unless one is given.
     let customer = ["support", "customer", "create", "--name", "Ana"];

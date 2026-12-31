@@ -15,6 +15,7 @@ use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
 use crate::ProjectConfig;
+use crate::db::ddl::business_id_property;
 use crate::ddd::dto::{DtoContext, build_dto_context};
 use crate::ddd::service_ops::dto_wire_key;
 use crate::error::Result;
@@ -82,6 +83,18 @@ pub struct CliSurface {
     /// The records the entity's routes nest under, outermost first.
     pub parents: Vec<CliParent>,
     pub path_segment: String,
+    pub business_id: Option<CliBusinessId>,
+}
+
+/// The record's own business id, beside its `id`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CliBusinessId {
+    /// The list's filter key.
+    pub key: String,
+    pub words: String,
+    /// A command takes either id: some command takes one, and the API finds a
+    /// record by this one.
+    pub lookup: bool,
 }
 
 /// A record in the route above the entity: its id is a required flag.
@@ -121,6 +134,24 @@ impl CliSurface {
             return Ok(None);
         }
         let workflow = entity.config.and_then(|c| c.workflow.as_ref());
+        let has_workflow = workflow.is_some_and(|w| w.generate_action_endpoints);
+        let by_id = has_workflow || ["read", "update", "delete"].iter().any(|op| entity.has(op));
+        let props = db.get_properties_in_domain(title, domain).await?;
+        let business_id = match business_id_property(&props) {
+            Some(prop) => {
+                let filters =
+                    entity_filter_fields_with(db, &entity.designs, title, entity.config).await?;
+                let key = resolve_field(prop).rust_field_name;
+                Some(CliBusinessId {
+                    words: to_words(bare(&key)),
+                    lookup: by_id
+                        && entity.has("list")
+                        && filters.iter().any(|f| f.field_name == key),
+                    key,
+                })
+            }
+            None => None,
+        };
         let words = to_words(&entity.schema.rust_type_name());
         let words_plural = plural(&words);
         let surface = Self {
@@ -138,14 +169,20 @@ impl CliSurface {
             has_update: entity.has("update"),
             has_delete: entity.has("delete"),
             has_list: entity.has("list"),
-            has_workflow: workflow.is_some_and(|w| w.generate_action_endpoints),
+            has_workflow,
             has_approval_status: workflow.is_some_and(|w| w.has_approvals()),
             // `search` is the list route's `?q=`.
             has_fts: entity.has_fts() && entity.has("list"),
             parents: parents(&route),
             path_segment: entity.path_segment.clone(),
+            business_id,
         };
         Ok(surface.has_commands().then_some(surface))
+    }
+
+    /// Whether a command takes the business id instead of `id`.
+    pub fn finds_by_business_id(&self) -> bool {
+        self.business_id.as_ref().is_some_and(|own| own.lookup)
     }
 
     fn has_commands(&self) -> bool {
@@ -294,8 +331,8 @@ impl CliEntity {
         let parent_key = parent_column.map(|column| request.wire(column));
         let parent_key = parent_key.filter(|key| create.iter().any(|f| &f.key == key));
         create.retain(|f| Some(&f.key) != parent_key.as_ref());
-        let own_id_key = own_id_field(&props)
-            .map(|field| request.wire(&field))
+        let own_id_key = business_id_property(&props)
+            .map(|prop| request.wire(&resolve_field(prop).rust_field_name))
             .filter(|key| create.iter().any(|f| &f.key == key && f.kind == "uuid"));
         for field in create
             .iter_mut()
@@ -465,17 +502,6 @@ impl RequestFields<'_> {
         }
         out
     }
-}
-
-/// The request field of the record's own business id: the class's sole `id`
-/// feature, unless it names another record.
-fn own_id_field(props: &[PropertyNode]) -> Option<String> {
-    let column = crate::db::ddl::sole_identity_column(props)?;
-    props
-        .iter()
-        .find(|p| p.is_id && p.pg_column_name() == column)
-        .filter(|p| p.effective_kind() != Some(RefClassificationKind::EntityReference))
-        .map(|p| resolve_field(p).rust_field_name)
 }
 
 fn bare(field: &str) -> &str {

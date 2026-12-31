@@ -36,6 +36,8 @@ pub struct CliUses {
     pub search: bool,
     pub create: bool,
     pub update: bool,
+    /// Some command finds a record by its business id.
+    pub lookup: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +100,7 @@ impl GlobalGenerator for CliScaffoldGenerator {
             uses.search |= surfaces.iter().any(|s| s.has_fts);
             uses.create |= surfaces.iter().any(|s| s.has_create);
             uses.update |= surfaces.iter().any(|s| s.has_update);
+            uses.lookup |= surfaces.iter().any(|s| s.finds_by_business_id());
             domains.push(CliScaffoldDomain {
                 name: name.clone(),
                 label: entry.label.clone(),
@@ -177,6 +180,13 @@ impl GlobalGenerator for CliScaffoldGenerator {
             files.push(GeneratedFile {
                 path: self.output_dir.join("cli").join("src").join("listing.rs"),
                 content: render_template_with_project(tera, "cli/listing.tera", &ctx, project)?,
+            });
+        }
+
+        if ctx.uses.lookup {
+            files.push(GeneratedFile {
+                path: self.output_dir.join("cli").join("src").join("lookup.rs"),
+                content: render_template_with_project(tera, "cli/lookup.tera", &ctx, project)?,
             });
         }
 

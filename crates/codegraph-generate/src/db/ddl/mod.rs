@@ -20,7 +20,7 @@ pub use types::{
     ForeignKeyDef, FtsColumnWeight, FtsContext, IndexDef, RoleMinimum, TenantBackfill,
 };
 
-pub use identity::sole_identity_column;
+pub use identity::{business_id_property, sole_identity_column};
 
 pub(crate) use query::{child_parent_fk_column, column_info_to_ddl};
 

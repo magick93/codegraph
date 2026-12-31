@@ -555,7 +555,7 @@ Top-level tables:
 | `workflow` | table | — | `WorkflowConfig` (below). |
 | `workflow_file` | string | — | External workflow config path. |
 | `search` | table | — | `SearchConfig` (below). |
-| `filter_fields` | string[] | auto | `?filter[field]=` params; `[]` disables. |
+| `filter_fields` | string[] | auto | `?filter[field]=` params; `[]` disables. The record's own business id is always one. |
 | `max_bulk_size` | int | default | Bulk-create cap override. |
 | `hierarchy_field` | string | — | Self-FK column → recursive CTE tree endpoints + parent FK index. |
 | `tree_include` | table[] | — | `TreeIncludeConfig[]` (`via_entity`, `alias`) resolved into tree responses. |

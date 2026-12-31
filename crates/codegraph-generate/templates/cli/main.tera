@@ -11,6 +11,7 @@ mod commands;
 mod config;
 mod credentials;
 {% if uses.list %}mod listing;
+{% endif %}{% if uses.lookup %}mod lookup;
 {% endif %}{% if modeled_roots | length > 0 %}mod modeled;
 {% endif %}mod output;
 mod session;
