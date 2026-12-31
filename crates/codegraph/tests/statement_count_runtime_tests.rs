@@ -113,6 +113,13 @@ class DocumentType {
     String[0..1] note
 }
 
+type Identifier wraps String
+
+class RoomType {
+    id readonly Identifier roomNumber
+    String name
+}
+
 class TaskType {
     String title
     int points
@@ -356,6 +363,10 @@ role = "root"
 
 [domains.time.entity_config.TaskType]
 role = "root"
+
+[domains.time.entity_config.RoomType]
+role = "root"
+filter_fields = ["name"]
 
 [domains.time.entity_config.RunType]
 role = "root"
@@ -2137,6 +2148,39 @@ async fn drive_checked_sql(base: &str, api_key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A record found by its own business id (issue #1161), which the entity's
+/// `filter_fields` does not name: that record alone, and none for another
+/// organization.
+async fn drive_business_id(base: &str, api_key: &str, other_org_key: &str) -> Result<(), String> {
+    let rooms = format!("{base}/room");
+    let mut ids = Vec::new();
+    let numbers = ["c1", "c2"].map(|n| format!("00000000-0000-4000-8000-0000000000{n}"));
+    for number in &numbers {
+        let room = format!(r#"{{"room_number":"{number}","name":"a room"}}"#);
+        let (status, body) = http("POST", &rooms, api_key, Some(&room)).await;
+        if status != 201 {
+            return Err(format!("create room answered {status}: {body}"));
+        }
+        ids.push(data_id(&body));
+    }
+    let found = format!(
+        "{rooms}?page=0&page_size=1&filter[room_number]={}",
+        numbers[1]
+    );
+    for (key, wanted) in [(api_key, vec![ids[1].as_str()]), (other_org_key, vec![])] {
+        let (status, body) = http("GET", &found, key, None).await;
+        let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let rows = answer["data"].as_array().map_or(&[][..], Vec::as_slice);
+        let rows: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+        if status != 200 || rows != wanted {
+            return Err(format!(
+                "the room list answered {status}, not {wanted:?}: {body}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Decision previews, for the document check: each documented refusal and the
 /// answer to a good override. The first sends one value of the wrong type.
 async fn drive_previews(leg: Leg, base: &str, api_key: &str) -> Result<(), String> {
@@ -2436,6 +2480,7 @@ async fn measure(leg: Leg) -> Result<Measured, String> {
                 drive_checked_sql(&base, &api_key).await?;
             }
             drive_previews(leg, &base, &api_key).await?;
+            drive_business_id(&base, &api_key, &other_org_key).await?;
             let document = served_document(leg, &output, &base, &api_key, &db_url).await?;
             check_answers(leg, document)?;
             Ok::<_, String>((reports, bodies))

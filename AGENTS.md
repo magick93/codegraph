@@ -1077,7 +1077,8 @@ docs: `docs/DDD.md` upstream; driver contract `phero_driver::compile_ddd_str`.
   language (search default analyzer); boosts recorded only. DTO
   create/update emission follows design ops (`dto_response` always).
   Stereotype vs `is_entity` mismatch warns (mox owns entity/VO).
-  **One filter set per entity (issue #1085)**:
+  **One filter set per entity (issue #1085; the business id is always in it,
+  #1161, unless `filter_fields = []`)**:
   `filter_fields::entity_filter_fields[_with]` is THE resolution — the
   design search's `filters` when a search exists (a domains.toml
   `filter_fields` beside it warns and is ignored), else `filter_fields`,
@@ -7161,7 +7162,11 @@ per-command graph nodes exist. Design: `docs/tdd/578-cli-from-ifml-commands.tdd.
     JSON (`Field::parse` in `cli/util.tera`), never its text. `--set-json`
     takes `null` and nested values. A flag another flag already has becomes
     `--field-{name}`. Refusals exit 2 and send nothing. The record's own
-    UUID business id (`sole_identity_column`) is optional: `create` makes one.
+    UUID business id (`business_id_property`) is optional: `create` makes one.
+  - **Either id (#1161).** An entity command takes `id` or the business id.
+    `lookup.tera` calls with the value as given and, on a 404 only, finds the
+    record with `?filter[<business id>]=` and calls again. Never retry on
+    another status, and keep modeled commands out: they run business operations.
   - **Output.** A table shows `data`; `json` keeps the envelope; `jsonl` is one
     record per line. List columns: `id`, then the first `.ifml` list over the
     entity, else the UI's list columns. Cells are measured in terminal columns.

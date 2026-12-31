@@ -158,6 +158,7 @@ pub struct EntityConfig {
     pub search: SearchConfig,
     /// Columns exposed as JSON:API `?filter[field]=value` query params on the list endpoint.
     /// `None` (default) = auto-discover from graph classifications.
+    /// The record's own business id is always one of them.
     /// Explicit `[]` = disable filtering for this entity.
     #[serde(default)]
     pub filter_fields: Option<Vec<String>>,

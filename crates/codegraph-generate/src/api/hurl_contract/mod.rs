@@ -184,6 +184,10 @@ struct EntityContractCtx {
     /// contract.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     include_sections: Vec<ContractSection>,
+    /// The LIST leg that finds the record by its own business id (issue
+    /// #1161). Empty for an entity without one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    business_id_sections: Vec<ContractSection>,
     /// The `?include_deleted=` soft-delete toggle leg (issue #792): POST a
     /// second row, DELETE it (204 — soft delete on both providers), GET it
     /// WITH the toggle (200, the row is served) and WITHOUT it (404). One
@@ -611,6 +615,7 @@ fn deny_writes(contract: &mut EntityContractCtx, title: &str) {
     contract.has_delete = false;
     contract.fk_parent_sections.clear();
     contract.include_sections.clear();
+    contract.business_id_sections.clear();
     contract.include_deleted_sections.clear();
     contract.lifecycle_sections.clear();
     contract.machine_sections.clear();
@@ -662,6 +667,56 @@ async fn range_filter_sections(
             })
         })
         .collect())
+}
+
+struct BusinessIdLeg<'a> {
+    item_url: &'a str,
+    list_url: &'a str,
+    capture_name: &'a str,
+}
+
+/// The created record, found by its own business id (issue #1161): the list
+/// filter the CLI falls back on. An optional id may be null, so it has no leg.
+async fn business_id_sections(
+    db: &dyn GraphQuerier,
+    project: &ProjectConfig,
+    schema: &SchemaNode,
+    entity_cfg: Option<&codegraph_config::EntityConfig>,
+    leg: &BusinessIdLeg<'_>,
+) -> Result<Vec<ContractSection>> {
+    let props = db.get_properties(&schema.title).await?;
+    let Some(own) = crate::db::ddl::business_id_property(&props).filter(|p| p.is_required) else {
+        return Ok(Vec::new());
+    };
+    let field = codegraph_core::types::resolve_field(own).rust_field_name;
+    let filters = crate::filter_fields::entity_filter_fields(db, &schema.title, entity_cfg).await?;
+    if !filters.iter().any(|f| f.field_name == field) {
+        return Ok(Vec::new());
+    }
+    let key = crate::ddd::service_ops::dto_wire_key(&field, project.codegen.dto_key_casing);
+    let (record, business) = (leg.capture_name, format!("{}_business", leg.capture_name));
+    Ok(vec![ContractSection {
+        body: format!(
+            "# GET — the record's own business id `{field}`\n\
+             GET {item}\n\
+             Authorization: Bearer {{{{api_key}}}}\n\
+             \n\
+             HTTP 200\n\
+             [Captures]\n\
+             {business}: jsonpath \"$.data.{key}\"\n\
+             \n\
+             # LIST — finds that record by it\n\
+             GET {list}&filter[{field}]={{{{{business}}}}}\n\
+             Authorization: Bearer {{{{api_key}}}}\n\
+             \n\
+             HTTP 200\n\
+             [Asserts]\n\
+             jsonpath \"$.data\" count == 1\n\
+             jsonpath \"$.data[0].id\" == \"{{{{{record}}}}}\"",
+            item = leg.item_url,
+            list = leg.list_url,
+        ),
+    }])
 }
 
 impl HurlContractGenerator {
@@ -1421,6 +1476,22 @@ async fn build_entity_contract(
     } else {
         Vec::new()
     };
+    let business_id_sections = if has("create") && has("read") && has("list") {
+        business_id_sections(
+            db,
+            project,
+            schema,
+            child_cfg,
+            &BusinessIdLeg {
+                item_url: &format!("{entity_url}/{capture_ref}{}", lifecycle.read_query),
+                list_url: &list_url,
+                capture_name: &capture_name,
+            },
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     let include_sections = include::include_sections(
         db,
         config,
@@ -1517,6 +1588,7 @@ async fn build_entity_contract(
         update_invariant_denied: invariant_facts.update_denied,
         update_invariant_note: invariant_facts.update_note,
         include_sections,
+        business_id_sections,
         include_deleted_sections,
         read_query: lifecycle.read_query,
         lifecycle_sections: lifecycle.sections,

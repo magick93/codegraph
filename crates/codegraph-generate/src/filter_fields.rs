@@ -1,6 +1,6 @@
 use codegraph_config::{DomainConfig, EntityConfig};
 use codegraph_core::traits::GraphQuerier;
-use codegraph_core::types::resolve_field;
+use codegraph_core::types::{PropertyNode, resolve_field};
 use codegraph_type_contracts::RefClassificationKind;
 use serde::Serialize;
 
@@ -34,6 +34,9 @@ pub struct FilterFieldInfo {
 /// cannot be served is an error, never a silent drop). Only an entity with
 /// no declaration falls back to `domains.toml` `filter_fields`, then the
 /// auto-discovery heuristic ([`resolve_filter_fields`]).
+///
+/// The record's own business id is a filter even when none of them names it
+/// (issue #1161); only an empty `filter_fields` list turns it off.
 pub async fn entity_filter_fields(
     db: &dyn GraphQuerier,
     schema_title: &str,
@@ -50,7 +53,7 @@ pub async fn entity_filter_fields_with(
     schema_title: &str,
     entity_cfg: Option<&EntityConfig>,
 ) -> Result<Vec<FilterFieldInfo>> {
-    match surface.search_for(schema_title) {
+    let mut fields = match surface.search_for(schema_title) {
         Some(search) => {
             if entity_cfg.is_some_and(|ec| ec.filter_fields.is_some()) {
                 crate::ddd::design::warn_once(
@@ -62,16 +65,33 @@ pub async fn entity_filter_fields_with(
                     ),
                 );
             }
-            crate::ddd::design::design_filter_fields(db, schema_title, search).await
+            crate::ddd::design::design_filter_fields(db, schema_title, search).await?
         }
         None => {
-            resolve_filter_fields(
-                db,
-                schema_title,
-                entity_cfg.and_then(|ec| ec.filter_fields.as_deref()),
-            )
-            .await
+            let named = entity_cfg.and_then(|ec| ec.filter_fields.as_deref());
+            if named.is_some_and(<[String]>::is_empty) {
+                return Ok(Vec::new());
+            }
+            resolve_filter_fields(db, schema_title, named).await?
         }
+    };
+    let props = db.get_properties(schema_title).await?;
+    if let Some(own) = crate::db::ddl::business_id_property(&props) {
+        let own = filter_field(own);
+        if !fields.iter().any(|f| f.field_name == own.field_name) {
+            fields.push(own);
+        }
+    }
+    Ok(fields)
+}
+
+fn filter_field(prop: &PropertyNode) -> FilterFieldInfo {
+    let field = resolve_field(prop);
+    FilterFieldInfo {
+        field_name: field.rust_field_name,
+        pg_column_name: field.column_name,
+        rust_type: prop.rust_field_type().clone(),
+        is_nullable: !prop.is_required,
     }
 }
 
@@ -145,13 +165,7 @@ pub async fn resolve_filter_fields(
         };
 
         if dominated {
-            let field_def = resolve_field(prop);
-            fields.push(FilterFieldInfo {
-                field_name: field_def.rust_field_name,
-                pg_column_name: field_def.column_name,
-                rust_type: prop.rust_field_type().clone(),
-                is_nullable: !prop.is_required,
-            });
+            fields.push(filter_field(prop));
         }
     }
 
@@ -476,7 +490,7 @@ pub async fn resolve_nested_filter_fields(
 }
 
 /// Heuristic: should this property be auto-discovered as filterable?
-fn is_auto_filterable(prop: &codegraph_core::types::PropertyNode) -> bool {
+fn is_auto_filterable(prop: &PropertyNode) -> bool {
     match prop.effective_kind() {
         // Codelist / enum fields are natural filter targets.
         Some(RefClassificationKind::CodelistReference)
