@@ -61,7 +61,8 @@ DECLARE
     v_changed_fields TEXT[];
     v_payload JSONB;
     v_queue_name TEXT;
-    v_col TEXT;
+    v_row JSONB;
+    v_old JSONB;
 BEGIN
     -- Determine event type
     CASE TG_OP
@@ -76,20 +77,16 @@ BEGIN
             v_entity_id := OLD.id;
     END CASE;
 
+    -- The row as JSON, once: turning it into JSON for each column made saving
+    -- a wide row cost more here than the save itself.
+    v_row := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+
     -- Extract organization/tenant ID if present (domain tables use platform_organization_id,
     -- platform tables use tenant_id)
-    IF TG_OP = 'DELETE' THEN
-        IF to_jsonb(OLD) ? 'platform_organization_id' THEN
-            v_tenant_id := OLD.platform_organization_id;
-        ELSIF to_jsonb(OLD) ? 'tenant_id' THEN
-            v_tenant_id := OLD.tenant_id;
-        END IF;
-    ELSE
-        IF to_jsonb(NEW) ? 'platform_organization_id' THEN
-            v_tenant_id := NEW.platform_organization_id;
-        ELSIF to_jsonb(NEW) ? 'tenant_id' THEN
-            v_tenant_id := NEW.tenant_id;
-        END IF;
+    IF v_row ? 'platform_organization_id' THEN
+        v_tenant_id := (v_row ->> 'platform_organization_id')::UUID;
+    ELSIF v_row ? 'tenant_id' THEN
+        v_tenant_id := (v_row ->> 'tenant_id')::UUID;
     END IF;
 
     -- Fallback: try session variable if column has zero-UUID default
@@ -102,13 +99,10 @@ BEGIN
 
     -- Compute changed fields on UPDATE
     IF TG_OP = 'UPDATE' THEN
-        v_changed_fields := ARRAY[]::TEXT[];
-        FOR v_col IN SELECT key FROM jsonb_each(to_jsonb(NEW))
-        LOOP
-            IF to_jsonb(NEW) -> v_col IS DISTINCT FROM to_jsonb(OLD) -> v_col THEN
-                v_changed_fields := array_append(v_changed_fields, v_col);
-            END IF;
-        END LOOP;
+        v_old := to_jsonb(OLD);
+        SELECT array_agg(col.key ORDER BY col.ordinality) INTO v_changed_fields
+          FROM jsonb_each(v_row) WITH ORDINALITY AS col
+         WHERE col.value IS DISTINCT FROM v_old -> col.key;
     END IF;
 
     -- Build event payload

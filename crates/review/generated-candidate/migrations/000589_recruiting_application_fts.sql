@@ -29,11 +29,18 @@ CREATE TRIGGER trg_application_search_tsv
     FOR EACH ROW
     EXECUTE FUNCTION recruiting.update_application_search_tsv();
 
--- Backfill existing rows (safe no-op on empty tables)
+-- Backfill existing rows whose search text is not what it would be now. Only
+-- those: this file runs again on every migrate, and a rewritten row queues a
+-- domain event for the tenant's webhooks.
 UPDATE recruiting.application
 SET search_tsv =
 
     setweight(to_tsvector('english', COALESCE(status, '')), 'D')
 
-;
+
+WHERE search_tsv IS DISTINCT FROM (
+
+    setweight(to_tsvector('english', COALESCE(status, '')), 'D')
+
+);
 

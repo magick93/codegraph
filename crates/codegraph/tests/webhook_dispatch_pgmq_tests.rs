@@ -55,6 +55,10 @@ mod test_framework;
 /// on the client's binding discipline.
 const TYPED_DELETE: &str = "SELECT pgmq.delete($1::text, $2::bigint)";
 
+/// The same for a batch of messages: the workers drain deletes what it read
+/// in one call.
+const TYPED_DELETE_MANY: &str = "SELECT pgmq.delete($1::text, $2::bigint[])";
+
 /// Render a dispatch template with the events plane ON — the shape every
 /// generated dispatcher carries today, and the only one that renders the
 /// `dead_letter` twin of the delete. `project` is injected exactly as
@@ -193,9 +197,9 @@ fn every_pgmq_delete_in_the_dispatch_templates_is_typed() {
             "{template} must carry both delete sites (the drain and the dead-letter move); found {deletes:?}"
         );
         for statement in &deletes {
-            assert_eq!(
-                *statement, TYPED_DELETE,
-                "{template}: an untyped pgmq.delete is ambiguous — pgmq ships delete(text, bigint) AND delete(text, bigint[]), and the workers drain binds no parameter types"
+            assert!(
+                [TYPED_DELETE, TYPED_DELETE_MANY].contains(statement),
+                "{template}: `{statement}`: an untyped pgmq.delete is ambiguous — pgmq ships delete(text, bigint) AND delete(text, bigint[]), and the workers drain binds no parameter types"
             );
         }
     }
@@ -212,6 +216,7 @@ fn the_workers_dispatcher_pgmq_surface_is_pinned() {
         "SELECT pgmq.create($1) WHERE NOT EXISTS (SELECT 1 FROM pgmq.list_queues() WHERE queue_name = $1)",
         "SELECT pgmq.send($1, $2)",
         TYPED_DELETE,
+        TYPED_DELETE_MANY,
     ]
     .into_iter()
     .map(str::to_string)
@@ -264,7 +269,7 @@ let read = "SELECT msg_id FROM pgmq.read($1, 30, 100)";
 ///    `client.execute(sql, &[…])` path) against the shared stand-in, which
 ///    mirrors pgmq's two `delete` overloads.
 /// 2. The processed-message delete — the emitted text, bound exactly as
-///    `delete_pgmq_msg` binds it (`&queue`, `&msg_id`) — removes the row.
+///    `delete_pgmq_msgs` binds it (`&queue`, `&msg_ids`) — removes the rows.
 #[tokio::test]
 #[ignore = "needs Postgres (DATABASE_URL) + the per-run database provisioning; the test-ops-integration lane"]
 async fn workers_dispatcher_pgmq_statements_resolve_under_untyped_binding() {
@@ -337,21 +342,21 @@ async fn replay_under_untyped_binding(
     client
         .batch_execute(
             "SELECT pgmq.create('events_probe'); \
-             SELECT pgmq.send('events_probe', '{\"event\":\"Probe\"}'::jsonb);",
+             SELECT pgmq.send('events_probe', '{\"event\":\"Probe\"}'::jsonb) \
+               FROM generate_series(1, 2);",
         )
         .await?;
-    let msg_id: i64 = client
-        .query_one("SELECT msg_id FROM pgmq.q_events_probe LIMIT 1", &[])
+    let msg_ids: Vec<i64> = client
+        .query_one("SELECT array_agg(msg_id) FROM pgmq.q_events_probe", &[])
         .await?
         .get(0);
     let queue = "events_probe".to_string();
     let delete = statements
         .iter()
-        .rev()
-        .find(|statement| statement.contains("pgmq.delete("))
+        .find(|statement| *statement == TYPED_DELETE_MANY)
         .expect("the processed-message delete");
     client
-        .execute(delete.as_str(), &[&queue, &msg_id])
+        .execute(delete.as_str(), &[&queue, &msg_ids])
         .await
         .unwrap_or_else(|e| {
             panic!(
@@ -365,7 +370,7 @@ async fn replay_under_untyped_binding(
         .get(0);
     assert_eq!(
         left, 0,
-        "the processed message must be removed from its queue"
+        "the processed messages must be removed from its queue"
     );
     Ok(())
 }

@@ -133,6 +133,33 @@ fn a_dispatched_delivery_carries_the_lease() {
     assert!(read.contains("d.delivered_at IS NULL"), "{read}");
 }
 
+/// A cycle takes batch after batch: a cron that took one batch a minute kept
+/// every tenant's webhooks behind one large write for hours. It stops before a
+/// message whose consumer failed is visible again, so a cycle never tries one
+/// twice.
+#[test]
+fn a_cycle_empties_the_queue() {
+    let rendered = workers_dispatcher();
+    let read = "pgmq.read($1, 30, 100)";
+    assert!(rendered.contains(read), "{read}");
+    assert!(rendered.contains("const DRAIN_BATCH: usize = 100;"));
+    assert!(rendered.contains("const VISIBILITY_SECS: i32 = 30;"));
+    assert!(rendered.contains("more |= events.len() == DRAIN_BATCH;"));
+    // Both the Workers cycle and the native one.
+    assert_eq!(
+        rendered
+            .matches("if !more || out_of_time(started) {")
+            .count(),
+        2
+    );
+    // The messages go in one call, after their delivery rows are saved.
+    let statements = sql_statements(&rendered);
+    assert!(
+        statement(&statements, "pgmq.delete($1::text, $2::bigint[])").starts_with("SELECT"),
+        "the array overload"
+    );
+}
+
 /// Both dispatchers send a stable delivery id on every POST.
 #[test]
 fn every_post_carries_a_stable_delivery_id() {
@@ -202,7 +229,7 @@ struct Outcome {
 /// consumer running after every drain: the crewbase#203 flow (three updates,
 /// the dispatch pump hit repeatedly).
 /// Each drain first claims due rows (the re-dispatch), then reads the queue,
-/// inserts a row per message and deletes the message; the consumer reads
+/// inserts a row per message and deletes the messages; the consumer reads
 /// each job's row and records the delivery.
 async fn replay(url: &str, cached: bool, statements: &[String]) -> Outcome {
     let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
@@ -280,6 +307,7 @@ async fn replay(url: &str, cached: bool, statements: &[String]) -> Outcome {
         {
             jobs.push(row.get(0));
         }
+        let mut done: Vec<i64> = Vec::new();
         let messages = db.query(read, queue.clone(), &[(&queue, Type::TEXT)]).await;
         for message in messages {
             let msg_id: i64 = message.get(0);
@@ -300,11 +328,14 @@ async fn replay(url: &str, cached: bool, statements: &[String]) -> Outcome {
                 )
                 .await
                 .expect("insert delivery");
-            db.client
-                .execute_typed(delete, &[(&queue, Type::TEXT), (&msg_id, Type::INT8)])
-                .await
-                .expect("delete message");
+            done.push(msg_id);
             jobs.push(delivery);
+        }
+        if !done.is_empty() {
+            db.client
+                .execute_typed(delete, &[(&queue, Type::TEXT), (&done, Type::INT8_ARRAY)])
+                .await
+                .expect("delete the messages");
         }
         // The consumer.
         for job in jobs {

@@ -35,7 +35,9 @@ CREATE TRIGGER trg_event_base_search_tsv
     FOR EACH ROW
     EXECUTE FUNCTION common.update_event_base_search_tsv();
 
--- Backfill existing rows (safe no-op on empty tables)
+-- Backfill existing rows whose search text is not what it would be now. Only
+-- those: this file runs again on every migrate, and a rewritten row queues a
+-- domain event for the tenant's webhooks.
 UPDATE common.event_base
 SET search_tsv =
 
@@ -47,5 +49,16 @@ SET search_tsv =
 
     setweight(to_tsvector('english', COALESCE(title, '')), 'D')
 
-;
+
+WHERE search_tsv IS DISTINCT FROM (
+
+    setweight(to_tsvector('english', COALESCE(family_name, '')), 'D') ||
+
+
+    setweight(to_tsvector('english', COALESCE(given_name, '')), 'D') ||
+
+
+    setweight(to_tsvector('english', COALESCE(title, '')), 'D')
+
+);
 

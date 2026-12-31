@@ -20,6 +20,8 @@
 //! and newer messages stayed hidden; the consumer read a stale `attempt`.
 //! Natively the fresh source is the same deadpool pool.
 
+use std::collections::HashMap;
+
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -41,6 +43,21 @@ type HmacSha256 = Hmac<Sha256>;
 /// were still in flight. A failed attempt replaces the lease with its real
 /// backoff, and a delivered row is never re-dispatched.
 pub const DISPATCH_LEASE_SECS: i32 = 300;
+
+/// How many events one read of the queue takes.
+const DRAIN_BATCH: usize = 100;
+
+/// How many due deliveries one claim takes.
+const DUE_BATCH: usize = 50;
+
+/// How long a message that was read stays hidden from the next read.
+const VISIBILITY_SECS: i32 = {% if evt_delivery %}{{ evt_delivery.vt_secs }}{% else %}30{% endif %};
+
+/// How long one cycle keeps taking batches. One batch a cycle let a cron that
+/// fires once a minute take 100 events a minute, so one large write kept every
+/// tenant's webhooks waiting for hours. It ends before the first batch becomes
+/// visible again: a message whose consumer failed waits for the next cycle.
+const DRAIN_FOR_SECS: i64 = if VISIBILITY_SECS > 50 { 50 } else { VISIBILITY_SECS as i64 };
 
 /// A delivery job enqueued to (and consumed from) the domain's Cloudflare
 /// Queue. Carries enough to locate the delivery row; the consumer re-reads
@@ -305,13 +322,12 @@ async fn ready_deliveries(state: &AppState) -> Result<Vec<DeliveryJob>, String> 
 }
 
 /// Drain `events_{domain}` from pgmq: for each event, find matching
-/// subscriptions, INSERT delivery rows, and return the resulting jobs grouped
-/// by the pgmq message that produced them (so the caller can delete each
-/// message only after its jobs are dispatched).
+/// subscriptions, INSERT delivery rows, and return the resulting jobs with the
+/// pgmq message that produced them{% if has_events %}, and whether its consumers are done with it{% endif %}.
 async fn drain_events_into_jobs(
     state: &AppState,
     domain: &str,
-) -> Result<Vec<(String, i64{% if has_events %}, i32{% endif %}, Vec<DeliveryJob>{% if has_events %}, bool{% endif %})>, String> {
+) -> Result<Vec<(i64{% if has_events %}, bool{% endif %}, Vec<DeliveryJob>)>, String> {
     let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
     let queue_name = format!("events_{domain}");
     let rows = client
@@ -322,6 +338,8 @@ async fn drain_events_into_jobs(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Events come in runs of one kind, so ask once for each kind.
+    let mut subscriptions: HashMap<(Uuid, String, String, String), Vec<(Uuid, Uuid)>> = HashMap::new();
     let mut groups = Vec::new();
     for row in rows {
         let msg_id: i64 = row.try_get(0).map_err(|e| e.to_string())?;
@@ -332,24 +350,30 @@ async fn drain_events_into_jobs(
         let EventRef { event_type, domain: event_domain, entity: event_entity, tenant_id } =
             EventRef::of(&message);
 
-        let subs = client
-            .query_typed(
-                "SELECT subscription_id, endpoint_id \
-                 FROM platform.find_webhook_subscriptions($1, $2, $3, $4)",
-                &[
-                    (&tenant_id, Type::UUID),
-                    (&event_domain, Type::TEXT),
-                    (&event_entity, Type::TEXT),
-                    (&event_type, Type::TEXT),
-                ],
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+        let kind = (tenant_id, event_domain, event_entity, event_type.clone());
+        if !subscriptions.contains_key(&kind) {
+            let found = client
+                .query_typed(
+                    "SELECT subscription_id, endpoint_id \
+                     FROM platform.find_webhook_subscriptions($1, $2, $3, $4)",
+                    &[
+                        (&kind.0, Type::UUID),
+                        (&kind.1, Type::TEXT),
+                        (&kind.2, Type::TEXT),
+                        (&kind.3, Type::TEXT),
+                    ],
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|sub| Ok((sub.try_get(0)?, sub.try_get(1)?)))
+                .collect::<Result<Vec<(Uuid, Uuid)>, tokio_postgres::Error>>()
+                .map_err(|e| e.to_string())?;
+            subscriptions.insert(kind.clone(), found);
+        }
 
         let mut jobs = Vec::new();
-        for sub in subs {
-            let subscription_id: Uuid = sub.try_get(0).map_err(|e| e.to_string())?;
-            let endpoint_id: Uuid = sub.try_get(1).map_err(|e| e.to_string())?;
+        for &(subscription_id, endpoint_id) in &subscriptions[&kind] {
             let delivery_id = Uuid::new_v4();
             client
                 .execute_typed(
@@ -422,7 +446,7 @@ async fn drain_events_into_jobs(
         } else {
             tracing::info!(queue = %queue_name, event = %event_type, "events.retried");
         }
-{% endif %}        groups.push((queue_name.clone(), msg_id{% if has_events %}, read_ct{% endif %}, jobs{% if has_events %}, typed_ok{% endif %}));
+{% endif %}        groups.push((msg_id{% if has_events %}, typed_ok{% endif %}, jobs));
     }
 
     Ok(groups)
@@ -536,37 +560,51 @@ async fn sweep_archive(source: &dyn crate::db_client::ClientSource) -> Result<()
         .map_err(|e| e.to_string())
 }
 {% endif %}
-/// Delete a processed pgmq message. The parameter casts are load-bearing
-/// (see `dead_letter`): without them the delete is ambiguous, the message
-/// is never removed, and every later drain replays it.
-async fn delete_pgmq_msg(state: &AppState, queue_name: &str, msg_id: i64) -> Result<(), String> {
+/// Delete processed pgmq messages. The parameter casts are load-bearing
+/// (see `dead_letter`): without them the delete is ambiguous, the messages
+/// are never removed, and every later drain replays them.
+async fn delete_pgmq_msgs(state: &AppState, queue_name: &str, msg_ids: &[i64]) -> Result<(), String> {
+    if msg_ids.is_empty() {
+        return Ok(());
+    }
     let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
     client
         .execute_typed(
-            "SELECT pgmq.delete($1::text, $2::bigint)",
-            &[(&queue_name, Type::TEXT), (&msg_id, Type::INT8)],
+            "SELECT pgmq.delete($1::text, $2::bigint[])",
+            &[(&queue_name, Type::TEXT), (&msg_ids, Type::INT8_ARRAY)],
         )
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-#[cfg(target_arch = "wasm32")]
-async fn dispatch_one(
-    env: &worker::Env,
-    queue_binding: &str,
-    job: &DeliveryJob,
-) -> Result<(), String> {
-    let queue = env.queue(queue_binding).map_err(|e| e.to_string())?;
-    queue.send(job.clone()).await.map_err(|e| e.to_string())
+/// The next deliveries to dispatch: those due for another try, then one batch
+/// of new events. Returns whether there may be more.
+///
+/// The events are deleted here, before anything is sent. Their delivery rows
+/// are saved and carry the dispatch lease, so a delivery that is not sent now
+/// goes out when the lease ends.
+async fn next_deliveries(state: &AppState, domain: &str) -> Result<(Vec<DeliveryJob>, bool), String> {
+    let mut deliveries = ready_deliveries(state).await?;
+    let mut more = deliveries.len() == DUE_BATCH;
+
+    let events = drain_events_into_jobs(state, domain).await?;
+    more |= events.len() == DRAIN_BATCH;
+    let mut done = Vec::new();
+    for (msg_id{% if has_events %}, handled{% endif %}, jobs) in events {
+{% if has_events %}        if handled {
+            done.push(msg_id);
+        }
+{% else %}        done.push(msg_id);
+{% endif %}        deliveries.extend(jobs);
+    }
+    delete_pgmq_msgs(state, &format!("events_{domain}"), &done).await?;
+    Ok((deliveries, more))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-async fn dispatch_one(_state: &AppState, job: &DeliveryJob) -> Result<(), String> {
-    // Inline delivery; the failure is already recorded in the delivery row
-    // (with a backoff `next_retry_at`), so it is not propagated here.
-    let _ = deliver_job(_state, job).await;
-    Ok(())
+/// Whether a cycle that began at `started` has used its time.
+fn out_of_time(started: chrono::DateTime<chrono::Utc>) -> bool {
+    (chrono::Utc::now() - started).num_seconds() >= DRAIN_FOR_SECS
 }
 
 /// `Send`-safe wrapper over [`dispatch_cycle`] for axum handlers on wasm.
@@ -590,8 +628,9 @@ pub async fn dispatch_cycle_send(
         .map_err(|_| "worker loop task dropped".to_string())?
 }
 
-/// One full dispatch cycle: (1) re-dispatch due deliveries, (2) drain pgmq and
-/// dispatch new events. Returns the number of deliveries dispatched.
+/// One full dispatch cycle: re-dispatch due deliveries, drain pgmq and dispatch
+/// new events, until there are none left or [`DRAIN_FOR_SECS`] have passed.
+/// Returns the number of deliveries dispatched.
 #[cfg(target_arch = "wasm32")]
 pub async fn dispatch_cycle(
     state: &AppState,
@@ -599,54 +638,40 @@ pub async fn dispatch_cycle(
     env: &worker::Env,
     queue_binding: &str,
 ) -> Result<usize, String> {
+    let started = chrono::Utc::now();
     let mut count = 0usize;
-
-    for job in &ready_deliveries(state).await? {
-        dispatch_one(env, queue_binding, job).await?;
-        count += 1;
-    }
-
-{% if project.event_archive %}        let _ = sweep_archive(&*state.fresh_client_source).await;
-{% endif %}    for (queue_name, msg_id{% if has_events %}, _read_ct{% endif %}, jobs{% if has_events %}, typed_ok{% endif %}) in drain_events_into_jobs(state, domain).await? {
-        let mut ok = true;
-        for job in &jobs {
-            if dispatch_one(env, queue_binding, job).await.is_err() {
-                ok = false;
-            }
+{% if project.event_archive %}    let _ = sweep_archive(&*state.fresh_client_source).await;
+{% endif %}    loop {
+        let (deliveries, more) = next_deliveries(state, domain).await?;
+        count += deliveries.len();
+        // Cloudflare Queues takes 100 messages in one call.
+        for batch in deliveries.chunks(100) {
+            let queue = env.queue(queue_binding).map_err(|e| e.to_string())?;
+            queue.send_batch(batch.to_vec()).await.map_err(|e| e.to_string())?;
         }
-        if ok{% if has_events %} && typed_ok{% endif %} {
-            delete_pgmq_msg(state, &queue_name, msg_id).await?;
+        if !more || out_of_time(started) {
+            return Ok(count);
         }
-        count += jobs.len();
     }
-
-    Ok(count)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn dispatch_cycle(state: &AppState, domain: &str) -> Result<usize, String> {
+    let started = chrono::Utc::now();
     let mut count = 0usize;
-
-    for job in &ready_deliveries(state).await? {
-        dispatch_one(state, job).await?;
-        count += 1;
-    }
-
-{% if project.event_archive %}        let _ = sweep_archive(&*state.fresh_client_source).await;
-{% endif %}    for (queue_name, msg_id{% if has_events %}, _read_ct{% endif %}, jobs{% if has_events %}, typed_ok{% endif %}) in drain_events_into_jobs(state, domain).await? {
-        let mut ok = true;
-        for job in &jobs {
-            if dispatch_one(state, job).await.is_err() {
-                ok = false;
-            }
+{% if project.event_archive %}    let _ = sweep_archive(&*state.fresh_client_source).await;
+{% endif %}    loop {
+        let (deliveries, more) = next_deliveries(state, domain).await?;
+        count += deliveries.len();
+        for job in &deliveries {
+            // Inline delivery; the failure is already recorded in the delivery
+            // row (with a backoff `next_retry_at`).
+            let _ = deliver_job(state, job).await;
         }
-        if ok{% if has_events %} && typed_ok{% endif %} {
-            delete_pgmq_msg(state, &queue_name, msg_id).await?;
+        if !more || out_of_time(started) {
+            return Ok(count);
         }
-        count += jobs.len();
     }
-
-    Ok(count)
 }
 
 /// Native tokio dispatch loop (no Cloudflare Queue available in dev/test).
