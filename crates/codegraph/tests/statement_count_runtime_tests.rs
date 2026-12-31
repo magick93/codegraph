@@ -743,6 +743,7 @@ fn is_background(sql: &str) -> bool {
         "claim_case_",
         // The background-operation runner's poll (issue #1115).
         "due_operation_jobs",
+        "clean_up_operation_jobs",
         "case_timer",
         "event_consumption",
         "pg_advisory",

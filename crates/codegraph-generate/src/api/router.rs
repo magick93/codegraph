@@ -310,9 +310,19 @@ impl DomainGenerator for RouterGenerator {
         }
         let operations = api_dir.join(OPERATIONS_FILE);
         if ctx.has_operations {
+            let retention = config
+                .domains
+                .get(domain)
+                .map(|entry| entry.retention)
+                .unwrap_or_default();
             files.push(GeneratedFile {
                 path: operations,
-                content: render_template_with_project(tera, "api/operations.tera", &ctx, project)?,
+                content: render_template_with_project(
+                    tera,
+                    "api/operations.tera",
+                    &serde_json::json!({ "domain": domain, "kept": retention.describe() }),
+                    project,
+                )?,
             });
         } else if std::fs::read_to_string(&operations)
             .is_ok_and(|text| text.starts_with("//! Status of the background operations"))

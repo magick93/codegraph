@@ -674,6 +674,35 @@ pub async fn dispatch_cycle(state: &AppState, domain: &str) -> Result<usize, Str
     }
 }
 
+/// Clear and delete old deliveries, as [`crate::jobs::RETENTION`] says. What
+/// fails now is tried at the next clean-up.
+pub async fn clean_up(state: &AppState) {
+    if let Err(e) = try_clean_up(state).await {
+        tracing::warn!(error = %e, "old webhook deliveries not cleaned up");
+    }
+}
+
+async fn try_clean_up(state: &AppState) -> Result<(), String> {
+    let client = state.fresh_client_source.client().await.map_err(|e| e.to_string())?;
+    let batch = crate::jobs::CLEAN_UP_BATCH;
+    for kept in crate::jobs::RETENTION {
+        for (sql, days) in clean_ups(kept) {
+            client
+                .execute_typed(
+                    sql,
+                    &[(&kept.domain, Type::TEXT), (&days, Type::INT4), (&batch, Type::INT4)],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+{% if project.event_idempotency %}    client
+        .execute_typed(FORGET_CONSUMED, &[(&batch, Type::INT4)])
+        .await
+        .map_err(|e| e.to_string())?;
+{% endif %}    Ok(())
+}
+
 /// Native tokio dispatch loop (no Cloudflare Queue available in dev/test).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct WebhookDispatcher {
@@ -692,14 +721,19 @@ impl WebhookDispatcher {
 
     pub async fn run(&self) {
         tracing::info!("webhook dispatch worker started (native loop)");
-        crate::jobs::poll(self.poll_interval, None, || async {
+        let dispatch = crate::jobs::poll(self.poll_interval, None, || async {
             if let Err(e) = dispatch_cycle(&self.state, "{{ name }}").await {
                 tracing::warn!(error = %e, "webhook dispatch cycle failed");
             }
 {% for queue in extra_event_queues %}            if let Err(e) = dispatch_cycle(&self.state, "{{ queue }}").await {
                 tracing::warn!(error = %e, "webhook dispatch cycle failed");
             }
-{% endfor %}        })
-        .await;
+{% endfor %}        });
+        let clean_up = crate::jobs::poll(
+            std::time::Duration::from_secs(crate::jobs::CLEAN_UP_EVERY_SECS),
+            None,
+            || clean_up(&self.state),
+        );
+        tokio::join!(dispatch, clean_up);
     }
 }

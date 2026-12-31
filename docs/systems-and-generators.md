@@ -538,6 +538,19 @@ Top-level tables:
 | `queue_max_concurrency` | int | unset | Queues consumer `max_concurrency`. |
 | `observability` | bool | `false` | Workers native observability (wrangler block with automatic traces, console panic hook, per-request metrics). |
 | `observability_destinations` | list[string] | unset | Cloudflare OpenTelemetry destinations the worker's logs and traces export to. |
+| `retention` | table | see below | When finished background operations and webhook deliveries are cleaned up. |
+
+`[domains.<name>.retention]` options (issue #1145). Each is a number of days
+since the work finished, or `"never"`:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `clear_input_after_days` | `7` | Clear an operation's request body, and a delivered webhook's payload and response. |
+| `delete_after_days` | `30` | Delete operations that succeeded or were cancelled, and delivered webhooks. |
+| `delete_failed_after_days` | `90` | Delete operations that failed, and webhooks that were given up. |
+
+These apply to existing rows too: the first start after an upgrade deletes what
+is already older. Set `"never"` before upgrading to keep it.
 
 `[domains.<name>.entity_config.<Entity>]` options (`EntityConfig`):
 

@@ -11,6 +11,7 @@ mod entity;
 mod functions;
 mod media;
 mod namespace;
+mod retention;
 mod workers;
 
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub use media::{
     validate_media_config,
 };
 pub use namespace::NamespaceEntry;
+pub use retention::{RetentionConfig, RetentionDays};
 pub use workers::{DEFAULT_COMPATIBILITY_DATE, WORKER_SECRETS, WorkersConfig, WorkersEnvironment};
 
 /// Default operations for entities.

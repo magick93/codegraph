@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use super::entity::{EntityConfig, ErrorDefConfig};
 use super::media::MediaConfig;
+use super::retention::RetentionConfig;
 
 /// A pinned external domain face (issue #276): a foreign domain published
 /// as a #275 artifact document and consumed read-only by this project.
@@ -154,6 +155,10 @@ pub struct DomainEntry {
     /// gateway binding. Defaults to false.
     #[serde(default)]
     pub custom_routes: bool,
+    /// When the history of finished background operations and webhook
+    /// deliveries is cleaned up (issue #1145).
+    #[serde(default)]
+    pub retention: RetentionConfig,
 }
 
 fn default_tier() -> String {
@@ -204,6 +209,7 @@ impl DomainEntry {
             observability: None,
             observability_destinations: None,
             custom_routes: false,
+            retention: RetentionConfig::default(),
         }
     }
 

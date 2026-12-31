@@ -181,6 +181,7 @@ fn domain_config_with_postgres_schema(pg_schema: &str) -> DomainConfig {
             observability: None,
             observability_destinations: None,
             custom_routes: false,
+            retention: Default::default(),
         },
     );
     DomainConfig {

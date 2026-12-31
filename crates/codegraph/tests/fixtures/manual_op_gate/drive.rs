@@ -306,7 +306,105 @@ impl ManualCtx<'_> {
         self.in_request(reports, bodies).await?;
         self.subscribe().await?;
         self.in_background(bodies).await?;
-        self.expect_events().await
+        self.expect_events().await?;
+        self.clean_up().await
+    }
+
+    /// The app clears the input of finished jobs and deletes old ones, for
+    /// every organization, and leaves the ones that are not finished.
+    async fn clean_up(&self) -> Result<(), String> {
+        let start = |key, body| async move {
+            let run = self.new_run(key).await?;
+            self.start(key, &run, body).await
+        };
+        let done = r#"{"count":1}"#;
+        let recent = start(self.api_key, done).await?;
+        let cleared = start(self.api_key, done).await?;
+        let old = start(self.api_key, done).await?;
+        let their_old = start(self.other_org_key, done).await?;
+        let failed = start(self.api_key, r#"{"mode":"refuse"}"#).await?;
+        let old_failed = start(self.api_key, r#"{"mode":"refuse"}"#).await?;
+        let cancelled = start(self.api_key, r#"{"mode":"crash"}"#).await?;
+        let waiting = start(self.api_key, r#"{"mode":"crash"}"#).await?;
+        for job in [&recent, &cleared, &old, &their_old] {
+            self.wait_job(job, "status", "succeeded").await?;
+        }
+        for job in [&failed, &old_failed] {
+            self.wait_job(job, "status", "failed").await?;
+        }
+        for job in [&cancelled, &waiting] {
+            self.wait_job(job, "attempts || status", "1pending").await?;
+        }
+        self.cancel(self.api_key, &cancelled, 200).await?;
+
+        for (job, days) in [
+            (&recent, 6),
+            (&cleared, 8),
+            (&old, 31),
+            (&their_old, 31),
+            (&failed, 31),
+            (&old_failed, 91),
+            (&cancelled, 31),
+        ] {
+            sql(
+                self.db,
+                &format!(
+                    "UPDATE platform.operation_job \
+                        SET finished_at = now() - interval '{days} days' WHERE id = '{job}';"
+                ),
+            )
+            .await?;
+        }
+        sql(
+            self.db,
+            &format!(
+                "UPDATE platform.operation_job SET created_at = now() - interval '1 year', \
+                 next_attempt_at = now() + interval '1 hour' WHERE id = '{waiting}';"
+            ),
+        )
+        .await?;
+
+        // The app does it by itself, once a minute.
+        let gone = [&old, &their_old, &old_failed, &cancelled];
+        let ids = gone.map(|job| format!("'{job}'")).join(",");
+        let left = format!(
+            "SELECT (SELECT count(*) FROM platform.operation_job WHERE id IN ({ids})) \
+                  + (SELECT count(*) FROM platform.operation_cancellation WHERE job_id IN ({ids})) \
+                  + (SELECT count(*) FROM platform.operation_job \
+                      WHERE id IN ('{cleared}', '{failed}') AND body IS NOT NULL);"
+        );
+        let deadline = Instant::now() + Duration::from_secs(75);
+        loop {
+            let found = sql(self.db, &left).await?;
+            if found == "0" {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{found} old rows were not cleaned up"));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for job in [&recent, &waiting] {
+            expect(
+                "a recent or unfinished job keeps its input",
+                &self.job(job, "body IS NOT NULL").await?.into(),
+                &"t".into(),
+            )?;
+        }
+        for (job, status) in [(&cleared, "succeeded"), (&failed, "failed")] {
+            let operation = self.operation(self.api_key, job).await?;
+            expect(
+                "a cleared job's status",
+                &operation["status"],
+                &status.into(),
+            )?;
+        }
+        let url = format!("{}/operations/{old}", self.base);
+        let (status, body) = http("GET", &url, self.api_key, None).await;
+        if status != 404 {
+            return Err(format!("a deleted operation answered {status}: {body}"));
+        }
+        Ok(())
     }
 
     async fn in_request(

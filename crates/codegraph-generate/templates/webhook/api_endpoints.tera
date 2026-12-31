@@ -94,6 +94,7 @@ pub struct DeliveryResponse {
     pub id: Uuid,
     pub endpoint_id: Uuid,
     pub subscription_id: Uuid,
+    /// What was sent; `null` once a delivered one has been cleared.
     pub event_payload: serde_json::Value,
     pub response_status: Option<i32>,
     pub response_body: Option<String>,

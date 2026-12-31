@@ -305,6 +305,10 @@ const BACKGROUND: &str = r#"
 implemented = "manual"
 run = "background"
 on_failure = { transition = "Abandon", reason = "note" }
+
+[domains.payroll.retention]
+clear_input_after_days = "never"
+delete_after_days = 14
 "#;
 
 fn background_fixture(ddd: &str, table: &str) -> fixture::Fixture {
@@ -418,6 +422,18 @@ async fn a_background_operation_records_a_job_and_runs_apart_from_the_request() 
             && events.contains("'tenant_id', NEW.organization_id"),
         "{events}"
     );
+
+    // Finished jobs are cleaned up at the domain's own ages, and the document
+    // says how long a status can be read.
+    let rules = read(&out.path().join("src/jobs.rs"));
+    assert!(
+        rules.contains(
+            "domain: \"payroll\",\n        clear_input_days: None,\n        \
+             delete_days: Some(14),\n        delete_failed_days: Some(90),"
+        ),
+        "{rules}"
+    );
+    assert!(status.contains("/// A finished one is kept 14 days, a failed one 90 days."));
 
     // Nothing of it without a background operation.
     let plain = with_config(MANUAL);

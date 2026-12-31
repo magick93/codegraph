@@ -51,7 +51,7 @@ audit:
 
 # CI test-ops-integration job: the ignored gates (service_ops_compile_gate
 # is wired into CI by issue #629's pin work — mirrored here ahead of it).
-ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-workflow ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-separation-of-duties ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-auth-cache ops-authz-contract ops-cli-lifecycle ops-functions-compile ops-openapi-document
+ops: ops-db-integration ops-generator-tests ops-wrapper-compile ops-hooks-runtime ops-producer-workers ops-media-runtime ops-cornucopia-include ops-cornucopia-batch ops-cornucopia-filters ops-statement-counts ops-workflow ops-cornucopia-lifecycle ops-ddd-lifecycle-runtime ops-manual-read-model ops-clearable-update ops-cornucopia-param-types ops-error-mapping ops-ddd-sql-numeric ops-case-outbox ops-case-events ops-case-timers ops-case-versioning ops-case-mvp ops-wasm-compile ops-service-ops-compile ops-service-ops-hurl ops-producer-monolith ops-invariants-live ops-separation-of-duties ops-case-workflows-live ops-boot-migration ops-webhook-pgmq ops-webhook-tenancy ops-webhook-delivery ops-auth-cache ops-authz-contract ops-cli-lifecycle ops-functions-compile ops-openapi-document
 
 ops-db-integration:
     #!/usr/bin/env bash
@@ -501,6 +501,19 @@ ops-webhook-tenancy:
         exit 0
     fi
     cargo test -p codegraph --test webhook_tenancy_tests -- --ignored --nocapture
+
+ops-webhook-delivery:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The dispatchers' own statements on Postgres: one POST per event under a
+    # Hyperdrive query cache (issue #1082), the tries of an endpoint that stays
+    # down, and the clean-up of old deliveries (issue #1145).
+    DB_URL="${DATABASE_URL:-postgres://postgres:postgres@localhost:5432/postgres}"
+    if ! command -v psql >/dev/null 2>&1 || ! psql "$DB_URL" -c 'select 1' >/dev/null 2>&1; then
+        echo "WARN ops — Postgres unreachable ($DB_URL); skipping webhook_hyperdrive_cache_tests"
+        exit 0
+    fi
+    cargo test -p codegraph --test webhook_hyperdrive_cache_tests -- --ignored --nocapture
 
 ops-auth-cache:
     #!/usr/bin/env bash

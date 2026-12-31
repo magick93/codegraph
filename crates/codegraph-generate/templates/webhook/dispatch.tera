@@ -38,8 +38,14 @@ impl WebhookDispatcher {
     pub async fn run(&self, shutdown: CancellationToken) {
         tracing::info!("webhook dispatch worker started");
         let mut ticker = interval(self.poll_interval);
+        let mut clean_up = interval(Duration::from_secs(crate::jobs::CLEAN_UP_EVERY_SECS));
         loop {
             tokio::select! {
+                _ = clean_up.tick() => {
+                    if let Err(e) = self.clean_up().await {
+                        tracing::warn!(error = %e, "old webhook deliveries not cleaned up");
+                    }
+                }
                 _ = ticker.tick() => {
                     if let Err(e) = self.dispatch_pending().await {
                         tracing::warn!(error = %e, "webhook dispatch cycle failed");
@@ -55,6 +61,30 @@ impl WebhookDispatcher {
                 }
             }
         }
+    }
+
+    /// Clear and delete old deliveries, as [`crate::jobs::RETENTION`] says.
+    async fn clean_up(&self) -> Result<(), sea_orm::DbErr> {
+        let batch = crate::jobs::CLEAN_UP_BATCH;
+        for kept in crate::jobs::RETENTION {
+            for (sql, days) in clean_ups(kept) {
+                self.db
+                    .execute_raw(Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        sql,
+                        [kept.domain.into(), days.into(), batch.into()],
+                    ))
+                    .await?;
+            }
+        }
+{% if project.event_idempotency %}        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                FORGET_CONSUMED,
+                [batch.into()],
+            ))
+            .await?;
+{% endif %}        Ok(())
     }
 
     /// Queries pending webhook deliveries and attempts to deliver them.

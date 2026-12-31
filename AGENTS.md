@@ -2879,6 +2879,28 @@ parse error).
   - On Workers the domain needs `webhooks = true`, like for record events.
 - Both came after `026000_operation_jobs.sql` had been applied, so they ride
   `028000_operation_events.sql`.
+- **Finished work is cleaned up** (issue #1145), per domain, in
+  `[domains.<domain>.retention]` (`codegraph_config::RetentionConfig`). Ages are
+  days since the work finished, or `"never"`:
+  - `clear_input_after_days` (7): an operation's request body; a delivered
+    webhook's payload and response.
+  - `delete_after_days` (30): succeeded and cancelled operations, delivered
+    webhooks.
+  - `delete_failed_after_days` (90): failed operations, webhooks that were given
+    up. A failed webhook keeps its payload until then, because Retry needs it.
+  - The ages are compiled into `src/jobs.rs` (`RETENTION`): every domain on the
+    monolith, a worker's own domain on Workers. Clean-ups run once a minute
+    (native loop or cron), 1000 rows a statement.
+  - Operations go through `platform.clean_up_operation_jobs`
+    (`029000_operation_retention.sql`; `app_user` has no `DELETE` there), webhooks
+    through the statements in `webhook/delivery_rules.tera`
+    (`0020_webhook_retention.sql` holds their indexes). With
+    `event_idempotency`, `event_consumption` rows go after a fixed 30 days.
+  - A deleted operation's status answers 404; the route's API document says how
+    long it is kept.
+  - Never clean up `separation_of_duties_ledger`: that would let someone perform
+    both sides of a pair. `case_task_dispatch` and `case_audit` still live as
+    long as their case instance.
 - **Gates (items 4–5)**: `manual_service_op_tests` (node-free: every pin and
   refusal above) + `service_ops_compile_gate -- --ignored
   generated_app_with_manual_operation_bodies_compiles` (SeaORM, both flag
@@ -2888,11 +2910,11 @@ parse error).
   write, a failing bulk item, two organizations' jobs at once, a lease
   that ran out under a live run, a refusal, three crashes, an interrupted
   run, a revoked key, a changed role, a cancelled waiting and running job, one
-  event per finished job. The function legs write 2 or 10 records in the same number of
+  event per finished job, the clean-up of old jobs. The function legs write 2 or 10 records in the same number of
   statements. The worker legs also check the crate for wasm32.
 - **Not covered**: a hosted Cloudflare Queue (the consumer branch is only
   compile-checked). **Deferred**: background ops on nested child entities,
-  retention of finished job rows (each keeps its request body), a Workflow transport, `.ddd` syntax for these settings.
+  a Workflow transport, `.ddd` syntax for these settings.
 
 ### The collection add loads the parent first (issue #692)
 
