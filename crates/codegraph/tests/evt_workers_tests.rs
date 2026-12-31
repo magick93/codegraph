@@ -339,8 +339,14 @@ async fn events_plane_routes_into_the_owning_worker_crate() {
         ),
         "{dispatch}"
     );
-    assert!(dispatch.contains(", typed_ok"), "{dispatch}");
-    assert!(dispatch.contains("if ok && typed_ok {"), "{dispatch}");
+    assert!(
+        dispatch.contains("groups.push((msg_id, typed_ok, jobs));"),
+        "{dispatch}"
+    );
+    assert!(
+        dispatch.contains("if handled {\n            done.push(msg_id);"),
+        "{dispatch}"
+    );
     let wrangler = read(&files, "workers/sales/wrangler.toml");
     assert!(wrangler.contains("*/1 * * * *"), "{wrangler}");
     // The native loop drains too.
