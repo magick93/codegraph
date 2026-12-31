@@ -29,11 +29,18 @@ CREATE TRIGGER trg_identifier_search_tsv
     FOR EACH ROW
     EXECUTE FUNCTION common.update_identifier_search_tsv();
 
--- Backfill existing rows (safe no-op on empty tables)
+-- Backfill existing rows whose search text is not what it would be now. Only
+-- those: this file runs again on every migrate, and a rewritten row queues a
+-- domain event for the tenant's webhooks.
 UPDATE common.identifier
 SET search_tsv =
 
     setweight(to_tsvector('english', COALESCE("value", '')), 'D')
 
-;
+
+WHERE search_tsv IS DISTINCT FROM (
+
+    setweight(to_tsvector('english', COALESCE("value", '')), 'D')
+
+);
 
