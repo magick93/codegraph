@@ -33,6 +33,53 @@ const DEACTIVATE: &str = "UPDATE platform.webhook_endpoint e SET is_active = fal
           JOIN platform.webhook_delivery other ON other.endpoint_id = failed.endpoint_id \
          WHERE failed.id = $2 AND other.delivered_at > failed.created_at)";
 
+/// Clear what the delivered webhooks of domain `$1` were sent, and what was
+/// answered, `$2` days after they arrived; at most `$3` rows. A delivery that
+/// failed keeps its payload, because retrying it needs that.
+const CLEAR_DELIVERED: &str = "UPDATE platform.webhook_delivery \
+    SET event_payload = 'null'::jsonb, response_body = NULL \
+    WHERE id IN ( \
+        SELECT d.id FROM platform.webhook_delivery d \
+          JOIN platform.event_subscription s ON s.id = d.subscription_id \
+         WHERE s.event_domain = $1 AND d.event_payload <> 'null'::jsonb \
+           AND d.delivered_at < now() - make_interval(days => $2) \
+         ORDER BY d.delivered_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED)";
+
+/// Delete the delivered webhooks of domain `$1` after `$2` days; at most `$3`.
+const DELETE_DELIVERED: &str = "DELETE FROM platform.webhook_delivery \
+    WHERE id IN ( \
+        SELECT d.id FROM platform.webhook_delivery d \
+          JOIN platform.event_subscription s ON s.id = d.subscription_id \
+         WHERE s.event_domain = $1 \
+           AND d.delivered_at < now() - make_interval(days => $2) \
+         ORDER BY d.delivered_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED)";
+
+/// Delete the webhooks of domain `$1` that were given up, `$2` days after their
+/// last try; at most `$3`. One that still has a try left stays while its
+/// endpoint is on.
+const DELETE_FAILED: &str = "DELETE FROM platform.webhook_delivery \
+    WHERE id IN ( \
+        SELECT d.id FROM platform.webhook_delivery d \
+          JOIN platform.event_subscription s ON s.id = d.subscription_id \
+          JOIN platform.webhook_endpoint e ON e.id = d.endpoint_id \
+         WHERE s.event_domain = $1 AND d.delivered_at IS NULL \
+           AND d.created_at < now() - make_interval(days => $2) \
+           AND coalesce(d.next_retry_at, d.created_at) < now() - make_interval(days => $2) \
+           AND (d.attempt >= 5 OR NOT e.is_active) \
+         ORDER BY d.created_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED)";
+
+/// The clean-up statements that apply to `kept`, each with its age in days.
+fn clean_ups(kept: &crate::jobs::Retention) -> Vec<(&'static str, i32)> {
+    [
+        (DELETE_DELIVERED, kept.delete_days),
+        (DELETE_FAILED, kept.delete_failed_days),
+        (CLEAR_DELIVERED, kept.clear_input_days),
+    ]
+    .into_iter()
+    .filter_map(|(sql, days)| days.map(|days| (sql, days)))
+    .collect()
+}
+
 /// What a queued event is about, for finding its subscriptions.
 struct EventRef {
     event_type: String,
@@ -84,8 +131,14 @@ impl WebhookDispatcher {
     pub async fn run(&self, shutdown: CancellationToken) {
         tracing::info!("webhook dispatch worker started");
         let mut ticker = interval(self.poll_interval);
+        let mut clean_up = interval(Duration::from_secs(crate::jobs::CLEAN_UP_EVERY_SECS));
         loop {
             tokio::select! {
+                _ = clean_up.tick() => {
+                    if let Err(e) = self.clean_up().await {
+                        tracing::warn!(error = %e, "old webhook deliveries not cleaned up");
+                    }
+                }
                 _ = ticker.tick() => {
                     if let Err(e) = self.dispatch_pending().await {
                         tracing::warn!(error = %e, "webhook dispatch cycle failed");
@@ -101,6 +154,23 @@ impl WebhookDispatcher {
                 }
             }
         }
+    }
+
+    /// Clear and delete old deliveries, as [`crate::jobs::RETENTION`] says.
+    async fn clean_up(&self) -> Result<(), sea_orm::DbErr> {
+        let batch = crate::jobs::CLEAN_UP_BATCH;
+        for kept in crate::jobs::RETENTION {
+            for (sql, days) in clean_ups(kept) {
+                self.db
+                    .execute_raw(Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        sql,
+                        [kept.domain.into(), days.into(), batch.into()],
+                    ))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Queries pending webhook deliveries and attempts to deliver them.

@@ -1,0 +1,23 @@
+
+/// Clear the input of finished jobs and delete old ones, as
+/// [`crate::jobs::RETENTION`] says. What fails now is tried at the next
+/// clean-up.
+pub async fn clean_up(state: &AppState) {
+    for kept in crate::jobs::RETENTION {
+        let done = call(
+            state,
+            "SELECT platform.clean_up_operation_jobs($1, $2, $3, $4, $5)::text",
+            params![
+                kept.domain.to_string() => TEXT,
+                kept.clear_input_days => INT4,
+                kept.delete_days => INT4,
+                kept.delete_failed_days => INT4,
+                crate::jobs::CLEAN_UP_BATCH => INT4,
+            ],
+        )
+        .await;
+        if let Err(e) = done {
+            tracing::warn!(domain = kept.domain, "finished operations not cleaned up: {e}");
+        }
+    }
+}

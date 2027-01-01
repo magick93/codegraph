@@ -237,8 +237,10 @@ async fn platform_schema_global() {
         .await
         .unwrap();
 
-    // The platform schema plus the webhook tenancy migration (issue #1076).
-    assert_eq!(files.len(), 2);
+    // The platform schema, the webhook tenancy migration (issue #1076) and the
+    // indexes for cleaning up old deliveries (issue #1145).
+    assert_eq!(files.len(), 3);
+    assert!(files[2].path.ends_with("0020_webhook_retention.sql"));
     assert!(
         files[1]
             .path
@@ -303,8 +305,10 @@ async fn platform_schema_rls_consistency() {
         .await
         .unwrap();
 
-    // The platform schema plus the webhook tenancy migration (issue #1076).
-    assert_eq!(files.len(), 2);
+    // The platform schema, the webhook tenancy migration (issue #1076) and the
+    // indexes for cleaning up old deliveries (issue #1145).
+    assert_eq!(files.len(), 3);
+    assert!(files[2].path.ends_with("0020_webhook_retention.sql"));
     assert!(
         files[1]
             .path

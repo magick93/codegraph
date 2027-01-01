@@ -64,7 +64,10 @@ pub fn sql_statements(rendered: &str) -> Vec<String> {
                 continue;
             }
             if !in_string && ch == '\'' {
-                in_char = true;
+                // `'x'` and `'\n'` are characters; `'static` is a lifetime.
+                let mut ahead = chars.clone();
+                let first = ahead.next();
+                in_char = first == Some('\\') || ahead.next() == Some('\'');
                 continue;
             }
             if in_string {

@@ -218,6 +218,7 @@ pub fn domain_config() -> DomainConfig {
             observability: None,
             observability_destinations: None,
             custom_routes: false,
+            retention: Default::default(),
         },
     );
 

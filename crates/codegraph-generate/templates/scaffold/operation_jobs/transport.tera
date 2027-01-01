@@ -27,13 +27,15 @@ async fn wake(state: &AppState, id: Uuid) {
     }
 }
 
-/// Re-send the domain's due jobs (the cron). A job already running is not
-/// due, and a claim takes a job once, so a repeated message is harmless.
+/// Re-send the domain's due jobs and clean up finished ones (the cron). A job
+/// already running is not due, and a claim takes a job once, so a repeated
+/// message is harmless.
 #[cfg(target_arch = "wasm32")]
 pub async fn sweep(state: &AppState, domain: &str) -> Result<(), JobError> {
     for id in due(state, domain).await? {
         wake(state, id).await;
     }
+    clean_up(state).await;
     Ok(())
 }
 {% endif %}
@@ -48,7 +50,8 @@ pub async fn sweep(state: &AppState, domain: &str) -> Result<(), JobError> {
 
 /// Run due jobs until the process ends: woken by an enqueue, else every
 /// `OPERATION_JOB_POLL_SECS` (default 5). Each job runs on its own task, so
-/// one that panics or runs long holds up no other.
+/// one that panics or runs long holds up no other. Finished jobs are cleaned up
+/// beside them.
 {% if worker_queue_binding %}#[cfg(not(target_arch = "wasm32"))]
 {% endif %}pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     let poll = std::env::var("OPERATION_JOB_POLL_SECS")
@@ -57,7 +60,14 @@ pub async fn sweep(state: &AppState, domain: &str) -> Result<(), JobError> {
         .filter(|secs| *secs > 0)
         .unwrap_or(5);
     tokio::spawn(async move {
-        crate::jobs::poll(std::time::Duration::from_secs(poll), Some(&WAKE), || run_due(&state)).await;
+        tokio::join!(
+            crate::jobs::poll(std::time::Duration::from_secs(poll), Some(&WAKE), || run_due(&state)),
+            crate::jobs::poll(
+                std::time::Duration::from_secs(crate::jobs::CLEAN_UP_EVERY_SECS),
+                None,
+                || clean_up(&state),
+            ),
+        );
     })
 }
 

@@ -572,3 +572,101 @@ async fn an_endpoint_that_stays_down_is_switched_off_after_its_last_try() {
         db.cleanup().await;
     }
 }
+
+/// A delivered webhook loses its payload and is deleted later; one that was
+/// given up is kept longer, with its payload, because it can be retried. The
+/// domain's own ages apply, and one that may still be sent stays.
+#[tokio::test]
+#[ignore = "needs Postgres (DATABASE_URL); the test-ops-integration lane"]
+async fn old_deliveries_are_cleared_and_deleted() {
+    let base = resolve_base_target().await.expect("a Postgres base target");
+    for dispatcher in [workers_dispatcher(), monolith_dispatcher()] {
+        let statements = sql_statements(&dispatcher);
+        let db = GateDb::create(base.clone()).await.expect("database");
+        let (client, connection) = tokio_postgres::connect(&db.url(), tokio_postgres::NoTls)
+            .await
+            .expect("connect");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let indexes = render("db/webhook_retention_migration.tera", serde_json::json!({}));
+        client
+            .batch_execute(&format!(
+                "{WEBHOOK_TABLES} \
+                 CREATE TABLE platform.event_subscription (id uuid PRIMARY KEY, event_domain text); \
+                 INSERT INTO platform.event_subscription VALUES \
+                     ('00000000-0000-0000-0000-000000000003', 'orders'), \
+                     ('00000000-0000-0000-0000-000000000004', 'other'); \
+                 INSERT INTO platform.webhook_endpoint (id, url, is_active) VALUES \
+                     ('00000000-0000-0000-0000-000000000001', 'on', true), \
+                     ('00000000-0000-0000-0000-000000000002', 'off', false); \
+                 {indexes} {indexes}"
+            ))
+            .await
+            .expect("tables and indexes");
+        // name, endpoint, subscription, tries, finished or last due, delivered
+        for (id, endpoint, subscription, attempt, days, delivered) in [
+            (10, 1, 3, 1, 6, true),   // recent
+            (11, 1, 3, 1, 8, true),   // cleared
+            (12, 1, 3, 1, 31, true),  // deleted
+            (13, 1, 4, 1, 31, true),  // another domain's
+            (14, 1, 3, 6, 31, false), // given up, kept
+            (15, 1, 3, 6, 91, false), // given up, deleted
+            (16, 1, 3, 2, 91, false), // still has tries
+            (17, 2, 3, 2, 91, false), // its endpoint is off
+        ] {
+            let at = format!("now() - interval '{days} days'");
+            let (due, delivered) = if delivered {
+                ("NULL", at.as_str())
+            } else {
+                (at.as_str(), "NULL")
+            };
+            client
+                .batch_execute(&format!(
+                    "INSERT INTO platform.webhook_delivery (id, tenant_id, endpoint_id, subscription_id, \
+                         event_payload, response_body, attempt, created_at, next_retry_at, delivered_at) \
+                     VALUES ('00000000-0000-0000-0000-{id:012}', gen_random_uuid(), \
+                         '00000000-0000-0000-0000-{endpoint:012}', '00000000-0000-0000-0000-{subscription:012}', \
+                         '{{\"a\":1}}', 'ok', {attempt}, {at}, {due}, {delivered})"
+                ))
+                .await
+                .expect("a delivery");
+        }
+        for (needle, days, rows) in [
+            ("d.delivered_at IS NULL AND d.created_at", 90_i32, 2),
+            ("s.event_domain = $1            AND d.delivered_at <", 30, 1),
+            ("SET event_payload = 'null'", 7, 1),
+        ] {
+            let squeeze = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let sql = statements
+                .iter()
+                .find(|sql| squeeze(sql).contains(&squeeze(needle)))
+                .unwrap_or_else(|| panic!("no statement with `{needle}`"));
+            let changed = client
+                .execute_typed(
+                    sql,
+                    &[
+                        (&"orders", Type::TEXT),
+                        (&days, Type::INT4),
+                        (&100_i32, Type::INT4),
+                    ],
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+            assert_eq!(changed, rows, "{sql}");
+        }
+        let left: String = client
+            .query_one(
+                "SELECT string_agg(right(id::text, 2) || CASE WHEN event_payload = 'null' \
+                     AND response_body IS NULL THEN ' cleared' ELSE '' END, ',' ORDER BY id) \
+                   FROM platform.webhook_delivery",
+                &[],
+            )
+            .await
+            .expect("what is left")
+            .get(0);
+        assert_eq!(left, "10,11 cleared,13,14,16");
+        drop(client);
+        db.cleanup().await;
+    }
+}

@@ -4,7 +4,8 @@
 //! Background operations, case tasks and webhook deliveries each keep their
 //! jobs in a table of their own, claimed under a lease. How often a job is
 //! tried, how long it waits in between, what becomes of a job whose run died,
-//! and the loop that looks for due ones are decided here.
+//! the loop that looks for due ones, and how long finished ones are kept are
+//! decided here.
 
 /// Whether a run may be repeated when nobody knows how the last one ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,61 @@ impl RetryPolicy {
         }
     }
 }
+
+/// How long the finished jobs of one domain are kept, in days since they
+/// finished; `None` keeps them for good. Set in `domains.toml` under
+/// `[domains.<domain>.retention]`.
+#[derive(Debug, Clone, Copy)]
+pub struct Retention {
+    pub domain: &'static str,
+    /// When the data a job was given is cleared.
+    pub clear_input_days: Option<i32>,
+    /// When a job that succeeded or was cancelled is deleted.
+    pub delete_days: Option<i32>,
+    /// When a job that failed is deleted.
+    pub delete_failed_days: Option<i32>,
+}
+
+/// The domains whose jobs this process cleans up.
+pub const RETENTION: &[Retention] = &[
+    Retention {
+        domain: "common",
+        clear_input_days: Some(7),
+        delete_days: Some(30),
+        delete_failed_days: Some(90),
+    },
+    Retention {
+        domain: "compensation",
+        clear_input_days: Some(7),
+        delete_days: Some(30),
+        delete_failed_days: Some(90),
+    },
+    Retention {
+        domain: "events",
+        clear_input_days: Some(7),
+        delete_days: Some(30),
+        delete_failed_days: Some(90),
+    },
+    Retention {
+        domain: "recruiting",
+        clear_input_days: Some(7),
+        delete_days: Some(30),
+        delete_failed_days: Some(90),
+    },
+    Retention {
+        domain: "rsvp",
+        clear_input_days: Some(7),
+        delete_days: Some(30),
+        delete_failed_days: Some(90),
+    },
+];
+
+/// Seconds between two clean-ups; on Workers the cron decides.
+pub const CLEAN_UP_EVERY_SECS: u64 = 60;
+
+/// Rows one clean-up statement takes. A backlog goes over several clean-ups,
+/// so none holds its locks for long.
+pub const CLEAN_UP_BATCH: i32 = 1000;
 
 /// Look for due jobs until the process ends: at once, then every `every`, and
 /// sooner when `wake` is notified. `pass` handles its own errors.

@@ -240,6 +240,7 @@ mod tests {
             observability: None,
             observability_destinations: None,
             custom_routes: false,
+            retention: Default::default(),
         }
     }
 
@@ -370,6 +371,7 @@ mod tests {
             observability: None,
             observability_destinations: None,
             custom_routes: false,
+            retention: Default::default(),
         }
     }
 

@@ -303,8 +303,10 @@ mod worker_impl {
         crate::webhook_dispatch::dispatch_cycle(&state, "{{ channel }}", &env, "{{ queue_binding }}")
             .await
             .map_err(|e| worker::Error::RustError(e))?;
-{% endfor %}{% endif %}{% if operation_queue %}        // Re-send this domain's due background operations (issue #1115): a
-        // send that was lost, and every retry whose time has come.
+{% endfor %}        crate::webhook_dispatch::clean_up(&state).await;
+{% endif %}{% if operation_queue %}        // Re-send this domain's due background operations (issue #1115): a
+        // send that was lost, and every retry whose time has come. Then clean
+        // up finished ones.
         crate::operation_jobs::sweep(&state, "{{ name }}")
             .await
             .map_err(|e| worker::Error::RustError(e.to_string()))?;

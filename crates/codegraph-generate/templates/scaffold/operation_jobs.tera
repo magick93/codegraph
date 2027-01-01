@@ -16,6 +16,8 @@
 //!   that cannot finish moves the record along `on_failure` with the reason.
 //! - A caller may cancel it ([`cancel`]). A run looks for the request before
 //!   it starts the body and before it commits; its record takes `on_failure`.
+//! - A finished job loses its input after a while and is deleted later
+//!   ([`clean_up`]).
 {% if worker_queue_binding %}//!
 //! On Workers a Cloudflare Queue message carries the job id and the consumer
 //! runs it; the cron re-sends due jobs, which covers a lost send and the
@@ -401,4 +403,4 @@ async fn due(state: &AppState, domain: &str) -> Result<Vec<Uuid>, JobError> {
     .await?;
     Ok(serde_json::from_value(ids.unwrap_or_else(|| serde_json::json!([])))?)
 }
-{% include "scaffold/operation_jobs/transport.tera" %}
+{% include "scaffold/operation_jobs/clean_up.tera" %}{% include "scaffold/operation_jobs/transport.tera" %}

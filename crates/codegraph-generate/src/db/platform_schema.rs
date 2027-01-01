@@ -16,6 +16,9 @@ use codegraph_config::DomainConfig;
 /// tenant (issue #1076).
 pub const WEBHOOK_TENANCY_MIGRATION: &str = "0013_platform_webhook_tenancy_rls.sql";
 
+/// The indexes for cleaning up old webhook deliveries (issue #1145).
+const WEBHOOK_RETENTION_MIGRATION: &str = "0020_webhook_retention.sql";
+
 /// Context for the platform schema migration.
 #[derive(Debug, Serialize)]
 pub struct PlatformSchemaContext {
@@ -84,6 +87,12 @@ impl GlobalGenerator for PlatformSchemaGenerator {
             &serde_json::json!({}),
             project,
         )?;
+        let webhook_retention = render_template_with_project(
+            tera,
+            "db/webhook_retention_migration.tera",
+            &serde_json::json!({}),
+            project,
+        )?;
         let migrations = crate::db::migrations_root(&self.output_dir);
         Ok(vec![
             GeneratedFile {
@@ -93,6 +102,10 @@ impl GlobalGenerator for PlatformSchemaGenerator {
             GeneratedFile {
                 path: migrations.join(WEBHOOK_TENANCY_MIGRATION),
                 content: webhook_tenancy,
+            },
+            GeneratedFile {
+                path: migrations.join(WEBHOOK_RETENTION_MIGRATION),
+                content: webhook_retention,
             },
         ])
     }

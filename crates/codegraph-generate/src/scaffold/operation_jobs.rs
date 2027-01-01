@@ -21,6 +21,9 @@ const MIGRATION_FILE: &str = "026000_operation_jobs.sql";
 /// been applied.
 const EVENTS_MIGRATION_FILE: &str = "028000_operation_events.sql";
 
+/// Cleaning up finished jobs (issue #1145).
+const RETENTION_MIGRATION_FILE: &str = "029000_operation_retention.sql";
+
 /// The job table with the runner's functions, and what later joined it.
 pub fn migrations(
     tera: &tera::Tera,
@@ -39,6 +42,15 @@ pub fn migrations(
             content: render_template_with_project(
                 tera,
                 "db/operation_events_migration.tera",
+                &ctx,
+                project,
+            )?,
+        },
+        GeneratedFile {
+            path: root.join(RETENTION_MIGRATION_FILE),
+            content: render_template_with_project(
+                tera,
+                "db/operation_retention_migration.tera",
                 &ctx,
                 project,
             )?,

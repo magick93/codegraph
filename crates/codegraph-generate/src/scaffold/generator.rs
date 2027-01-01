@@ -612,7 +612,13 @@ impl GlobalGenerator for ScaffoldGenerator {
         });
 
         if ctx.has_jobs {
-            files.push(super::jobs::module(tera, project, &self.output_dir)?);
+            files.push(super::jobs::module(
+                tera,
+                project,
+                config,
+                None,
+                &self.output_dir,
+            )?);
         }
         if !operation_jobs.is_empty() {
             files.extend(super::operation_jobs::migrations(

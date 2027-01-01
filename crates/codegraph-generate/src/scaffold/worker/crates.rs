@@ -275,6 +275,7 @@ pub(super) fn gateway_crate_files(
 pub(super) fn worker_crate_files(
     tera: &tera::Tera,
     project: &ProjectConfig,
+    config: &DomainConfig,
     domain: &WorkerDomain,
     operation_jobs: &[crate::ddd::service_ops::JobTarget],
     base: &Path,
@@ -317,7 +318,13 @@ pub(super) fn worker_crate_files(
     }
 
     if domain.has_webhooks || domain.has_events || domain.operation_queue.is_some() {
-        files.push(crate::scaffold::jobs::module(tera, project, base)?);
+        files.push(crate::scaffold::jobs::module(
+            tera,
+            project,
+            config,
+            Some(&domain.name),
+            base,
+        )?);
     }
     if project.is_cornucopia() {
         // Cornucopia client plumbing: deadpool pool (native) / per-request

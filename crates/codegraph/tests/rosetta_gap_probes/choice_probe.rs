@@ -162,6 +162,7 @@ fn plain_domain_entry(entities: &[&str]) -> codegraph_config::config::DomainEntr
         observability: None,
         observability_destinations: None,
         custom_routes: false,
+        retention: Default::default(),
     }
 }
 

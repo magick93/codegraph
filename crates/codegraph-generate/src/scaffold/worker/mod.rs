@@ -352,6 +352,7 @@ impl GlobalGenerator for WorkerScaffoldGenerator {
             files.extend(worker_crate_files(
                 tera,
                 project,
+                config,
                 domain,
                 &operation_jobs,
                 &base,
