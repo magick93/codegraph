@@ -67,6 +67,8 @@ pub struct IdentityConfig {
     pub domain_types_crate: String,
     pub hooks_api_crate: String,
     pub api_title: String,
+    /// What the OpenAPI document says about itself beyond title and version.
+    pub api_info: ApiInfo,
     pub generator_name: String,
     /// API version prefix used in URL path construction (e.g. "v1" → `/api/v1/...`).
     pub api_version: String,
@@ -75,6 +77,83 @@ pub struct IdentityConfig {
     /// `None` derives the scope from `app_name` — see
     /// [`IdentityConfig::ui_package_scope`].
     pub ui_package_scope: Option<String>,
+}
+
+/// What the OpenAPI document says about itself beyond its title and version
+/// (`[profiles.<name>.meta.api_info]`). Everything is optional, and nothing
+/// is written for what is left out.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiInfo {
+    pub description: Option<String>,
+    pub contact: Option<ApiContact>,
+    pub license: Option<ApiLicense>,
+    /// The addresses the API is served at. Without one, clients use the
+    /// address they read the document from.
+    pub servers: Vec<ApiServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiContact {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiLicense {
+    /// OpenAPI requires a name.
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiServer {
+    pub url: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl ApiInfo {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// A blank value would be published as it is, so it is refused.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        let contact = self.contact.as_ref();
+        if contact.is_some_and(|c| *c == ApiContact::default()) {
+            return Err("api_info.contact is empty: give a name, a url or an email".into());
+        }
+        let values = [
+            ("description", self.description.as_ref()),
+            ("contact.name", contact.and_then(|c| c.name.as_ref())),
+            ("contact.url", contact.and_then(|c| c.url.as_ref())),
+            ("contact.email", contact.and_then(|c| c.email.as_ref())),
+            ("license.name", self.license.as_ref().map(|l| &l.name)),
+            (
+                "license.url",
+                self.license.as_ref().and_then(|l| l.url.as_ref()),
+            ),
+        ]
+        .into_iter()
+        .chain(self.servers.iter().flat_map(|server| {
+            [
+                ("servers.url", Some(&server.url)),
+                ("servers.description", server.description.as_ref()),
+            ]
+        }));
+        for (key, value) in values {
+            if value.is_some_and(|value| value.trim().is_empty()) {
+                return Err(format!("api_info.{key} is blank"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl IdentityConfig {
@@ -115,12 +194,14 @@ impl serde::Serialize for IdentityConfig {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = serializer.serialize_struct("IdentityConfig", 8)?;
+        let mut st = serializer.serialize_struct("IdentityConfig", 9)?;
         st.serialize_field("app_name", &self.app_name)?;
         st.serialize_field("lib_name", &self.lib_name)?;
         st.serialize_field("domain_types_crate", &self.domain_types_crate)?;
         st.serialize_field("hooks_api_crate", &self.hooks_api_crate)?;
         st.serialize_field("api_title", &self.api_title)?;
+        // Always present: a template may not read an undefined key's member.
+        st.serialize_field("api_info", &self.api_info)?;
         st.serialize_field("generator_name", &self.generator_name)?;
         st.serialize_field("api_version", &self.api_version)?;
         st.serialize_field("ui_package_scope", &self.ui_package_scope())?;
@@ -136,6 +217,7 @@ impl Default for IdentityConfig {
             domain_types_crate: "domain_types".into(),
             hooks_api_crate: String::new(),
             api_title: "HR Open API".into(),
+            api_info: ApiInfo::default(),
             generator_name: "codegraph".into(),
             api_version: "v1".into(),
             ui_package_scope: None,
@@ -625,6 +707,23 @@ pub fn namespace_rust_prefix(ns: Option<&str>, project: &ProjectConfig) -> Optio
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_blank_in_the_api_info_is_refused() {
+        let info = |toml: &str| toml::from_str::<ApiInfo>(toml).unwrap().validate();
+        assert!(info("").is_ok());
+        assert!(info("license = { name = \"MIT\" }\nservers = [{ url = \"/\" }]").is_ok());
+        assert!(
+            info("description = \" \"")
+                .unwrap_err()
+                .contains("description")
+        );
+        assert!(info("contact = {}").unwrap_err().contains("contact"));
+        let error = info("servers = [{ url = \"\" }]").unwrap_err();
+        assert!(error.contains("servers.url"), "{error}");
+        // A misspelt key is an error, not a silent gap in the document.
+        assert!(toml::from_str::<ApiInfo>("licence = { name = \"MIT\" }").is_err());
+    }
+
     /// The serialized shape of `ProjectConfig` is FROZEN: templates read the
     /// `project` map FLAT (`{{ project.database_target }}`, …), so the
     /// `#[serde(flatten)]` sub-configs must keep producing exactly the
@@ -640,6 +739,12 @@ mod tests {
             ("domain_types_crate", serde_json::json!("domain_types")),
             ("hooks_api_crate", serde_json::json!("")),
             ("api_title", serde_json::json!("HR Open API")),
+            (
+                "api_info",
+                serde_json::json!({
+                    "description": null, "contact": null, "license": null, "servers": []
+                }),
+            ),
             ("generator_name", serde_json::json!("codegraph")),
             ("api_version", serde_json::json!("v1")),
             ("domain_types_base", serde_json::json!("")),

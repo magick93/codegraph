@@ -2674,6 +2674,21 @@ fn worker_project_config(repo: &Path) -> codegraph::generate::ProjectConfig {
         identity: codegraph::generate::IdentityConfig {
             app_name: APP_NAME.to_string(),
             domain_types_crate: "domain_types".to_string(),
+            api_info: codegraph::generate::ApiInfo {
+                description: Some("Staff and \"pay\".\nFor developers.".into()),
+                contact: Some(codegraph::generate::ApiContact {
+                    email: Some("help@example.com".into()),
+                    ..Default::default()
+                }),
+                license: Some(codegraph::generate::ApiLicense {
+                    name: "Proprietary".into(),
+                    url: Some("https://example.com/terms".into()),
+                }),
+                servers: vec![codegraph::generate::ApiServer {
+                    url: "https://api.example.com".into(),
+                    description: None,
+                }],
+            },
             ..Default::default()
         },
         database: codegraph::generate::DatabaseConfig {
@@ -3404,6 +3419,16 @@ fn assert_openapi_document(output_dir: &Path) {
     }
     assert!(mounted.len() > 40, "{mounted:?}");
     assert_eq!(mounted_routes::document_operations(&document), mounted);
+    assert_eq!(
+        document["info"]["description"],
+        "Staff and \"pay\".\nFor developers."
+    );
+    assert_eq!(document["info"]["contact"]["email"], "help@example.com");
+    assert_eq!(document["info"]["license"]["name"], "Proprietary");
+    assert_eq!(
+        document["servers"],
+        serde_json::json!([{ "url": "https://api.example.com" }])
+    );
     let schemas = document["components"]["schemas"].as_object().unwrap();
     assert!(
         schemas.contains_key("PayRunResponse") && schemas.contains_key("WhoamiResponse"),

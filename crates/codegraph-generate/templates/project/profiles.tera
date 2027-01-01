@@ -15,6 +15,8 @@ app_name = "{{ app_name }}"
 ui_package_scope = "{{ ui_package_scope }}"
 generator_name = "{{ graph_binary }}"
 api_title = "{{ api_title }}"
+# What the OpenAPI document says about the API beyond its title:
+# api_info = { description = "…", contact = { email = "…" }, license = { name = "…", url = "…" }, servers = [{ url = "…" }] }
 domain_types_crate = "{{ app_name }}_domain_types"
 # Generated support crates live inside the output dir; move these to
 # repo-root workspace members (hr-specs pattern) once you hand-write code.
