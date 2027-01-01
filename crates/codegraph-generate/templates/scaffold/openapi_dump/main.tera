@@ -37,10 +37,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let info = serde_json::json!({
         "title": "{{ project.api_title }}",
         "version": "{{ project.api_version }}",
-{% if openapi_omissions %}        "description": "Not described here: {{ openapi_omissions | join(sep="; ") }}.",
+{% if project.api_info.description %}        "description": {% if openapi_omissions %}concat!(
+            {{ project.api_info.description | rust_str }},
+            "\n\nNot described here: {{ openapi_omissions | join(sep="; ") }}."
+        ){% else %}{{ project.api_info.description | rust_str }}{% endif %},
+{% elif openapi_omissions %}        "description": "Not described here: {{ openapi_omissions | join(sep="; ") }}.",
+{% endif %}{% if project.api_info.contact %}        "contact": {
+{% if project.api_info.contact.name %}            "name": {{ project.api_info.contact.name | rust_str }},
+{% endif %}{% if project.api_info.contact.url %}            "url": {{ project.api_info.contact.url | rust_str }},
+{% endif %}{% if project.api_info.contact.email %}            "email": {{ project.api_info.contact.email | rust_str }},
+{% endif %}        },
+{% endif %}{% if project.api_info.license %}        "license": {
+            "name": {{ project.api_info.license.name | rust_str }},
+{% if project.api_info.license.url %}            "url": {{ project.api_info.license.url | rust_str }},
+{% endif %}        },
 {% endif %}    });
-    let document = serde_json::to_string(&merge::merge(info, sources)?)?;
-
+{% if project.api_info.servers | length > 0 %}    let mut merged = merge::merge(info, sources)?;
+    merged["servers"] = serde_json::json!([
+{% for server in project.api_info.servers %}        { "url": {{ server.url | rust_str }}{% if server.description %}, "description": {{ server.description | rust_str }}{% endif %} },
+{% endfor %}    ]);
+    let document = serde_json::to_string(&merged)?;
+{% else %}    let document = serde_json::to_string(&merge::merge(info, sources)?)?;
+{% endif %}
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../gateway/openapi.json");
     // Unchanged content keeps its mtime, so the gateway is not rebuilt.
     if std::fs::read_to_string(path).is_ok_and(|current| current == document) {

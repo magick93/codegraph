@@ -32,6 +32,7 @@ pub fn register_filters(tera: &mut Tera) {
     tera.register_filter("quote_pg", quote_pg_filter);
     tera.register_filter("js_template_literal", js_template_literal_filter);
     tera.register_filter("rust_doc", rust_doc_filter);
+    tera.register_filter("rust_str", rust_str_filter);
     tera.register_filter("garde_attr", garde_attr_filter);
 }
 
@@ -338,6 +339,18 @@ fn rust_doc_filter(
     Ok(tera::Value::from(format!("{first}\n{rest}")))
 }
 
+/// `{{ text | rust_str }}`: a Rust string literal, quotes included.
+fn rust_str_filter(
+    value: &tera::Value,
+    _kwargs: tera::Kwargs,
+    _state: &tera::State,
+) -> tera::TeraResult<tera::Value> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| tera::Error::message("rust_str takes a string"))?;
+    Ok(tera::Value::from(format!("{text:?}")))
+}
+
 /// `{{ field | garde_attr(optional=true) }}`: the request-DTO field's
 /// `#[garde(...)]` attribute carrying every declared constraint (issue
 /// #1044, `validation::garde`). `optional` says the field renders as
@@ -522,6 +535,16 @@ mod tests {
             render("first\r\n\nthird"),
             "    /// first\n    ///\n    /// third"
         );
+    }
+
+    #[test]
+    fn rust_str_filter_writes_a_literal() {
+        let mut tera = Tera::default();
+        register_filters(&mut tera);
+        tera.add_raw_template("t", "{{ d | rust_str }}").unwrap();
+        let ctx =
+            tera::Context::from_serialize(&serde_json::json!({ "d": "a \"b\"\n\\c ā" })).unwrap();
+        assert_eq!(tera.render("t", &ctx).unwrap(), r#""a \"b\"\n\\c ā""#);
     }
 
     /// Render the IFML layout template with a minimal shell context — the

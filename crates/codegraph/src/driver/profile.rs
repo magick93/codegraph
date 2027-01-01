@@ -59,6 +59,7 @@ pub(super) fn resolve_run_profile(
         let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
 
         check_ui_package_scope(&resolved.meta)?;
+        check_api_info(&resolved.meta)?;
         check_cli_domains(&resolved.cli, domain_config)?;
         let domain_types_base_path = resolved
             .meta
@@ -153,6 +154,7 @@ fn project_config_from_profile(
                 .api_title
                 .clone()
                 .unwrap_or_else(|| "HR Open API".into()),
+            api_info: meta.api_info.clone(),
             generator_name: meta
                 .generator_name
                 .clone()
@@ -253,6 +255,7 @@ pub(super) fn resolve_ifml_profile(
         let plan = crate::profile::BuildPlan::from_profile(&resolved, &registry)?;
 
         check_ui_package_scope(&resolved.meta)?;
+        check_api_info(&resolved.meta)?;
         project_config =
             project_config_from_profile(&resolved, &plan, domain_config, CargoConfig::default());
 
@@ -334,6 +337,13 @@ fn check_ui_package_scope(meta: &crate::profile::ProfileMeta) -> Result<()> {
         crate::generate::validate_ui_package_scope(scope).map_err(crate::error::Error::Config)?;
     }
     Ok(())
+}
+
+/// A blank in `meta.api_info` would be published in the OpenAPI document.
+fn check_api_info(meta: &crate::profile::ProfileMeta) -> Result<()> {
+    meta.api_info
+        .validate()
+        .map_err(crate::error::Error::Config)
 }
 
 /// Every domain the profile's `[cli]` section names must exist.

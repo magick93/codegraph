@@ -122,6 +122,42 @@ func FeeQuote: <"quote a fee for a run">
 		total
 "#;
 
+/// What an app says about its API. The quotes and the line break have to
+/// survive into a Rust string.
+const API_INFO: &str = r#"
+[profiles.default.meta.api_info]
+description = "Staff and \"pay\".\nFor developers."
+contact = { name = "Support", email = "help@example.com" }
+license = { name = "Proprietary", url = "https://example.com/terms" }
+servers = [{ url = "https://api.example.com", description = "Live" }, { url = "/" }]
+"#;
+
+fn assert_api_info(name: &str, document: &serde_json::Value) {
+    let info = &document["info"];
+    assert_eq!(
+        info["description"], "Staff and \"pay\".\nFor developers.",
+        "{name}"
+    );
+    assert_eq!(
+        info["contact"],
+        serde_json::json!({ "name": "Support", "email": "help@example.com" }),
+        "{name}"
+    );
+    assert_eq!(
+        info["license"],
+        serde_json::json!({ "name": "Proprietary", "url": "https://example.com/terms" }),
+        "{name}"
+    );
+    assert_eq!(
+        document["servers"],
+        serde_json::json!([
+            { "url": "https://api.example.com", "description": "Live" },
+            { "url": "/" }
+        ]),
+        "{name}"
+    );
+}
+
 /// Runs the driver over both domains. `features` names the topology.
 async fn generate(root: &Path, features: &str, scaffold: &str, output: &Path) {
     fs::create_dir_all(root.join("model-schemas")).unwrap();
@@ -167,7 +203,7 @@ generators = [
     "domain_types_query_service",
     "mox_ops", {scaffold}
 ]
-"#,
+{API_INFO}"#,
             repo.join("crates/codegraph-type-contracts").display(),
         ),
     );
@@ -412,6 +448,7 @@ async fn monolith_serves_a_complete_document() {
     }
     for name in ["all", "payroll", "staffing"] {
         assert_well_formed(name, &documents[name]);
+        assert_api_info(name, &documents[name]);
         let broken = openapi_rules::violations(&documents[name], &[]);
         assert!(broken.is_empty(), "{name}:\n{}", broken.join("\n"));
     }

@@ -249,6 +249,21 @@ It builds every worker for your machine, so it needs
 `CORNUCOPIA_DATABASE_URL`. The file can also be attached to a release or fed to
 a client generator.
 
+What it says about itself beyond `api_title` comes from the profile, here and
+on the monolith. Each key is optional, and one left out is left out of the
+document:
+
+```toml
+[profiles.default.meta.api_info]
+description = "Read and change what the app holds."
+contact = { name = "Support", url = "https://example.com", email = "help@example.com" }
+license = { name = "MIT", url = "https://opensource.org/license/mit" }
+servers = [{ url = "https://api.example.com", description = "Live" }]
+```
+
+One build can serve several addresses. Then leave `servers` out: a client uses
+the address it read the document from.
+
 workers-rs fetch futures are non-`Send`; the gateway bridges them into axum's
 `Send`-future handlers via a oneshot + `spawn_local` pattern.
 

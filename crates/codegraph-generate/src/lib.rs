@@ -86,7 +86,8 @@ pub use pipeline::{
     run_ifml_generators,
 };
 pub use project_config::{
-    CargoConfig, CodegenConfig, DatabaseConfig, DeploymentConfig, DtoKeyCasing, GenerationEntry,
-    GeneratorOpts, IdentityConfig, IntegrationFlags, PathsConfig, ProjectConfig, UxConfig,
-    namespace_dir_prefix, namespace_module_dir, namespace_rust_prefix, validate_ui_package_scope,
+    ApiContact, ApiInfo, ApiLicense, ApiServer, CargoConfig, CodegenConfig, DatabaseConfig,
+    DeploymentConfig, DtoKeyCasing, GenerationEntry, GeneratorOpts, IdentityConfig,
+    IntegrationFlags, PathsConfig, ProjectConfig, UxConfig, namespace_dir_prefix,
+    namespace_module_dir, namespace_rust_prefix, validate_ui_package_scope,
 };
