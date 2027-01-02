@@ -19,6 +19,9 @@ pub const WEBHOOK_TENANCY_MIGRATION: &str = "0013_platform_webhook_tenancy_rls.s
 /// The indexes for cleaning up old webhook deliveries (issue #1145).
 const WEBHOOK_RETENTION_MIGRATION: &str = "0020_webhook_retention.sql";
 
+/// The index for one tenant's webhook deliveries (issue #1166).
+const WEBHOOK_TENANT_INDEX_MIGRATION: &str = "0021_webhook_delivery_tenant_index.sql";
+
 /// Context for the platform schema migration.
 #[derive(Debug, Serialize)]
 pub struct PlatformSchemaContext {
@@ -93,6 +96,12 @@ impl GlobalGenerator for PlatformSchemaGenerator {
             &serde_json::json!({}),
             project,
         )?;
+        let webhook_tenant_index = render_template_with_project(
+            tera,
+            "db/webhook_delivery_tenant_index_migration.tera",
+            &serde_json::json!({}),
+            project,
+        )?;
         let migrations = crate::db::migrations_root(&self.output_dir);
         Ok(vec![
             GeneratedFile {
@@ -106,6 +115,10 @@ impl GlobalGenerator for PlatformSchemaGenerator {
             GeneratedFile {
                 path: migrations.join(WEBHOOK_RETENTION_MIGRATION),
                 content: webhook_retention,
+            },
+            GeneratedFile {
+                path: migrations.join(WEBHOOK_TENANT_INDEX_MIGRATION),
+                content: webhook_tenant_index,
             },
         ])
     }

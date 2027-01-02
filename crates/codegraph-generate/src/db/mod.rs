@@ -25,6 +25,7 @@ pub mod statement_fns;
 pub mod statement_fns_batch;
 pub mod statement_fns_gather;
 pub mod statement_fns_write;
+pub mod tenant_index;
 pub mod workflow_seed;
 
 use std::path::{Path, PathBuf};

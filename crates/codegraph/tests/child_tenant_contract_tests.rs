@@ -200,6 +200,45 @@ const CHILD_SCHEMA: &str = "common";
 const CHILD: &str = "event_base_personbasetype";
 const CHILD_FK: &str = "event_base_id";
 
+/// Issue #1166: every generated table with an org-isolation policy has an
+/// index that starts with the tenant column — from its own tenant-index
+/// migration, or from the per-tenant unique index of its business id.
+#[tokio::test]
+async fn every_org_isolated_table_has_a_tenant_leading_index() {
+    let out = tempfile::tempdir().expect("temp output dir");
+    generate_migrations(out.path()).await;
+
+    let mut isolated = std::collections::BTreeSet::new();
+    let mut indexed = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(out.path().join("migrations")).expect("migrations dir") {
+        let sql = std::fs::read_to_string(entry.expect("entry").path()).expect("read sql");
+        for line in sql.lines().map(|l| l.replace('"', "")) {
+            if let Some(table) = line.strip_prefix("CREATE POLICY org_isolation_select ON ") {
+                isolated.insert(table.trim().to_string());
+            }
+            if line.starts_with("CREATE ") && line.contains("INDEX IF NOT EXISTS") {
+                let Some((table, columns)) = line
+                    .split_once(" ON ")
+                    .and_then(|(_, on)| on.split_once('('))
+                else {
+                    continue;
+                };
+                if columns.starts_with("platform_organization_id") {
+                    indexed.insert(table.trim().to_string());
+                }
+            }
+        }
+    }
+    // `platform_integrations` is a hand-written schema with its own policies.
+    isolated.retain(|t| !t.starts_with("platform_integrations."));
+    assert!(
+        isolated.contains(&format!("{CHILD_SCHEMA}.{CHILD}")),
+        "the fixture must carry a child table: {isolated:?}"
+    );
+    let missing: Vec<_> = isolated.difference(&indexed).collect();
+    assert!(missing.is_empty(), "no tenant-leading index: {missing:?}");
+}
+
 #[tokio::test]
 #[ignore = "generates + migrates a fixture; needs the Supabase postgres image (set DATABASE_URL)"]
 #[expect(
@@ -257,6 +296,23 @@ async fn child_rows_carry_the_session_org_and_evict_the_zero_tenant() {
     // it can disable the trigger). This is NOT RLS evidence — every probe
     // below runs as `app_user` through `SET LOCAL ROLE`.
     let target = PgTarget::from_url(&db.url()).expect("parse the gate db url");
+
+    // Issue #1166, on the catalog: no table of this generated set has an
+    // org-isolation policy without a full index that starts with the tenant.
+    let unindexed = psql_query(
+        &target,
+        "SELECT coalesce(string_agg(p.schemaname || '.' || p.tablename, ', '), '') \
+           FROM pg_policies p \
+          WHERE p.policyname = 'org_isolation_select' \
+            AND p.schemaname <> 'platform_integrations' \
+            AND NOT EXISTS (SELECT 1 FROM pg_index i \
+                  JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
+                 WHERE i.indrelid = format('%I.%I', p.schemaname, p.tablename)::regclass \
+                   AND i.indpred IS NULL AND a.attname = 'platform_organization_id');",
+    )
+    .await
+    .expect("read pg_index");
+    assert_eq!(unindexed.trim(), "", "tables without a tenant index");
 
     // Parents: org A and org B each own one row.
     psql_exec(
