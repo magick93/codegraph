@@ -13106,6 +13106,28 @@ files share a version, naming both. Versions compare as written (`0010` and
 renumbering keeps the old file; `output::sweep_renumbered_migrations`
 removes it once the run emits its replacement (`RENUMBERED_MIGRATIONS`).
 
+## Tenant indexes (issue #1166)
+
+`rls.tera` filters every tenant table by `platform_organization_id`, so each
+one needs an index that starts with that column. Without it, a read with no
+other selective predicate scans every tenant's rows.
+
+- `db/tenant_index.rs` emits one file per table,
+  `migrations/7{12 digits}_tenant_index_{schema}_{table}.sql`, next to each
+  `_rls.sql`: entity, child and junction tables. A table whose own index
+  already starts with the column (the #821 business id index) gets none.
+- The table and RLS files are applied files and must not change, so the index
+  rides its own. Its bytes depend only on the table name, so its version never
+  moves. Postgres only.
+- `0021_webhook_delivery_tenant_index.sql` does the same for
+  `platform.webhook_delivery`: `(tenant_id, endpoint_id, created_at DESC)`, the
+  order the delivery log reads in.
+- **Consumer migration**: `CREATE INDEX` blocks writes to a table while it
+  builds. A project that added such indexes itself can drop its own.
+- Gates: `child_tenant_contract_tests` (every org-isolated table is covered;
+  `-- --ignored` checks the catalog) and the `db::ddl::tests` and
+  `pipeline::migration_numbering_tests` KATs.
+
 ## Actor capabilities gate CRUD writes (issue #1080)
 
 A class-bound actor capability (`capability ExecuteCheck on ComplianceCheck`)

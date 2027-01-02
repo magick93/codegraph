@@ -363,6 +363,7 @@ impl EntityGenerator for DdlGenerator {
                     .join(format!("{}_{}_rls.sql", ctx.schema_name, ctx.table_name)),
                 content: rls_sql,
             });
+            files.extend(crate::db::tenant_index::migration(&self.output_dir, &ctx));
 
             // Child tables (junction + VO) get the same org-isolation
             // policies — without them, junction rows are readable
@@ -385,6 +386,10 @@ impl EntityGenerator for DdlGenerator {
                     )),
                     content: child_rls_sql,
                 });
+                files.extend(crate::db::tenant_index::migration(
+                    &self.output_dir,
+                    &child_ctx,
+                ));
             }
         }
 

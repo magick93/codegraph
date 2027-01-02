@@ -237,9 +237,15 @@ async fn platform_schema_global() {
         .await
         .unwrap();
 
-    // The platform schema, the webhook tenancy migration (issue #1076) and the
-    // indexes for cleaning up old deliveries (issue #1145).
-    assert_eq!(files.len(), 3);
+    // The platform schema, the webhook tenancy migration (issue #1076), the
+    // indexes for cleaning up old deliveries (issue #1145) and the index for
+    // one tenant's deliveries (issue #1166).
+    assert_eq!(files.len(), 4);
+    assert!(
+        files[3]
+            .path
+            .ends_with("0021_webhook_delivery_tenant_index.sql")
+    );
     assert!(files[2].path.ends_with("0020_webhook_retention.sql"));
     assert!(
         files[1]
@@ -305,9 +311,15 @@ async fn platform_schema_rls_consistency() {
         .await
         .unwrap();
 
-    // The platform schema, the webhook tenancy migration (issue #1076) and the
-    // indexes for cleaning up old deliveries (issue #1145).
-    assert_eq!(files.len(), 3);
+    // The platform schema, the webhook tenancy migration (issue #1076), the
+    // indexes for cleaning up old deliveries (issue #1145) and the index for
+    // one tenant's deliveries (issue #1166).
+    assert_eq!(files.len(), 4);
+    assert!(
+        files[3]
+            .path
+            .ends_with("0021_webhook_delivery_tenant_index.sql")
+    );
     assert!(files[2].path.ends_with("0020_webhook_retention.sql"));
     assert!(
         files[1]

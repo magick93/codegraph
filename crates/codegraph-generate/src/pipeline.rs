@@ -825,19 +825,20 @@ fn write_entity_results(
                 .parent()
                 .and_then(|p| p.file_name())
                 .is_some_and(|d| d == "migrations");
-            // A statement-function or lock-version migration (issue #1091)
-            // carries its own content-derived version: no sequence number,
-            // no renumbering.
+            // A statement-function, lock-version (issue #1091) or tenant-index
+            // (issue #1166) migration carries its own content-derived version:
+            // no sequence number, no renumbering.
             if is_migration
-                && file
-                    .path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| {
-                        crate::db::statement_fns::is_statement_fn_migration(n)
-                            || crate::db::lock_version::is_lock_version_migration(n)
-                    })
+                && let Some(name) = file.path.file_name().and_then(|n| n.to_str())
+                && (crate::db::statement_fns::is_statement_fn_migration(name)
+                    || crate::db::lock_version::is_lock_version_migration(name)
+                    || crate::db::tenant_index::is_tenant_index_migration(name))
             {
+                // One table can come from two schemas (a contained child that
+                // is also a table of its own): same name, same bytes.
+                if !seen_migration_names.insert(name.to_string()) {
+                    continue;
+                }
                 write_output(&file)?;
                 report.files.push(file);
                 continue;
@@ -1328,6 +1329,32 @@ mod migration_numbering_tests {
             run(true),
             without,
             "non-migration entity output must not renumber migrations"
+        );
+    }
+
+    /// Issue #1166: a tenant-index file keeps its own version, takes no
+    /// sequence number, and is written once when two schemas share a table.
+    #[test]
+    fn tenant_index_files_keep_their_version_and_are_written_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let index = "migrations/7000000000001_tenant_index_common_alpha.sql";
+        let entity = |name: &str| {
+            let files = vec![
+                file(dir.path(), &format!("migrations/common_{name}.sql")),
+                file(dir.path(), index),
+            ];
+            (files, Vec::new())
+        };
+        let mut report = GenerationReport::new();
+        write_entity_results(vec![entity("alpha"), entity("beta")], &mut report)
+            .expect("write entity results");
+        assert_eq!(
+            migration_names(&report),
+            [
+                "000500_common_alpha.sql",
+                "7000000000001_tenant_index_common_alpha.sql",
+                "000501_common_beta.sql",
+            ]
         );
     }
 }

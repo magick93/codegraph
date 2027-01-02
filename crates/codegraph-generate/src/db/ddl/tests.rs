@@ -1274,3 +1274,49 @@ fn sqlite_drops_value_bound_checks_but_keeps_enum_checks() {
     assert_eq!(pg.check_constraints.len(), 2);
     assert_eq!(pg.child_tables[0].check_constraints.len(), 1);
 }
+
+/// Issue #1166: every table with org-isolation policies gets an index that
+/// starts with the tenant column, in its own content-versioned file, unless
+/// one of its indexes already does.
+#[test]
+fn tenant_index_covers_tables_without_a_tenant_leading_index() {
+    use crate::db::tenant_index::{is_tenant_index_migration, migration};
+    let out = std::path::Path::new("out");
+
+    let parent = trust_parent_context();
+    let child = child_table_rls_context(&parent, &trust_junction_child());
+    let file = migration(out, &child).expect("a junction table needs the index");
+    assert!(
+        file.content.contains(
+            "CREATE INDEX IF NOT EXISTS \"idx_trust_settlor_ids_tenant\" ON \
+             \"core\".\"trust_settlor_ids\" (\"platform_organization_id\");"
+        ),
+        "{}",
+        file.content
+    );
+    let name = file.path.file_name().unwrap().to_str().unwrap();
+    assert!(is_tenant_index_migration(name), "{name}");
+    assert!(
+        name.ends_with("_tenant_index_core_trust_settlor_ids.sql"),
+        "{name}"
+    );
+    assert!(!is_tenant_index_migration("000501_core_trust.sql"));
+
+    // A model change that leaves the table's name alone keeps the file.
+    let mut changed = child.clone();
+    changed.columns.clear();
+    assert_eq!(migration(out, &changed).unwrap().path, file.path);
+
+    // An index that only contains the column does not serve the policy; one
+    // that starts with it does.
+    let index = |columns: [&str; 2]| IndexDef {
+        name: "uq_trust_trust_number".to_string(),
+        columns: columns.map(str::to_string).to_vec(),
+        unique: true,
+    };
+    let mut indexed = parent;
+    indexed.indexes = vec![index(["trust_number", "platform_organization_id"])];
+    assert!(migration(out, &indexed).is_some());
+    indexed.indexes = vec![index(["platform_organization_id", "trust_number"])];
+    assert!(migration(out, &indexed).is_none());
+}
