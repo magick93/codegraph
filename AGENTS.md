@@ -13113,7 +13113,7 @@ one needs an index that starts with that column. Without it, a read with no
 other selective predicate scans every tenant's rows.
 
 - `db/tenant_index.rs` emits one file per table,
-  `migrations/7{12 digits}_tenant_index_{schema}_{table}.sql`, next to each
+  `migrations/7{12 digits}_{schema}_{table}_tenant_index.sql`, next to each
   `_rls.sql`: entity, child and junction tables. A table whose own index
   already starts with the column (the #821 business id index) gets none.
 - The table and RLS files are applied files and must not change, so the index

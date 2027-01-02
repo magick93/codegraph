@@ -1337,7 +1337,7 @@ mod migration_numbering_tests {
     #[test]
     fn tenant_index_files_keep_their_version_and_are_written_once() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let index = "migrations/7000000000001_tenant_index_common_alpha.sql";
+        let index = "migrations/7000000000001_common_alpha_tenant_index.sql";
         let entity = |name: &str| {
             let files = vec![
                 file(dir.path(), &format!("migrations/common_{name}.sql")),
@@ -1352,7 +1352,7 @@ mod migration_numbering_tests {
             migration_names(&report),
             [
                 "000500_common_alpha.sql",
-                "7000000000001_tenant_index_common_alpha.sql",
+                "7000000000001_common_alpha_tenant_index.sql",
                 "000501_common_beta.sql",
             ]
         );

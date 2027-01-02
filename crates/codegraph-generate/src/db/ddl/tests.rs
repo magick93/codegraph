@@ -1297,7 +1297,7 @@ fn tenant_index_covers_tables_without_a_tenant_leading_index() {
     let name = file.path.file_name().unwrap().to_str().unwrap();
     assert!(is_tenant_index_migration(name), "{name}");
     assert!(
-        name.ends_with("_tenant_index_core_trust_settlor_ids.sql"),
+        name.ends_with("_core_trust_settlor_ids_tenant_index.sql"),
         "{name}"
     );
     assert!(!is_tenant_index_migration("000501_core_trust.sql"));

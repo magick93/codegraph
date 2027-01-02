@@ -7,9 +7,10 @@
 //! Each index has its OWN migration file, one per table. The table and RLS
 //! files are applied files, and a changed applied file is a hard boot-runner
 //! error. The file is content-versioned
-//! (`7{12 digits}_tenant_index_{schema}_{table}.sql`): its bytes depend only
+//! (`7{12 digits}_{schema}_{table}_tenant_index.sql`): its bytes depend only
 //! on the table's name, so a later model change never renames an applied
-//! migration. It sorts after every table file and is never renumbered
+//! migration. The name does not end like the table's own file, which tools find
+//! by its `_{schema}_{table}.sql` ending. It sorts after every table file and is never renumbered
 //! ([`is_tenant_index_migration`]).
 
 use std::path::Path;
@@ -17,8 +18,8 @@ use std::path::Path;
 use crate::db::ddl::DdlContext;
 use crate::traits::GeneratedFile;
 
-/// The marker that names a tenant-index migration file.
-const MIGRATION_MARKER: &str = "_tenant_index_";
+/// The ending that names a tenant-index migration file.
+const MIGRATION_SUFFIX: &str = "_tenant_index.sql";
 
 const TENANT_COLUMN: &str = "platform_organization_id";
 
@@ -46,7 +47,7 @@ pub(crate) fn migration(output_dir: &Path, ctx: &DdlContext) -> Option<Generated
     );
     Some(GeneratedFile {
         path: super::migrations_root(output_dir)
-            .join(format!("{version}{MIGRATION_MARKER}{schema}_{table}.sql")),
+            .join(format!("{version}_{schema}_{table}{MIGRATION_SUFFIX}")),
         content,
     })
 }
@@ -55,11 +56,11 @@ pub(crate) fn migration(output_dir: &Path, ctx: &DdlContext) -> Option<Generated
 /// so the pipeline never renumbers it).
 #[must_use]
 pub fn is_tenant_index_migration(name: &str) -> bool {
-    let Some((version, rest)) = name.split_once('_') else {
+    let Some((version, _)) = name.split_once('_') else {
         return false;
     };
     version.len() == 13
         && version.starts_with('7')
         && version.chars().all(|c| c.is_ascii_digit())
-        && format!("_{rest}").starts_with(MIGRATION_MARKER)
+        && name.ends_with(MIGRATION_SUFFIX)
 }
